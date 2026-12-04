@@ -1,6 +1,6 @@
 # Roles y traspasos de la app Lurems
 
-Aplica las reglas comunes de [AGENTS.md](../../AGENTS.md). En cada chat nuevo, pide al usuario que elija o confirme el rol, incluso si el prompt de traspaso ya propone uno. Una vez confirmado, usa la ficha existente o el resumen del caso en el prompt. Enlaza las fuentes y evidencias que el siguiente chat pueda abrir. Si el trabajo vive en una rama, indica cuál.
+Aplica las reglas comunes de [AGENTS.md](../../AGENTS.md). Los roles son responsabilidades de [cada proceso](../PROCESOS.md), no un requisito para iniciar el trabajo. Usa la ficha existente o el resumen del caso en el prompt. Enlaza las fuentes y evidencias que el siguiente chat pueda abrir. Si el trabajo vive en una rama, indica cuál.
 
 ## Flujo completo
 
@@ -15,11 +15,11 @@ Aplica las reglas comunes de [AGENTS.md](../../AGENTS.md). En cada chat nuevo, p
 
 1. Consulta solo las fuentes pertinentes. Responde con pasos concretos o completa la tarea sencilla, como ubicar una opción, encontrar una guía o corregir una errata en la documentación.
 2. Si hace falta definir una mejora, recomienda Arquitecto. Si ya hay una especificación o un diagnóstico, recomienda el rol que corresponda al siguiente paso. Para un fallo por investigar, recomienda Analista funcional de incidencias. Para validar un candidato o coordinar un pase, recomienda QA y producción. Para crear o actualizar documentación técnica o funcional, recomienda Documentador.
-3. Explica por qué hace falta el rol. Entrega un prompt para continuar en otro chat o pide al usuario que confirme el nuevo rol para continuar en el mismo. Empieza el trabajo especializado después de que el usuario confirme el rol.
+3. Explica por qué hace falta el rol. Continúa en el mismo chat si la etapa está autorizada. Si se necesita una revisión independiente, ofrece un encargo para otro chat y espera autorización para abrirlo.
 
 **Entrega** la respuesta o el resultado de la tarea sencilla, con la referencia o comprobación pertinente. Si deriva el caso, resume el contexto, lo comprobado y el pendiente. Enlaza la ficha si existe y prepara un prompt listo para copiar.
 
-**Encargo para el siguiente chat.** «Rol propuesto: [rol receptor]. Confirma el rol con el usuario y continúa con [objetivo concreto]. Usa [ficha o resumen del caso], [referencias] y [verificación realizada]. Resuelve [pendiente] y entrega [resultado verificable]».
+**Encargo para el siguiente chat.** «Rol propuesto: [rol receptor]. Lee el proceso correspondiente y continúa con [objetivo concreto]. Usa [ficha o resumen del caso], [referencias] y [verificación realizada]. Resuelve [pendiente] y entrega [resultado verificable]».
 
 ## Mejoras
 
@@ -89,7 +89,7 @@ Aplica las reglas comunes de [AGENTS.md](../../AGENTS.md). En cada chat nuevo, p
 
 ## Pruebas de desarrollo y modo Objetivo
 
-1. Después de confirmar el rol, fija un objetivo para el chat de desarrollo. En mejoras, toma los criterios del arquitecto comprobables en desarrollo como condición de término. En incidentes, usa la condición de recuperación del diagnóstico. Incluye la regresión pertinente y cómo se va a demostrar el resultado.
+1. Al comenzar el desarrollo, fija un objetivo para el chat de desarrollo. En mejoras, toma los criterios del arquitecto comprobables en desarrollo como condición de término. En incidentes, usa la condición de recuperación del diagnóstico. Incluye la regresión pertinente y cómo se va a demostrar el resultado.
 2. Si el traspaso pide activar el modo Objetivo y está disponible, inícialo con esa condición de término. Si el usuario debe activarlo, deja el comando `/goal` listo para copiar. En entornos sin modo Objetivo, aplica el mismo ciclo de implementación y verificación. [Documentación oficial de OpenAI sobre Objetivos](https://developers.openai.com/cookbook/examples/codex/using_goals_in_codex).
 3. Ejecuta las pruebas pertinentes sobre el candidato según la [guía de validación](https://github.com/PatrickSpace/PsicoFound-Frontend/blob/main/docs/operations/validation.md). Selecciona comprobaciones automáticas o manuales según el cambio. Usa datos sintéticos y entornos aislados cuando el escenario lo requiera. Si detectas un fallo, corrige y vuelve a ejecutar las comprobaciones afectadas.
 4. Registra el PR o SHA probado, el entorno, el criterio o escenario, el comando o paso ejecutado, el resultado y la evidencia. Da por logrado el objetivo y entrega el candidato a QA cuando la evidencia confirme todos los criterios de desarrollo y la regresión pertinente. Si una prueba de desarrollo sigue bloqueada, deja el objetivo sin completar e indica qué permitiría verificarla. Si una comprobación está reservada a QA, indícala como pendiente con el entorno requerido. QA valida el candidato por su cuenta.
