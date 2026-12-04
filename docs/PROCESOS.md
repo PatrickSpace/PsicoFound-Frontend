@@ -21,3 +21,10 @@ Cuando una incidencia llega por el canal de Slack aprobado, conserva el hilo com
 4. **Firebase Hosting:** publica desde `producción` únicamente lo que se aprobó, en `app.lurems.lat` (sitio `luremsapp`, proyecto `psicosaas-3c819`) y verifica el resultado. Crear o actualizar la rama no sustituye la autorización ni el despliegue. No publiques Functions, reglas, índices ni otros recursos sin su propia aprobación.
 
 El frontend de Vercel no aísla los datos si apunta al Firebase real. Usa datos sintéticos para pruebas de rutina; solo usa cuentas y registros de QA autorizados cuando una validación requiera producción. Registra el SHA aprobado, el SHA publicado, la verificación en el dominio oficial y cualquier diferencia de configuración. No autorices dominios nuevos ni desactives protecciones de Firebase como parte de una prueba ordinaria.
+
+## Enlaces para cada entorno
+
+- [Revisión final en Vercel, rama `main`](https://psico-found-frontend.vercel.app/). Usa este enlace estable para la validación final. Antes de enviarlo, comprueba que corresponde al SHA candidato. Un preview con URL por commit puede servir para revisar un cambio aislado, pero no sustituye el enlace estable para la aceptación final.
+- [Producción en Firebase Hosting](https://app.lurems.lat/). Verifícala solo después de publicar el SHA autorizado desde `producción`.
+- GitHub: [`main`](https://github.com/PatrickSpace/PsicoFound-Frontend/tree/main) y [`producción`](https://github.com/PatrickSpace/PsicoFound-Frontend/tree/producci%C3%B3n).
+- Para la Web App, verifica [Google en la página de acceso](https://psico-found-frontend.vercel.app/login), [Términos de uso](https://psico-found-frontend.vercel.app/terminos) y [Política de privacidad](https://psico-found-frontend.vercel.app/privacidad). Un HTTP 200 solo confirma que la ruta abre: comprueba que se vea el documento y que Google no dé un error de dominio. Usa una cuenta de QA autorizada para completar el acceso y registra el error exacto si no funciona. No guardes credenciales en la guía.
