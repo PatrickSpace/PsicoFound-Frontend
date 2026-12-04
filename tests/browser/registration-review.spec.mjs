@@ -161,7 +161,7 @@ test('REG-REVIEW account switch ignores a second activation and can retry Auth f
   await login(page,'patient-c');
   await expect(switchButton(page)).toBeVisible();
   await page.evaluate(async () => {
-    const {auth} = await import('/src/plugins/Firebase/firebase.js');
+    const {auth} = await import(new URL('/src/plugins/Firebase/firebase.js', location.origin).href);
     const original = auth.signOut.bind(auth);
     window.signOutCalls = 0;
     auth.signOut = async () => {
