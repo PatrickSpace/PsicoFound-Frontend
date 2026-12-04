@@ -38,6 +38,6 @@ Abrir `bienvenidas.preview.html` para comparar ambas propuestas. Cada variante i
 - Revisión visual en navegador; recepción y modo oscuro de clientes de correo pendientes.
 
 
-## Registro profesional aprobado (solo diseño)
+## Decisión profesional
 
-`psicologo-aprobado.html`, `psicologo-aprobado.preview.html` y `psicologo-aprobado.txt` comunican la aprobación del registro profesional, con la paleta violeta y la ilustración oficial. El botón de vista previa abre `/psicologo/sesiones` y puede requerir iniciar sesión. No se configuró ningún envío. Una futura integración debe dispararse tras confirmar la aprobación en servidor (`reviewPsychologistApplication`), una sola vez por aprobación, y no al completar los datos iniciales.
+`psicologo-aprobado.html`, `psicologo-aprobado.preview.html` y `psicologo-aprobado.txt` conservan el diseño de referencia. Las [plantillas de ejecución](../../functions/src/onboarding/reviewEmail/templates/) incluyen aprobación y rechazo en HTML y texto. Se distribuyen con Functions y tienen versión registrada en cada evento. El [procedimiento de validación y entrega](../operations/professional-review-email.md) describe el transporte, la recuperación y las comprobaciones en buzones.

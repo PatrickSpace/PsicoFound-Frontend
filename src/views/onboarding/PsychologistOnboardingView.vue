@@ -1,5 +1,6 @@
 <template>
   <OnboardingShell
+    allow-account-switch
     eyebrow="Perfil profesional"
     title="Completa tu solicitud profesional"
     subtitle="Revisaremos estos datos antes de habilitar las funciones para atender pacientes."
@@ -163,11 +164,15 @@
         </v-btn>
       </div>
     </v-form>
+    <v-btn v-if="initializing && errorMessage" variant="text" @click="loadApplication">
+      Volver a cargar la solicitud
+    </v-btn>
   </OnboardingShell>
 </template>
 
 <script setup>
 import { computed, onMounted, reactive, ref } from "vue";
+import { useAccountSession } from "@/composables/useAccountSession";
 import { useRouter } from "vue-router";
 import OnboardingShell from "@/components/onboarding/OnboardingShell.vue";
 import { auth } from "@/plugins/Firebase/firebase";
@@ -194,6 +199,8 @@ const modalityOptions = MODALITY_OPTIONS;
 const genderOptions = GENDER_OPTIONS;
 const valid = ref(false);
 const saving = ref(false);
+const initializing = ref(true);
+const captureSession = useAccountSession();
 const declarationAccepted = ref(false);
 const errorMessage = ref("");
 const emailVerificationRequired = ref(false);
@@ -223,51 +230,66 @@ const canSubmit = computed(
   () =>
     valid.value &&
     declarationAccepted.value &&
-    !saving.value
+    !saving.value && !initializing.value
 );
 
-onMounted(async () => {
+onMounted(loadApplication);
+
+async function loadApplication() {
   const uid = auth.currentUser?.uid;
-  const [profile, request] = await Promise.all([
-    getUserById(uid),
-    getLatestPsychologistRequestByUser(uid),
-  ]);
+  if (!uid) return;
+  const active = captureSession();
+  initializing.value = true;
+  errorMessage.value = "";
+  try {
+    const [profile, request] = await Promise.all([
+      getUserById(uid),
+      getLatestPsychologistRequestByUser(uid),
+    ]);
+    if (!active()) return;
 
-  if (request?.status === "pending") {
-    await router.replace("/onboarding/psicologo/pendiente");
-    return;
+    if (request?.status === "pending") {
+      await router.replace("/onboarding/psicologo/pendiente");
+      return;
+    }
+
+    if (request?.status === "approved") {
+      await appContext.loadForUser(uid, { force: true });
+      if (!active()) return;
+      appContext.setActiveMode("psychologist");
+      await router.replace("/psicologo/sesiones");
+      return;
+    }
+
+    form.professionalName =
+      request?.professionalName ||
+      profile?.nombre ||
+      auth.currentUser?.displayName ||
+      "";
+    form.licenseNumber = request?.licenseNumber || "";
+    form.country = request?.country || profile?.pais || form.country;
+    form.phone = request?.phone || profile?.telefono || "";
+    form.yearsExperience = request?.yearsExperience || 0;
+    form.specialties = request?.specialties || [];
+    form.approaches = request?.approaches || [];
+    form.modalities = request?.modalities?.length
+      ? request.modalities
+      : ["Remoto"];
+    form.gender = request?.gender || "";
+    form.practiceLocation = request?.practiceLocation || "";
+    form.professionalSummary = request?.professionalSummary || "";
+    form.motivation = request?.motivation || "";
+    rejectionReason.value = request?.rejectionReason || "";
+    initializing.value = false;
+  } catch {
+    if (active()) errorMessage.value = "No pudimos cargar tu solicitud. Intenta nuevamente.";
   }
-
-  if (request?.status === "approved") {
-    await appContext.loadForUser(uid, { force: true });
-    appContext.setActiveMode("psychologist");
-    await router.replace("/psicologo/sesiones");
-    return;
-  }
-
-  form.professionalName =
-    request?.professionalName ||
-    profile?.nombre ||
-    auth.currentUser?.displayName ||
-    "";
-  form.licenseNumber = request?.licenseNumber || "";
-  form.country = request?.country || profile?.pais || form.country;
-  form.phone = request?.phone || profile?.telefono || "";
-  form.yearsExperience = request?.yearsExperience || 0;
-  form.specialties = request?.specialties || [];
-  form.approaches = request?.approaches || [];
-  form.modalities = request?.modalities?.length
-    ? request.modalities
-    : ["Remoto"];
-  form.gender = request?.gender || "";
-  form.practiceLocation = request?.practiceLocation || "";
-  form.professionalSummary = request?.professionalSummary || "";
-  form.motivation = request?.motivation || "";
-  rejectionReason.value = request?.rejectionReason || "";
-});
+}
 
 async function submit() {
-  if (!canSubmit.value) return;
+  const uid = auth.currentUser?.uid;
+  if (!uid || !canSubmit.value) return;
+  const active = captureSession();
 
   saving.value = true;
   errorMessage.value = "";
@@ -275,11 +297,14 @@ async function submit() {
 
   try {
     const result = await submitPsychologistApplication({ ...form });
-    await appContext.loadForUser(auth.currentUser.uid, { force: true });
+    if (!active()) return;
+    await appContext.loadForUser(uid, { force: true });
+    if (!active()) return;
     await router.replace(
       result.nextRoute || "/onboarding/psicologo/pendiente"
     );
   } catch (error) {
+    if (!active()) return;
     console.error("Psychologist onboarding error:", error);
     emailVerificationRequired.value = isEmailVerificationRequired(error);
     errorMessage.value = getCallableErrorMessage(
@@ -287,7 +312,7 @@ async function submit() {
       "No pudimos enviar tu solicitud. Revisa los datos e intenta nuevamente."
     );
   } finally {
-    saving.value = false;
+    if (active()) saving.value = false;
   }
 }
 </script>

@@ -1,5 +1,5 @@
 import { getFunctions, httpsCallable } from "firebase/functions";
-import { app } from "@/plugins/Firebase/firebase";
+import { app, auth } from "@/plugins/Firebase/firebase";
 
 const FUNCTIONS_REGION = "southamerica-east1";
 const functions = getFunctions(app, FUNCTIONS_REGION);
@@ -21,21 +21,41 @@ export const REGISTRATION_INTENTS = {
   PSYCHOLOGIST: "psychologist",
 };
 
-export const REGISTRATION_INTENT_STORAGE_KEY =
-  "lurems-registration-intent";
+const REGISTRATION_INTENT_STORAGE_KEY = "lurems-registration-intent";
+
+export function readRegistrationIntent(uid) {
+  try {
+    // Older values lack an owner, so the active user will select their profile.
+    sessionStorage.removeItem(REGISTRATION_INTENT_STORAGE_KEY);
+    const intent = sessionStorage.getItem(`${REGISTRATION_INTENT_STORAGE_KEY}:${uid}`);
+    return Object.values(REGISTRATION_INTENTS).includes(intent) ? intent : "";
+  } catch {
+    return "";
+  }
+}
+
+export function rememberRegistrationIntent(uid, intent) {
+  try {
+    const key = `${REGISTRATION_INTENT_STORAGE_KEY}:${uid}`;
+    if (intent) sessionStorage.setItem(key, intent);
+    else sessionStorage.removeItem(key);
+  } catch {
+    // Registration still works when browser storage is unavailable.
+  }
+}
 
 export async function finalizeRegistration(data = {}) {
-  const result = await finalizeRegistrationCallable(data);
+  const result = await finalizeRegistrationCallable({...data, sessionUid: auth.currentUser?.uid ?? null});
   return result.data;
 }
 
 export async function completePatientOnboarding(data = {}) {
-  const result = await completePatientOnboardingCallable(data);
+  const result = await completePatientOnboardingCallable({...data, sessionUid: auth.currentUser?.uid ?? null});
   return result.data;
 }
 
 export async function submitPsychologistApplication(data = {}) {
-  const result = await submitPsychologistApplicationCallable(data);
+  const result = await submitPsychologistApplicationCallable({...data, sessionUid: auth.currentUser?.uid ?? null});
   return result.data;
 }
 

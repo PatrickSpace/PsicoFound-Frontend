@@ -37,6 +37,7 @@
             height="5"
           />
           <v-divider class="my-5" />
+          <UseAnotherAccount v-if="allowAccountSwitch" class="mb-4" />
           <slot />
         </v-card>
       </div>
@@ -45,9 +46,11 @@
 </template>
 
 <script setup>
+import UseAnotherAccount from "@/components/auth/UseAnotherAccount.vue";
 import MainLogo from "@/components/Common/MainLogo.vue";
 
 defineProps({
+  allowAccountSwitch: Boolean,
   eyebrow: {
     type: String,
     default: "Configura tu cuenta",

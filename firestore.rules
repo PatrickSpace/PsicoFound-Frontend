@@ -228,6 +228,10 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    match /professional_review_emails/{eventId} {
+      allow read, write: if false;
+    }
+
     match /psychologist_requests/{requestId} {
       allow read: if isAdmin() || (
         signedIn() &&
