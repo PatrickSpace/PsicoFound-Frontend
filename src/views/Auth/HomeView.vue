@@ -29,6 +29,7 @@
               </v-col>
 
               <v-col cols="12" class="">
+                <p class="text-caption theme-contrast-text mb-2">Vista de prueba · Lurems Web App</p>
                 <img
                   src="@/assets/img/lurems-logo-principal-transparent.webp"
                   alt="Lurems"
