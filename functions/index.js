@@ -380,3 +380,49 @@ exports.reconcilePayments = onSchedule(
       if (process.env.PAYMENT_PROVIDER) await marketplaceHandlers.reconcilePayments();
     },
 );
+
+const {defineSecret} = require("firebase-functions/params");
+const {logger: reviewEmailLogger} = require("firebase-functions");
+const {createReviewEmailWorker} = require("./src/onboarding/reviewEmail/queue");
+const {createResendTransport, createFakeTransport} = require("./src/onboarding/reviewEmail/transport");
+const resendApiKey = defineSecret("RESEND_API_KEY");
+const sendReviewEmail = process.env.PROFESSIONAL_EMAIL_TRANSPORT === "resend";
+const reviewEmailEmulator = process.env.FUNCTIONS_EMULATOR === "true";
+
+exports.deliverProfessionalReviewEmails = onSchedule({
+  schedule: "every 1 minutes",
+  minInstances: 0,
+  maxInstances: 1,
+  concurrency: 1,
+  retryCount: 0,
+  timeoutSeconds: 300,
+  secrets: sendReviewEmail && !reviewEmailEmulator ? [resendApiKey] : [],
+}, async () => {
+  const from = process.env.PROFESSIONAL_EMAIL_FROM;
+  const origin = process.env.PROFESSIONAL_EMAIL_APP_ORIGIN;
+  const domain = process.env.PROFESSIONAL_EMAIL_DOMAIN;
+  const isolated = isolatedProvider && process.env.FIRESTORE_EMULATOR_HOST &&
+    process.env.FIREBASE_AUTH_EMULATOR_HOST;
+  if (reviewEmailEmulator ? !isolated : !sendReviewEmail) return;
+  const key = isolated ? "" : resendApiKey.value();
+  const senderDomain = from?.match(/^(?:[^<>]+ <)?[^@<>\s]+@([^<>\s]+)>?$/)?.[1];
+  let validOrigin = false;
+  try {
+    const url = new URL(origin);
+    validOrigin = url.protocol === "https:" && url.href === `${url.origin}/`;
+  } catch {
+    // Invalid or missing configuration leaves the queue available for future processing.
+  }
+  if (!isolated && (!key || !domain || senderDomain?.toLowerCase() !== domain.toLowerCase() || !validOrigin)) {
+    reviewEmailLogger.error("Professional review email configuration incomplete");
+    return;
+  }
+  await createReviewEmailWorker({
+    db: operationalDb(),
+    getUser: (uid) => admin.auth().getUser(uid),
+    from: isolated ? "Lurems <profesional@example.test>" : from,
+    origin: isolated ? "https://app.lurems.lat" : origin,
+    send: isolated ? createFakeTransport().send : createResendTransport(key),
+    logger: reviewEmailLogger,
+  }).drain();
+});

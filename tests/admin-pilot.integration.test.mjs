@@ -1,5 +1,8 @@
 import {test,beforeEach,afterEach} from 'node:test';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import queue from '../functions/src/onboarding/reviewEmail/queue.js';
+import transport from '../functions/src/onboarding/reviewEmail/transport.js';
 import {initializeApp,deleteApp} from 'firebase/app';
 import {getFirestore,connectFirestoreEmulator,doc,getDoc,setDoc,updateDoc,deleteDoc,terminate,setLogLevel} from 'firebase/firestore';
 import {adminAuth,adminFirestore} from './helpers/admin-sdk.mjs';
@@ -26,6 +29,9 @@ const denied={code:'permission-denied'};
 test('ADMIN-01 direct rules deny anonymous, patient, professional; ordinary admin cannot read clinical content or write sensitive records',async()=>{
  for(const uid of ['anonymous','patient-b','professional-a']){
   const d=client(uid);
+  const emailEvent = doc(d, 'professional_review_emails/synthetic');
+  await assert.rejects(getDoc(emailEvent),denied);
+  await assert.rejects(setDoc(emailEvent,{status:'accepted'}),denied);
   for(const path of ['users/review-admin','admin_audit/unknown','payment_audit/unknown','professional_obligations/unknown'])await assert.rejects(getDoc(doc(d,path)),denied);
  }
  const d=client('review-admin');
@@ -60,6 +66,10 @@ test('ADMIN-03 competing approval/rejection and application retries cannot dupli
  await httpCall('review-admin','reviewPsychologistApplication',{requestId:id,action:req.status==='approved'?'approve':'reject',rejectionReason:'Completar información declarada'});
  assert.equal((await db.collection('therapists').where('uid','==','patient-c').get()).size,profiles.size);
  assert.equal((await db.collection('admin_audit').where('targetUid','==','patient-c').get()).size,1);
+ const events = await db.collection(queue.collectionName).where('requestId','==',id).get();
+ assert.equal(events.size,1);
+ assert.equal(events.docs[0].data().decision,req.status);
+ assert.ok(events.docs[0].data().reviewedAt.isEqual(req.reviewedAt));
 });
 
 test('ADMIN-04 rejected applicant can resubmit; stale request cannot alter the new application',async()=>{
@@ -69,6 +79,9 @@ test('ADMIN-04 rejected applicant can resubmit; stale request cannot alter the n
  await httpCall('review-admin','reviewPsychologistApplication',{requestId:second,action:'approve'});
  const user=(await db.doc('users/patient-c').get()).data();assert.ok(user.roles.includes('patient'));assert.ok(user.roles.includes('psychologist'));assert.equal(user.latestPsychologistRequestId,second);
  assert.equal((await db.collection('therapists').where('uid','==','patient-c').get()).size,1);
+ const events = (await db.collection(queue.collectionName).get()).docs.map(doc => doc.data());
+ assert.deepEqual(new Map(events.map(event => [event.requestId,event.decision])),
+   new Map([[first,'rejected'],[second,'approved']]));
 });
 
 test('ADMIN-05 sensitive edits preserve Auth and professional qualification, reject stale writes, protect last admin under concurrent self-demotion',async()=>{
@@ -236,4 +249,157 @@ test('ADMIN-17 orphaned or disabled Auth accounts cannot substitute for the last
  await adminAuth.getAuth(app).updateUser('admin-second',{disabled:false});
  await httpCall('review-admin','updateUserByAdmin',userEdit('review-admin'));
  assert.deepEqual((await db.doc('users/review-admin').get()).data().roles,['patient']);
+});
+
+const reviewEmail = (requestId, action = 'reject') => httpCall('review-admin',
+  'reviewPsychologistApplication', {requestId, action, rejectionReason: 'Motivo privado <&>'});
+
+async function queuedReview(action) {
+  const id = await apply();
+  await reviewEmail(id, action);
+  const snapshot = await db.collection(queue.collectionName).where('requestId', '==', id).get();
+  assert.equal(snapshot.size, 1);
+  return snapshot.docs[0].ref;
+}
+
+function reviewWorker(outcomes = []) {
+  let clock = Date.now() + 5000;
+  const auth = adminAuth.getAuth(app);
+  const fake = transport.createFakeTransport(outcomes);
+  const options = {db, from: 'Lurems <revision@example.test>', origin: 'https://app.lurems.lat',
+    getUser: uid => auth.getUser(uid), send: fake.send, now: () => clock};
+  return {auth, fake, options, worker: queue.createReviewEmailWorker(options),
+    advance(ms) { clock += ms; }, get now() { return clock; }};
+}
+
+test('CA06 a queue creation conflict rolls back the decision, profile and audit atomically', async () => {
+  const id = await apply();
+  await assert.rejects(httpCall('C','reviewPsychologistApplication',{requestId:id,action:'approve'}), denied);
+  assert.equal((await db.collection(queue.collectionName).get()).size, 0);
+  const key = createHash('sha256').update(JSON.stringify([id, 'approved'])).digest('hex');
+  const ref = db.collection(queue.collectionName).doc(key);
+  await ref.create({syntheticConflict:true});
+  await assert.rejects(reviewEmail(id, 'approve'));
+  assert.equal((await db.doc(`psychologist_requests/${id}`).get()).data().status, 'pending');
+  assert.equal((await db.doc('users/patient-c').get()).data().professionalAccessStatus, 'pending');
+  assert.equal((await db.collection('therapists').where('uid','==','patient-c').get()).size, 0);
+  assert.equal((await db.collection('admin_audit').where('targetUid','==','patient-c').get()).size, 0);
+  assert.deepEqual((await ref.get()).data(), {syntheticConflict:true});
+});
+
+test('CA07 and CA08 concurrent workers, lost response and expired lease replay one logical send', async () => {
+  const ref = await queuedReview('reject');
+  const harness = reviewWorker(['timeout']);
+  const other = queue.createReviewEmailWorker(harness.options);
+  await Promise.all([harness.worker.drain({intervalMs:0}), other.processEvent(ref)]);
+  let event = (await ref.get()).data();
+  assert.equal(event.status, 'retry');
+  assert.equal(event.lastError, 'transport_response_lost');
+  assert.equal(event.attempts, 1);
+  assert.equal(harness.fake.calls.length, 1);
+  assert.equal(harness.fake.accepted.size, 1);
+  const expires = adminFirestore.Timestamp.fromMillis(event.nextAttemptAt.toMillis() + queue.leaseMs);
+  await ref.update({status:'processing', leaseOwner:'interrupted', leaseExpiresAt:expires, nextAttemptAt:expires});
+  await other.processEvent(ref);
+  assert.equal(harness.fake.calls.length, 1);
+  harness.advance(2 * queue.leaseMs);
+  await other.processEvent(ref);
+  await other.processEvent(ref);
+  event = (await ref.get()).data();
+  assert.equal(event.status, 'accepted');
+  assert.equal(event.attempts, 2);
+  assert.ok(event.acceptedAt && event.providerId && event.contentHash);
+  assert.deepEqual(harness.fake.calls, [harness.fake.calls[0], harness.fake.calls[0]]);
+  assert.equal(harness.fake.accepted.size, 1);
+});
+
+test('CA08 a provider acceptance followed by an interrupted persistence expires to operational review', async () => {
+  const ref = await queuedReview('approve');
+  const harness = reviewWorker();
+  const interrupted = queue.createReviewEmailWorker({...harness.options,
+    send: async (...args) => {
+      await harness.fake.send(...args);
+      throw new Error('synthetic process crash before persisting acceptance');
+    }});
+  await assert.rejects(interrupted.processEvent(ref));
+  assert.equal((await ref.get()).data().status,'processing');
+  assert.equal(harness.fake.accepted.size,1);
+  harness.advance(queue.idempotencyWindowMs + queue.leaseMs);
+  await harness.worker.drain({intervalMs:0});
+  assert.equal((await ref.get()).data().status,'needs_review');
+  assert.equal((await ref.get()).data().lastError,'idempotency_window_expired');
+  assert.equal(harness.fake.calls.length,1);
+  assert.equal((await db.doc('users/patient-c').get()).data().professionalAccessStatus,'approved');
+});
+
+test('CA09 backoff, attempt ceiling and permanent rejection persist their outcome', async () => {
+  const ref = await queuedReview('reject');
+  const harness = reviewWorker(Array(queue.maxAttempts).fill('transient'));
+  for (const delay of queue.retryDelaysMs) {
+    await harness.worker.processEvent(ref);
+    const event = (await ref.get()).data();
+    assert.equal(event.status,'retry');
+    assert.equal(event.nextAttemptAt.toMillis(), harness.now + delay);
+    await harness.worker.processEvent(ref);
+    assert.equal((await ref.get()).data().attempts,event.attempts);
+    harness.advance(delay);
+  }
+  await harness.worker.processEvent(ref);
+  const exhausted = (await ref.get()).data();
+  assert.equal(exhausted.status,'needs_review');
+  assert.equal(exhausted.lastError,'attempt_limit');
+  assert.equal(exhausted.attempts,queue.maxAttempts);
+
+  const permanentRef = await queuedReview('approve');
+  const permanent = reviewWorker(['permanent']);
+  await permanent.worker.processEvent(permanentRef);
+  assert.equal((await permanentRef.get()).data().lastError,'fake_permanent');
+  assert.equal((await permanentRef.get()).data().nextAttemptAt,undefined);
+  assert.equal((await db.doc('users/patient-c').get()).data().professionalAccessStatus,'approved');
+});
+
+test('CA10 verified Auth recipient is resolved at first send and stays pinned; unavailable recipients are held', async () => {
+  const ref = await queuedReview('reject');
+  const harness = reviewWorker(['transient']);
+  try {
+    await harness.auth.updateUser('patient-c',{email:'updated@example.test',emailVerified:true});
+    await harness.worker.processEvent(ref);
+    assert.equal(harness.fake.calls[0].payload.to[0],'updated@example.test');
+    await harness.auth.updateUser('patient-c',{email:'later@example.test',emailVerified:false});
+    harness.advance(queue.retryDelaysMs[0]);
+    await harness.worker.processEvent(ref);
+    assert.deepEqual(harness.fake.calls[0],harness.fake.calls[1]);
+    await harness.auth.updateUser('patient-c',{email:'patient-c@example.test',emailVerified:true});
+    const unverifiedRef = await queuedReview('approve');
+    await harness.auth.updateUser('patient-c',{emailVerified:false});
+    await harness.worker.processEvent(unverifiedRef);
+    assert.equal((await unverifiedRef.get()).data().lastError,'recipient_unavailable');
+    await unverifiedRef.update({status:'pending',nextAttemptAt:adminFirestore.Timestamp.fromMillis(harness.now)});
+    const missing = queue.createReviewEmailWorker({...harness.options, getUser: async () => ({emailVerified:true})});
+    await missing.processEvent(unverifiedRef);
+    assert.equal((await unverifiedRef.get()).data().lastError,'recipient_unavailable');
+    assert.equal(harness.fake.calls.length,2);
+  } finally {
+    await harness.auth.updateUser('patient-c',{email:'patient-c@example.test',emailVerified:true});
+  }
+});
+
+test('CA14 decision templates omit private details and include both formats and local review entry', async () => {
+  const rejected = await queuedReview('reject');
+  const approved = await queuedReview('approve');
+  const {worker,fake} = reviewWorker();
+  await worker.drain({intervalMs:0});
+  assert.equal(fake.calls.length,2);
+  for (const [ref,cta] of [[rejected,'Revisar y corregir mi solicitud'],[approved,'Ir a mi espacio profesional']]) {
+    const {payload,status} = (await ref.get()).data();
+    assert.equal(status,'accepted');
+    for (const body of [payload.html,payload.text]) {
+      assert.ok(body.includes(cta));
+      assert.ok(body.includes('https://app.lurems.lat/onboarding?revision=profesional'));
+      assert.ok(body.includes('misma cuenta'));
+      assert.match(body,/Decisión del/);
+      assert.doesNotMatch(body,/Motivo privado|patient-c|\{\{/);
+    }
+    assert.match(payload.html,/src="https:\/\//);
+  }
 });

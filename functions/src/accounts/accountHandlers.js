@@ -181,6 +181,9 @@ async function getAccountAccessStatus(request) {
 
 async function acceptCurrentConsent(request) {
   const auth = requireAuth(request);
+  if (Object.hasOwn(request.data || {}, "sessionUid") && request.data.sessionUid !== auth.uid) {
+    throw new HttpsError("unauthenticated", "La sesión de esta operación cambió.");
+  }
   const db = firestoreAdmin.getFirestore();
   const userRef = db.doc(`users/${auth.uid}`);
   const result = await db.runTransaction(async (transaction) => {

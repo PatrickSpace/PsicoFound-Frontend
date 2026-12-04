@@ -113,6 +113,7 @@ import {
   sendPasswordResetEmail,
   signInWithPopup,
 } from "firebase/auth";
+import { useAccountSession } from "@/composables/useAccountSession";
 import { useRouter } from "vue-router";
 import { safeReturnPath } from "@/utils/returnPath";
 import { useAppContextStore } from "@/store/appContext";
@@ -123,6 +124,7 @@ import {
 
 const router = useRouter();
 const appContext = useAppContextStore();
+const captureSession = useAccountSession();
 
 const form = reactive({ usuario: "", password: "" });
 const valid = ref(false);
@@ -141,7 +143,7 @@ const r = {
 };
 
 async function LogIn() {
-  if (!valid.value || loading.value) return;
+  if (!valid.value || loading.value || loadingGoogle.value) return;
   loading.value = true;
   try {
     const userlogged = await signInWithEmailAndPassword(
@@ -160,7 +162,7 @@ async function LogIn() {
 }
 
 async function LoginGoogle() {
-  if (loadingGoogle.value) return;
+  if (loadingGoogle.value || loading.value) return;
 
   try {
     loadingGoogle.value = true;
@@ -178,6 +180,10 @@ async function LoginGoogle() {
 }
 
 async function routeAfterLogin(user) {
+  const active = captureSession(user);
+  if (!active()) return;
+  const requestedRoute = router.currentRoute.value.query.redirect;
+  const redirect = safeReturnPath(requestedRoute, "/onboarding");
   const usesPassword = user.providerData.some(
     (provider) => provider.providerId === "password"
   );
@@ -185,29 +191,30 @@ async function routeAfterLogin(user) {
     await router.replace({
       path: "/verificar-correo",
       query: {
-        redirect:
-          typeof router.currentRoute.value.query.redirect === "string"
-            ? router.currentRoute.value.query.redirect
-            : "/onboarding",
+        redirect,
       },
     });
     return;
   }
-  let profile = await getUserById(user.uid);
+  const profile = await getUserById(user.uid);
+  if (!active()) return;
+  if (redirect === "/onboarding?revision=profesional") {
+    await router.replace(redirect);
+    return;
+  }
 
   if (!profile) {
-    const redirect = router.currentRoute.value.query.redirect;
-    await router.replace(typeof redirect === "string" ?
-      {path: "/onboarding", query: {redirect: safeReturnPath(redirect)}} : "/onboarding");
+    await router.replace(redirect === "/onboarding" ? redirect :
+      {path: "/onboarding", query: {redirect}});
     return;
   }
 
   await appContext.loadForUser(user.uid, { force: true });
   const onboardingRoute = getPostAuthenticationRoute(profile);
-  const requestedRoute = router.currentRoute.value.query.redirect;
+  if (!active()) return;
   const target =
     onboardingRoute === "/dashboard" && typeof requestedRoute === "string"
-      ? requestedRoute
+      ? safeReturnPath(requestedRoute)
       : onboardingRoute;
 
   if (

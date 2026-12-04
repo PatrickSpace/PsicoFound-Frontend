@@ -518,7 +518,7 @@ test('email verification: failed delivery keeps the account recoverable and does
 test('email verification: interrupted screen download recovers without repeating registration', async({page},info)=>{
  const email=`chunk-recovery-${info.project.name}-${Date.now()}@example.test`;
  let interrupted=false;
- await page.route('**/src/views/Auth/VerifyEmailView.vue',async route=>{
+ await page.route(/\/src\/views\/Auth\/VerifyEmailView\.vue(?:\?.*)?$/,async route=>{
   if(!interrupted){interrupted=true;return route.abort('failed');}
   return route.continue();
  });

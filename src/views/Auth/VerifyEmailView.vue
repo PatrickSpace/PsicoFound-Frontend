@@ -33,9 +33,7 @@
           </v-btn>
           <p v-if="cooldownSeconds > 0" class="text-caption" role="status">Podrás solicitar otro enlace en {{ cooldownSeconds }} s.</p>
           <p class="text-caption">Al volver a esta ventana comprobaremos la confirmación automáticamente.</p>
-          <v-btn class="pf-btn-ghost" variant="text" @click="logout">
-            Usar otra cuenta
-          </v-btn>
+          <UseAnotherAccount />
         </div>
       </v-card>
     </main>
@@ -44,7 +42,8 @@
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
-import { signOut } from "firebase/auth";
+import UseAnotherAccount from "@/components/auth/UseAnotherAccount.vue";
+import { useAccountSession } from "@/composables/useAccountSession";
 import { useAuthStore } from "@/store/auth";
 import { sendVerificationEmail, verificationDelivery, verificationLastAttempt, verificationSendError } from "@/services/emailVerificationService";
 import { safeReturnPath } from "@/utils/returnPath";
@@ -65,19 +64,19 @@ const messageColor = ref(route.query.delivery === "failed" ? "warning" : "info")
 const now = ref(Date.now());
 const cooldownSeconds = computed(() => verificationResendSeconds(verificationLastAttempt(currentUser.value?.uid), now.value));
 let timer;
-let alive = true;
+const captureSession = useAccountSession();
 const onFocus = () => checkVerification(true);
 onMounted(() => {
   timer = setInterval(() => { now.value = Date.now(); }, 1000);
   window.addEventListener("focus", onFocus);
   checkVerification(true);
 });
-onBeforeUnmount(() => { alive = false; clearInterval(timer); window.removeEventListener("focus", onFocus); });
+onBeforeUnmount(() => { clearInterval(timer); window.removeEventListener("focus", onFocus); });
 
 async function checkVerification(silent = false) {
   if (!auth.currentUser || checking.value || sending.value) return;
   const user = auth.currentUser;
-  const active = () => alive && auth.currentUser?.uid === user.uid;
+  const active = captureSession(user);
   checking.value = true;
   try {
     await user.reload();
@@ -85,6 +84,7 @@ async function checkVerification(silent = false) {
     if (user.emailVerified) {
       const uid = user.uid;
       await user.getIdToken(true);
+      if (!active()) return;
       const profile = await getUserById(uid);
       if (!active()) return;
       await router.replace(
@@ -109,8 +109,7 @@ async function checkVerification(silent = false) {
 
 async function resend() {
   if (!auth.currentUser || sending.value || checking.value || cooldownSeconds.value > 0) return;
-  const uid = auth.currentUser.uid;
-  const active = () => alive && auth.currentUser?.uid === uid;
+  const active = captureSession();
   sending.value = true;
   try {
     await sendVerificationEmail(auth.currentUser);
@@ -126,8 +125,4 @@ async function resend() {
   }
 }
 
-async function logout() {
-  await signOut(auth);
-  await router.replace("/login");
-}
 </script>
