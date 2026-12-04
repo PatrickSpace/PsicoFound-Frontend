@@ -29,9 +29,6 @@
               </v-col>
 
               <v-col cols="12" class="">
-                <p v-if="showIncidentNotice" class="text-caption theme-contrast-text mb-2">
-                  Prueba de incidencia · Web App
-                </p>
                 <img
                   src="@/assets/img/lurems-logo-principal-transparent.webp"
                   alt="Lurems"
@@ -83,8 +80,6 @@
 <script setup>
 import { useNavigationFeedback } from "@/composables/useNavigationFeedback";
 
-const showIncidentNotice = ["preview", "production"].includes(import.meta.env.VITE_VERCEL_ENV) ||
-  window.location.hostname === "psico-found-frontend.vercel.app";
 const navigation = useNavigationFeedback();
 </script>
 <style scoped>
