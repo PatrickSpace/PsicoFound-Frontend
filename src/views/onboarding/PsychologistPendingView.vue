@@ -1,6 +1,5 @@
 <template>
   <OnboardingShell
-    allow-account-switch
     eyebrow="Revisión profesional"
     title="Tu solicitud está en revisión"
     subtitle="Un administrador validará tus datos antes de habilitar la vista profesional."
@@ -61,7 +60,6 @@
 
 <script setup>
 import { computed, ref } from "vue";
-import { useAccountSession } from "@/composables/useAccountSession";
 import { useRouter } from "vue-router";
 import OnboardingShell from "@/components/onboarding/OnboardingShell.vue";
 import { auth } from "@/plugins/Firebase/firebase";
@@ -71,7 +69,6 @@ import { getLatestPsychologistRequestByUser } from "@/services/psychologistReque
 const router = useRouter();
 const appContext = useAppContextStore();
 const checking = ref(false);
-const captureSession = useAccountSession();
 const errorMessage = ref("");
 const hasCompletedPatientRegistration = computed(() =>
   appContext.hasPatientAccess &&
@@ -79,19 +76,16 @@ const hasCompletedPatientRegistration = computed(() =>
 );
 
 async function checkStatus() {
-  const uid = auth.currentUser?.uid;
-  if (!uid || checking.value) return;
-  const active = captureSession();
   checking.value = true;
   errorMessage.value = "";
 
   try {
-    const request = await getLatestPsychologistRequestByUser(uid);
-    if (!active()) return;
+    const request = await getLatestPsychologistRequestByUser(
+      auth.currentUser?.uid
+    );
 
     if (request?.status === "approved") {
-      await appContext.loadForUser(uid, { force: true });
-      if (!active()) return;
+      await appContext.loadForUser(auth.currentUser.uid, { force: true });
       appContext.setActiveMode("psychologist");
       await router.replace("/psicologo/sesiones");
       return;
@@ -111,11 +105,10 @@ async function checkStatus() {
       })
     );
   } catch (error) {
-    if (!active()) return;
     console.error("Professional status error:", error);
     errorMessage.value = "No pudimos consultar el estado. Intenta nuevamente.";
   } finally {
-    if (active()) checking.value = false;
+    checking.value = false;
   }
 }
 
@@ -123,9 +116,8 @@ async function openPatientView() {
   const uid = auth.currentUser?.uid;
   if (!uid || !hasCompletedPatientRegistration.value) return;
 
-  const active = captureSession();
   await appContext.loadForUser(uid, { force: true });
-  if (!active() || !hasCompletedPatientRegistration.value) return;
+  if (uid !== auth.currentUser?.uid || !hasCompletedPatientRegistration.value) return;
   appContext.setActiveMode("patient");
   await router.push("/dashboard");
 }

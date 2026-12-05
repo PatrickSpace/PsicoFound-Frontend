@@ -23,11 +23,9 @@ export async function createAvailabilitySlot(data) {
 export async function closeAvailabilitySlot(slotId, therapistId) {
   return manage({action: "close", slotId, therapistId});
 }
-export async function getAvailabilityByTherapist(therapistId, { availableOnly = false } = {}) {
+export async function getAvailabilityByTherapist(therapistId) {
   if (!therapistId) return [];
-  const constraints = [where("therapistId", "==", therapistId)];
-  if (availableOnly) constraints.push(where("status", "==", "available"));
-  const snapshot = await getDocs(query(collection(db, "therapist_availability"), ...constraints));
+  const snapshot = await getDocs(query(collection(db, "therapist_availability"), where("therapistId", "==", therapistId)));
   return snapshot.docs.map((item) => {
     const original = item.data();
     const schedule = resolveSchedule(original);
@@ -42,6 +40,6 @@ export async function getAvailabilityByTherapist(therapistId, { availableOnly = 
 }
 export async function getAvailableSlotsByTherapist(therapistId) {
   const now = new Date();
-  return (await getAvailabilityByTherapist(therapistId, { availableOnly: true })).filter((slot) =>
+  return (await getAvailabilityByTherapist(therapistId)).filter((slot) =>
     slot.status === "available" && slot.scheduleStatus === "resolved" && new Date(slot.startAtIso) > now);
 }

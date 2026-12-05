@@ -1,5 +1,4 @@
 import { createRouter, createWebHistory } from "vue-router";
-import { auth } from "@/plugins/Firebase/firebase";
 import { useAuthStore } from "@/store/auth";
 import { safeReturnPath } from "@/utils/returnPath";
 import { installChunkRecovery } from "@/utils/chunkRecovery";
@@ -37,8 +36,6 @@ import { useAppContextStore } from "@/store/appContext";
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes: [
-    { path: '/:pathMatch(.*)*', name: 'not-found',
-      component: () => import('@/views/NotFoundView.vue'), meta: { public: true } },
     {
       path: "/cuenta-suspendida", name: "suspended-account",
       component: () => import("@/views/Auth/SuspendedAccountView.vue"),
@@ -250,25 +247,20 @@ router.beforeEach(async (to) => {
   if (to.name === "home") return;
   const authStore = useAuthStore();
   await authStore.initAuth();
-  const user = auth.currentUser;
-  const generation = authStore.sessionGeneration;
-  const active = () => auth.currentUser === user && authStore.sessionGeneration === generation &&
-    !authStore.switchingAccount;
-  if (authStore.switchingAccount && (to.name !== "login" || user)) return false;
+  const user = authStore.currentUser;
   const isPublicRoute = Boolean(to.meta.public);
   const isGuestOnlyRoute = Boolean(to.meta.guestOnly);
 
   if (!user && !isPublicRoute) {
     return {
       path: "/login",
-      query: { redirect: safeReturnPath(to.fullPath) },
+      query: { redirect: to.fullPath },
     };
   }
 
   if (user) {
     const context = useAppContextStore();
     await context.loadForUser(user.uid);
-    if (!active()) return false;
     const profile = context.userProfile;
     if (profile?.accountStatus === "suspended") {
       if (to.name === "suspended-account") return;
@@ -288,7 +280,7 @@ router.beforeEach(async (to) => {
   ) {
     return {
       path: "/verificar-correo",
-      query: { redirect: safeReturnPath(to.fullPath) },
+      query: { redirect: to.fullPath },
     };
   }
 
@@ -307,25 +299,15 @@ router.beforeEach(async (to) => {
     const [{ getAccountAccessStatus }, { getBlockingOnboardingRoute }] = await Promise.all([
       import("@/services/accountService"), import("@/services/onboardingService"),
     ]);
-    if (!active()) return false;
     if (appContext.userProfile) {
       const access = await getAccountAccessStatus();
-      if (!active()) return false;
       if (access.reason === "consent_required") {
         return {path: "/registro", query: {redirect: safeReturnPath(to.fullPath)}};
       }
     }
-    const profile = appContext.userProfile || {};
-    const blockingOnboardingRoute = getBlockingOnboardingRoute(profile);
-
-    if (to.name === "psychologist-onboarding-pending" &&
-        profile.professionalAccessStatus !== "pending") {
-      return "/onboarding";
-    }
-    if (to.meta.onboarding && to.name !== "onboarding" &&
-        blockingOnboardingRoute && to.path !== blockingOnboardingRoute) {
-      return blockingOnboardingRoute;
-    }
+    const blockingOnboardingRoute = getBlockingOnboardingRoute(
+      appContext.userProfile || {}
+    );
 
     if (
       blockingOnboardingRoute &&

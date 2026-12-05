@@ -1,5 +1,4 @@
 /* eslint-disable max-len */
-const {enqueueReviewEmail} = require("./reviewEmail/queue");
 const firestoreAdmin = require("firebase-admin/firestore");
 const {FieldValue} = require("firebase-admin/firestore");
 const {requireAdmin: requireAdminTransaction, audit} = require("../accounts/adminHandlers");
@@ -18,6 +17,7 @@ async function finalizeRegistration(request) {
   const auth = requireAuth(request);
   const data = request.data || {};
   const token = auth.token || {};
+  const intent = normalizeRegistrationIntent(data.intent);
   const db = firestoreAdmin.getFirestore();
   const userRef = db.collection("users").doc(auth.uid);
   return db.runTransaction(async (transaction) => {
@@ -25,7 +25,6 @@ async function finalizeRegistration(request) {
     const existing = snapshot.data() || {};
     const currentLegalPolicy = await readLegalPolicy(transaction, db);
     const roles = normalizeRoles(existing.roles, existing.rol);
-    const intent = normalizeRegistrationIntent(existing.registrationIntent || data.intent);
     const now = FieldValue.serverTimestamp();
     const displayName = cleanText(
         data.displayName || token.name,
@@ -38,11 +37,11 @@ async function finalizeRegistration(request) {
     const payload = {
       id: auth.uid,
       email: token.email || existing.email || "",
-      nombre: existing.nombre || displayName || emailPrefix(token.email),
+      nombre: displayName || existing.nombre || emailPrefix(token.email),
       roles: roles.length ? roles : [PATIENT_ROLE],
       rol: getLegacyRole(roles.length ? roles : [PATIENT_ROLE]),
       registrationIntent: intent,
-      onboardingStatus: existing.onboardingStatus || "pending",
+      onboardingStatus: getInitialOnboardingStatus(existing, intent),
       patientOnboardingStatus:
       existing.patientOnboardingStatus || "pending",
       professionalAccessStatus: professionalStatus,
@@ -241,9 +240,6 @@ async function reviewPsychologistApplication(request) {
       throw new HttpsError("failed-precondition", "Ya existe un perfil profesional; revisa su consistencia sin duplicarlo.");
     }
     audit(transaction, db, auth.uid, application.userUid, "professional_application_reviewed", {requestId, status: desired});
-    enqueueReviewEmail(transaction, db, {
-      requestId, userUid: application.userUid, decision: desired, reviewedAt: now,
-    });
     if (action === "approve") {
       if (status === "approved" && application.therapistId) {
         result = {
@@ -333,9 +329,6 @@ async function reviewPsychologistApplication(request) {
 }
 
 function requireAuth(request) {
-  if (Object.hasOwn(request.data || {}, "sessionUid") && request.data.sessionUid !== request.auth?.uid) {
-    throw new HttpsError("unauthenticated", "La sesión de esta operación cambió.");
-  }
   if (!request.auth) {
     throw new HttpsError("unauthenticated", "Debes iniciar sesion.");
   }
@@ -435,6 +428,23 @@ function getLegacyRole(roles) {
   return PATIENT_ROLE;
 }
 
+function getInitialOnboardingStatus(existing, intent) {
+  if (existing.onboardingStatus === "complete") {
+    if (
+      intent === "psychologist" &&
+      !["pending", "approved"].includes(
+          normalizeProfessionalStatus(existing.professionalAccessStatus),
+      )
+    ) {
+      return "pending";
+    }
+
+    return "complete";
+  }
+
+  return "pending";
+}
+
 function normalizeProfessionalStatus(value) {
   const status = cleanText(value, 30).toLowerCase();
   return status || "draft";
@@ -454,10 +464,6 @@ function getNextRegistrationRoute(intent, profile) {
 
     if (profile.professionalAccessStatus === "approved") {
       return "/psicologo/sesiones";
-    }
-
-    if (profile.professionalAccessStatus === "rejected") {
-      return "/onboarding/psicologo";
     }
   }
 

@@ -13,7 +13,6 @@ import { db } from "@/plugins/Firebase/firestore";
 import { createOperationId } from "@/services/citaService";
 import { useAppContextStore } from "@/store/appContext";
 
-import { attachAppointments } from '@/services/appointmentRepository';
 import { agendaPresentation } from "@/utils/dateTime";
 
 function presentTherapy(data) {
@@ -37,7 +36,7 @@ export async function getTherapyById(terapiaId) {
 
   return {
     id: snapshot.id,
-    ...presentTherapy((await attachAppointments([{id: snapshot.id, ...snapshot.data()}]))[0]),
+    ...presentTherapy(snapshot.data()),
   };
 }
 
@@ -54,33 +53,30 @@ export async function getTherapiesByPatient(pacienteUid) {
 
   const snapshot = await getDocs(therapiesQuery);
 
-  const therapies = await attachAppointments(snapshot.docs.map(item => ({ id: item.id, ...item.data() })));
-  return therapies.map(therapy => ({ ...therapy, ...presentTherapy(therapy) }));
+  return snapshot.docs.map((item) => ({
+    id: item.id,
+    ...presentTherapy(item.data()),
+  }));
 }
 
 export function watchTherapiesByPatient(pacienteUid, onData, onError) {
-  if (!pacienteUid) { onData([]); return () => {}; }
-  let active = true, generation = 0;
-  let therapies = null, appointments = null;
-  async function emit() {
-    if (!active || !therapies || !appointments) return;
-    const current = ++generation;
-    const merged = await attachAppointments(therapies, appointments);
-    if (active && current === generation) {
-      onData(merged.map(therapy => ({ ...therapy, ...presentTherapy(therapy) })));
-    }
+  if (!pacienteUid) {
+    onData([]);
+    return () => {};
   }
-  const stops = [
-    onSnapshot(query(collection(db, THERAPIES_COLLECTION), where('pacienteUid', '==', pacienteUid)), snapshot => {
-      therapies = snapshot.docs.map(item => ({ id: item.id, ...item.data() }));
-      emit();
-    }, onError),
-    onSnapshot(query(collection(db, 'citas'), where('pacienteUid', '==', pacienteUid)), snapshot => {
-      appointments = snapshot.docs.map(item => ({ ...item.data(), citaId: item.id }));
-      emit();
-    }, onError),
-  ];
-  return () => { active = false; stops.forEach(stop => stop()); };
+
+  const therapiesQuery = query(
+    collection(db, THERAPIES_COLLECTION),
+    where("pacienteUid", "==", pacienteUid)
+  );
+  return onSnapshot(
+    therapiesQuery,
+    (snapshot) => onData(snapshot.docs.map((item) => ({
+      id: item.id,
+      ...presentTherapy(item.data()),
+    }))),
+    onError
+  );
 }
 
 export async function getTherapiesByTherapist(terapeutaId) {
@@ -96,8 +92,10 @@ export async function getTherapiesByTherapist(terapeutaId) {
 
   const snapshot = await getDocs(therapiesQuery);
 
-  const therapies = await attachAppointments(snapshot.docs.map(item => ({ id: item.id, ...item.data() })));
-  return therapies.map(therapy => ({ ...therapy, ...presentTherapy(therapy) }));
+  return snapshot.docs.map((item) => ({
+    id: item.id,
+    ...presentTherapy(item.data()),
+  }));
 }
 
 export async function getActiveTherapyByPatient(pacienteUid) {

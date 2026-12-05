@@ -1,5 +1,5 @@
 import { getFunctions, httpsCallable } from "firebase/functions";
-import { app, auth } from "@/plugins/Firebase/firebase";
+import { app } from "@/plugins/Firebase/firebase";
 
 const functions = getFunctions(
   app,
@@ -22,7 +22,6 @@ export function getAccountAccessStatus() {
 
 export function acceptCurrentConsent(policy) {
   return callAccountFunction("acceptCurrentConsent", {
-    sessionUid: auth.currentUser?.uid ?? null,
     legalAccepted: true, legalVersion: policy.version,
     termsUrl: policy.termsUrl, privacyUrl: policy.privacyUrl,
   });

@@ -1,9 +1,7 @@
 const {zonedDateTimeToDate, resolveSchedule} = require("./schedulePolicy.mjs");
 
 const OPEN_APPOINTMENT_STATUSES = new Set(["pendiente", "confirmada"]);
-const FINAL_APPOINTMENT_STATUSES = new Set([
-  "realizada", "cancelada", "no_asistio",
-]);
+const FINAL_APPOINTMENT_STATUSES = new Set(["realizada", "cancelada"]);
 
 const ROLE_TRANSITIONS = Object.freeze({
   patient: Object.freeze({
@@ -29,7 +27,7 @@ const ROLE_TRANSITIONS = Object.freeze({
 function normalizeStatus(value, fallback = "pendiente") {
   const normalized = typeof value === "string" ?
     value.trim().toLowerCase() : "";
-  return ["pendiente", "confirmada", "realizada", "cancelada", "no_asistio"]
+  return ["pendiente", "confirmada", "realizada", "cancelada"]
       .includes(normalized) ?
     normalized : fallback;
 }

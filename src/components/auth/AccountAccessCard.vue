@@ -24,7 +24,6 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { safeReturnPath } from "@/utils/returnPath";
-import { useAccountSession } from "@/composables/useAccountSession";
 import { useAuthStore } from "@/store/auth";
 import { acceptCurrentConsent, getAccountAccessStatus } from "@/services/accountService";
 import { legalConfig } from "@/config/legal";
@@ -34,7 +33,6 @@ const emit = defineEmits(["access", "status"]);
 const authStore = useAuthStore();
 const status = ref(null), error = ref(""), loading = ref(false), accepted = ref(false);
 let generation = 0;
-const captureSession = useAccountSession();
 const message = computed(() => ({
   eligibility_policy_unavailable: "La política de elegibilidad todavía está pendiente. La encuesta permanece deshabilitada.",
   policy_unavailable: "Los documentos legales aprobados todavía no están configurados. La encuesta permanece deshabilitada.",
@@ -46,13 +44,11 @@ const message = computed(() => ({
 })[status.value?.reason] || "Comprobando requisitos…");
 async function refresh() {
   const current = ++generation;
-  const inSession = captureSession();
-  const active = () => current === generation && inSession();
   status.value = null; error.value = ""; accepted.value = false;
   emit("access", false); emit("status", null); loading.value = true;
   try {
     const result = await getAccountAccessStatus();
-    if (!active()) return;
+    if (current !== generation) return;
     status.value = result;
     if (props.redirectToRegistration && !result.allowed) {
       const path = ["onboarding_required", "eligibility_required"].includes(result.reason) ?
@@ -62,21 +58,19 @@ async function refresh() {
     }
     emit("access", result.allowed); emit("status", result);
   } catch {
-    if (active()) error.value = "No pudimos comprobar tu cuenta. Intenta nuevamente.";
-  } finally { if (active()) loading.value = false; }
+    if (current === generation) error.value = "No pudimos comprobar tu cuenta. Intenta nuevamente.";
+  } finally { if (current === generation) loading.value = false; }
 }
 async function accept() {
   if (!accepted.value || !status.value?.legal || loading.value) return;
   const current = generation;
-  const inSession = captureSession();
-  const active = () => current === generation && inSession();
   loading.value = true; error.value = "";
   try {
     await acceptCurrentConsent(status.value.legal);
-    if (active()) await refresh();
+    if (current === generation) await refresh();
   } catch {
-    if (active()) error.value = "No pudimos registrar tu aceptación. Revisa los requisitos e intenta nuevamente.";
-  } finally { if (active()) loading.value = false; }
+    if (current === generation) error.value = "No pudimos registrar tu aceptación. Revisa los requisitos e intenta nuevamente.";
+  } finally { if (current === generation) loading.value = false; }
 }
 watch(() => [authStore.currentUser?.uid, legalConfig.version], ([uid]) => {
   if (uid) refresh();

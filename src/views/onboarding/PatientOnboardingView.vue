@@ -1,6 +1,5 @@
 <template>
   <OnboardingShell
-    allow-account-switch
     eyebrow="Perfil de paciente"
     title="Cuéntanos lo esencial sobre ti"
     subtitle="Estos datos nos permiten personalizar tu cuenta. La información sobre cómo te sientes se recopilará después, en una conversación separada."
@@ -74,8 +73,8 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from "vue";
-import { useAccountSession } from "@/composables/useAccountSession";
+import { onBeforeUnmount, reactive, ref } from "vue";
+import { onAuthStateChanged } from "firebase/auth";
 import { useRoute, useRouter } from "vue-router";
 import { safeReturnPath } from "@/utils/returnPath";
 import OnboardingShell from "@/components/onboarding/OnboardingShell.vue";
@@ -95,7 +94,7 @@ const route = useRoute();
 const appContext = useAppContextStore();
 const valid = ref(false);
 const initializing = ref(true);
-const captureSession = useAccountSession();
+let generation = 0;
 const eligibility = ref(null);
 const saving = ref(false);
 const errorMessage = ref("");
@@ -120,13 +119,16 @@ const rules = {
   },
 };
 
-onMounted(async () => {
-  const user = auth.currentUser;
+const stopAuth = onAuthStateChanged(auth, async (user) => {
+  const current = ++generation;
+  initializing.value = true;
+  saving.value = false;
+  eligibility.value = null;
+  Object.assign(form, {nombre: "", fechaNacimiento: "", telefono: "", pais: "Perú"});
   if (!user) return;
-  const active = captureSession(user);
   try {
     const [access, profile] = await Promise.all([getAccountAccessStatus(), getUserById(user.uid)]);
-    if (!active()) return;
+    if (current !== generation || auth.currentUser?.uid !== user.uid) return;
     eligibility.value = access.eligibility;
     form.nombre = profile?.nombre || user.displayName || user.email?.split("@")[0] || "";
     form.fechaNacimiento = profile?.fechaNacimiento || "";
@@ -134,37 +136,37 @@ onMounted(async () => {
     form.pais = profile?.pais || "Perú";
     form.zonaHoraria = profile?.zonaHoraria || form.zonaHoraria;
   } catch {
-    if (active()) errorMessage.value = "No pudimos cargar tu cuenta. Recarga para intentar nuevamente.";
+    if (current === generation) errorMessage.value = "No pudimos cargar tu cuenta. Recarga para intentar nuevamente.";
   } finally {
-    if (active()) initializing.value = false;
+    if (current === generation) initializing.value = false;
   }
 });
+onBeforeUnmount(() => { generation++; stopAuth(); });
 
 async function submit() {
   if (initializing.value || !valid.value || saving.value) return;
   const uid = auth.currentUser?.uid;
-  if (!uid) return;
-  const active = captureSession();
+  const current = generation;
 
   saving.value = true;
   errorMessage.value = "";
 
   try {
     const result = await completePatientOnboarding({ ...form });
-    if (!active()) return;
+    if (current !== generation || auth.currentUser?.uid !== uid) return;
     await appContext.loadForUser(uid, { force: true });
-    if (!active()) return;
+    if (current !== generation || auth.currentUser?.uid !== uid) return;
     const target = safeReturnPath(route.query.redirect, result.nextRoute || "/encuesta");
     await router.replace(target.startsWith("/onboarding") ? result.nextRoute || "/encuesta" : target);
   } catch (error) {
-    if (!active()) return;
+    if (current !== generation) return;
     console.error("Patient onboarding error:", error);
     errorMessage.value = getCallableErrorMessage(
       error,
       "No pudimos guardar tus datos. Intenta nuevamente."
     );
   } finally {
-    if (!active()) return;
+    if (current !== generation) return;
     saving.value = false;
   }
 }

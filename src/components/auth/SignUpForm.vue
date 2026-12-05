@@ -133,7 +133,6 @@ import {
   GoogleAuthProvider,
   signInWithPopup,
 } from "firebase/auth";
-import { useAccountSession } from "@/composables/useAccountSession";
 import { useRouter } from "vue-router";
 import { sendVerificationEmail } from "@/services/emailVerificationService";
 import { auth } from "@/plugins/Firebase/firebase";
@@ -141,7 +140,7 @@ import { useAppContextStore } from "@/store/appContext";
 import {
   finalizeRegistration,
   getCallableErrorMessage,
-  rememberRegistrationIntent,
+  REGISTRATION_INTENT_STORAGE_KEY,
   REGISTRATION_INTENTS,
 } from "@/services/onboardingService";
 import {
@@ -150,8 +149,6 @@ import {
 } from "@/config/legal";
 
 const router = useRouter();
-const emit = defineEmits(["registering"]);
-const captureSession = useAccountSession();
 const appContext = useAppContextStore();
 const registrationIntent = ref(REGISTRATION_INTENTS.PATIENT);
 const form = reactive({ email: "", password: "" });
@@ -180,28 +177,26 @@ const canSubmitEmail = computed(
 async function registerWithEmail() {
   if (!canSubmitEmail.value) return;
 
-  const intent = registrationIntent.value;
+  rememberRegistrationIntent();
   loadingEmail.value = true;
-  emit("registering", true);
   errorMessage.value = "";
 
   try {
     if (auth.currentUser) {
-      await finishRegistration(auth.currentUser, intent);
+      await finishRegistration(auth.currentUser);
     } else {
       const credential = await createUserWithEmailAndPassword(
         auth,
         form.email,
         form.password
       );
-      await finishRegistration(credential.user, intent);
+      await finishRegistration(credential.user);
     }
   } catch (error) {
     console.error("Email registration error:", error);
     errorMessage.value = getRegistrationErrorMessage(error);
   } finally {
     loadingEmail.value = false;
-    emit("registering", false);
   }
 }
 
@@ -219,37 +214,31 @@ async function registerWithGoogle() {
     return;
   }
 
-  const intent = registrationIntent.value;
+  rememberRegistrationIntent();
   loadingGoogle.value = true;
-  emit("registering", true);
   errorMessage.value = "";
 
   try {
     const result = await signInWithPopup(auth, new GoogleAuthProvider());
-    await finishRegistration(result.user, intent);
+    await finishRegistration(result.user);
   } catch (error) {
     console.error("Google registration error:", error);
     errorMessage.value = getRegistrationErrorMessage(error);
   } finally {
     loadingGoogle.value = false;
-    emit("registering", false);
   }
 }
 
-async function finishRegistration(user, intent) {
-  const active = captureSession(user);
-  if (!active()) return;
-  rememberRegistrationIntent(user.uid, intent);
+async function finishRegistration(user) {
   const result = await finalizeRegistration({
-    intent,
+    intent: registrationIntent.value,
     displayName: user.displayName || "",
     legalAccepted: true,
     legalVersion: legalConfig.version,
     termsUrl: legalConfig.termsUrl,
     privacyUrl: legalConfig.privacyUrl,
   });
-  if (!active()) return;
-  rememberRegistrationIntent(user.uid);
+  sessionStorage.removeItem(REGISTRATION_INTENT_STORAGE_KEY);
   const usesPassword = user.providerData.some(
     (provider) => provider.providerId === "password"
   );
@@ -257,7 +246,6 @@ async function finishRegistration(user, intent) {
     let delivery = "sent";
     try { await sendVerificationEmail(user); }
     catch { delivery = "failed"; }
-    if (!active()) return;
     await router.replace({
       path: "/verificar-correo",
       query: { redirect: result.nextRoute, delivery },
@@ -265,8 +253,14 @@ async function finishRegistration(user, intent) {
     return;
   }
   await appContext.loadForUser(user.uid, { force: true });
-  if (!active()) return;
   await router.replace(result.nextRoute);
+}
+
+function rememberRegistrationIntent() {
+  sessionStorage.setItem(
+    REGISTRATION_INTENT_STORAGE_KEY,
+    registrationIntent.value
+  );
 }
 
 function getRegistrationErrorMessage(error) {

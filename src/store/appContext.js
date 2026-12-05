@@ -115,9 +115,7 @@ export const useAppContextStore = defineStore("appContext", () => {
 
     try {
       const { getUserById, getTherapistByUserUid } = await import("@/services/identityService");
-      if (version !== loadVersion) return;
       const user = await getUserById(uid);
-      if (version !== loadVersion) return;
       const therapist = user?.accountStatus === "suspended" ? null : await getTherapistByUserUid(uid);
       if (version !== loadVersion) return;
 
@@ -129,7 +127,7 @@ export const useAppContextStore = defineStore("appContext", () => {
       therapistProfile.value = therapist;
       loadedForUid.value = uid;
       await watchIdentity(uid, version);
-      if (version === loadVersion) ensureValidMode();
+      ensureValidMode();
     } catch (error) {
       if (version !== loadVersion) return;
       console.error("Error loading app context:", error);
@@ -141,7 +139,7 @@ export const useAppContextStore = defineStore("appContext", () => {
       therapistProfile.value = null;
       loadedForUid.value = uid;
       await watchIdentity(uid, version);
-      if (version === loadVersion) ensureValidMode();
+      ensureValidMode();
     } finally {
       if (version === loadVersion) loading.value = false;
     }

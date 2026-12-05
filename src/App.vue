@@ -2,9 +2,7 @@
   <Analytics v-if="analyticsEnabled" />
   <v-app :data-user-role="appContext.activeMode" data-theme="light">
     <!-- Contenido principal -->
-    <RouterView v-slot="{ Component }">
-      <component :is="Component" :key="route.meta.onboarding || route.meta.emailVerification ? authStore.sessionGeneration : undefined" />
-    </RouterView>
+    <RouterView />
     <NavigationFeedback />
 
     <!-- Snackbar global para errores de API -->
@@ -117,15 +115,6 @@ const onUiSuccess = (e) => {
   snackOk.value.message = detail.message || "";
   snackOk.value.open = true;
 };
-
-watch(() => authStore.currentUser?.uid, (uid, previousUid) => {
-  snack.value.open = false;
-  snackOk.value.open = false;
-  if (!previousUid || authStore.switchingAccount) return;
-  if (route.meta.onboarding || route.meta.emailVerification || route.name === "registro") {
-    router.replace(uid ? "/onboarding" : "/login");
-  }
-});
 
 let lastVisibleVisit = 0;
 async function recordVisibleVisit() {
