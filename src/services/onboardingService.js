@@ -8,6 +8,15 @@ const finalizeRegistrationCallable = httpsCallable(
   functions,
   "finalizeRegistration"
 );
+const finalizeReferralRegistrationQaCallable = httpsCallable(functions, "finalizeReferralRegistrationQa");
+
+function usesReferralQa(data) {
+  return typeof data.referral === "string" &&
+    /^[A-Za-z0-9_-]{43}$/.test(data.referral) &&
+    typeof window !== "undefined" &&
+    window.location.hostname === "psico-found-frontend.vercel.app";
+}
+
 const completePatientOnboardingCallable = httpsCallable(
   functions,
   "completePatientOnboarding"
@@ -25,7 +34,8 @@ export const REGISTRATION_INTENT_STORAGE_KEY =
   "lurems-registration-intent";
 
 export async function finalizeRegistration(data = {}) {
-  const result = await finalizeRegistrationCallable(data);
+  const finalize = usesReferralQa(data) ? finalizeReferralRegistrationQaCallable : finalizeRegistrationCallable;
+  const result = await finalize(data);
   return result.data;
 }
 
