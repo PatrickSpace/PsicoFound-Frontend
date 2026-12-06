@@ -6,6 +6,8 @@ const logger = require("firebase-functions/logger");
 const {HttpsError} = require("firebase-functions/v2/https");
 const {assertEligible, hasCurrentConsent, legalPolicy, readLegalPolicy, requireVerifiedEmail} = require("../accounts/accessPolicy");
 
+const {enrollPatient} = require("./affiliateRegistration");
+
 const PATIENT_ROLE = "patient";
 const PSYCHOLOGIST_ROLE = "psychologist";
 const ADMIN_ROLES = ["admin", "psicofound-admin"];
@@ -66,6 +68,9 @@ async function finalizeRegistration(request) {
         throw new HttpsError("failed-precondition", "Los documentos cambiaron sin nueva versión legal.");
       }
       if (priorConsent) payload.legalAcceptance = priorConsent;
+    }
+    if (!snapshot.exists && intent === PATIENT_ROLE && token.email) {
+      await enrollPatient(transaction, db, auth.uid, token.email, data.referral, Date.now());
     }
     transaction.set(userRef, payload, {merge: true});
     if (consentRef && !priorConsent) transaction.create(consentRef, payload.legalAcceptance);

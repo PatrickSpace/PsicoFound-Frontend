@@ -1,3 +1,4 @@
+import "./services/referralRegistration.js";
 import "./assets/main.css";
 import "./assets/cover.css";
 import "./assets/forms.css";

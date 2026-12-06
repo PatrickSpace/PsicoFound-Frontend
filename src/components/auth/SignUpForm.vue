@@ -134,6 +134,7 @@ import {
   signInWithPopup,
 } from "firebase/auth";
 import { useRouter } from "vue-router";
+import { registrationReferral, clearRegistrationReferral } from "@/services/referralRegistration";
 import { sendVerificationEmail } from "@/services/emailVerificationService";
 import { auth } from "@/plugins/Firebase/firebase";
 import { useAppContextStore } from "@/store/appContext";
@@ -230,6 +231,7 @@ async function registerWithGoogle() {
 }
 
 async function finishRegistration(user) {
+  const referral = registrationIntent.value === REGISTRATION_INTENTS.PATIENT ? registrationReferral() : "";
   const result = await finalizeRegistration({
     intent: registrationIntent.value,
     displayName: user.displayName || "",
@@ -237,8 +239,10 @@ async function finishRegistration(user) {
     legalVersion: legalConfig.version,
     termsUrl: legalConfig.termsUrl,
     privacyUrl: legalConfig.privacyUrl,
+    ...(referral ? { referral } : {}),
   });
   sessionStorage.removeItem(REGISTRATION_INTENT_STORAGE_KEY);
+  clearRegistrationReferral();
   const usesPassword = user.providerData.some(
     (provider) => provider.providerId === "password"
   );

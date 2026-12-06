@@ -33,6 +33,7 @@ import { safeReturnPath } from "@/utils/returnPath";
 import { auth } from "@/plugins/Firebase/firebase";
 import { getUserById } from "@/services/userService";
 import { hasPublishedLegalDocuments, legalConfig } from "@/config/legal";
+import { registrationReferral, clearRegistrationReferral } from "@/services/referralRegistration";
 import { finalizeRegistration, getPostAuthenticationRoute, REGISTRATION_INTENT_STORAGE_KEY, REGISTRATION_INTENTS } from "@/services/onboardingService";
 const router = useRouter();
 const route = useRoute();
@@ -61,11 +62,13 @@ async function resolveOnboarding() {
       if (!accepted.value || !hasPublishedLegalDocuments.value) return;
       const storedIntent = sessionStorage.getItem(REGISTRATION_INTENT_STORAGE_KEY);
       const intent = Object.values(REGISTRATION_INTENTS).includes(storedIntent) ? storedIntent : REGISTRATION_INTENTS.PATIENT;
-      const result = await finalizeRegistration({intent, displayName: auth.currentUser?.displayName || "",
+      const referral = intent === REGISTRATION_INTENTS.PATIENT ? registrationReferral() : "";
+      const result = await finalizeRegistration({intent, ...(referral ? { referral } : {}), displayName: auth.currentUser?.displayName || "",
         legalAccepted: true, legalVersion: legalConfig.version, termsUrl: legalConfig.termsUrl, privacyUrl: legalConfig.privacyUrl});
       if (!active()) return;
       profile = result.profile;
       sessionStorage.removeItem(REGISTRATION_INTENT_STORAGE_KEY);
+      clearRegistrationReferral();
     }
     const next = getPostAuthenticationRoute(profile);
     await router.replace(typeof route.query.redirect === "string" ?

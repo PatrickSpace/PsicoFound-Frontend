@@ -35,6 +35,9 @@ const {
 } = require("./src/support/supportHandlers");
 const {setGlobalOptions} = require("firebase-functions/v2");
 const {onCall} = require("./src/operations/callable");
+const {defineSecret} = require("firebase-functions/params");
+const {flushAffiliateRegistrations} = require("./src/onboarding/affiliateRegistration");
+const AFFILIATE_BRIDGE_SECRET = defineSecret("AFFILIATE_BRIDGE_SECRET");
 const {onSchedule} = require("firebase-functions/v2/scheduler");
 const {suspendInactiveAccounts} = require("./src/accounts/accountLifecycle");
 const {
@@ -78,6 +81,14 @@ setGlobalOptions({
   maxInstances: 10,
   region: "southamerica-east1",
 });
+
+exports.flushAffiliateRegistrations = onSchedule({
+  schedule: "every 5 minutes", maxInstances: 1, timeoutSeconds: 180,
+  secrets: [AFFILIATE_BRIDGE_SECRET],
+}, () => flushAffiliateRegistrations({
+  endpoint: process.env.AFFILIATE_CRM_ENDPOINT,
+  secret: AFFILIATE_BRIDGE_SECRET.value(),
+}));
 
 exports.getProfessionalSetup = onCall({minInstances: 0}, getProfessionalSetup);
 exports.updateProfessionalSetup = onCall(
