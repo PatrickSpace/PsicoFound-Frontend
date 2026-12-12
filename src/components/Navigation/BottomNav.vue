@@ -75,7 +75,6 @@ const navigationByMode = {
       link: "/registro-emocional",
     },
     { name: "Progreso", icon: "mdi-finance", link: "/progreso" },
-    { name: "Herram.", icon: "mdi-tools", link: "/herramientas" },
     {
       name: "Historial",
       icon: "mdi-book-open-page-variant",

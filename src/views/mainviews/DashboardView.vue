@@ -41,7 +41,7 @@
           <v-card-text class="px-0 pb-0">
             <v-divider class="mb-2" />
             <v-row class="progress-summary-stats" align="stretch">
-              <v-col cols="12" sm="4">
+              <v-col cols="12" sm="6">
                 <div class="progress-summary-stat">
                   <v-avatar color="secondary" variant="tonal" rounded="lg">
                     <v-icon>mdi-calendar-clock-outline</v-icon>
@@ -57,23 +57,7 @@
                 </div>
               </v-col>
 
-              <v-col cols="12" sm="4">
-                <div class="progress-summary-stat">
-                  <v-avatar color="warning" variant="tonal" rounded="lg">
-                    <v-icon>mdi-tools</v-icon>
-                  </v-avatar>
-                  <div>
-                    <p class="progress-summary-stat__value mb-0">
-                      {{ learnedToolsCount }}
-                    </p>
-                    <p class="text-body-2 text-medium-emphasis mb-0">
-                      Herramientas aprendidas
-                    </p>
-                  </div>
-                </div>
-              </v-col>
-
-              <v-col cols="12" sm="4">
+              <v-col cols="12" sm="6">
                 <div class="progress-summary-stat">
                   <v-avatar color="success" variant="tonal" rounded="lg">
                     <v-icon>mdi-check-circle-outline</v-icon>
@@ -144,7 +128,6 @@
           :therapist="activeTherapist"
           :main-reason="mainReason"
           :loading-therapist="loadingTherapist"
-          :learned-tools-count="learnedToolsCount"
         />
       </template>
 
@@ -199,7 +182,6 @@ import ActiveTherapySummaryCard from "@/components/Terapias/ActiveTherapySummary
 import { useAuthStore } from "@/store/auth";
 import { watchProfile } from "@/services/conversationService";
 import { getTherapistById } from "@/services/psicologoService";
-import { getExercisesByPatient } from "@/services/exerciseService";
 import {
   getActiveTherapyByPatient,
   getTherapiesByPatient,
@@ -211,7 +193,6 @@ const { currentUser, userName: username } = storeToRefs(authStore);
 const therapiesReady = ref(false);
 const activeTherapyData = ref(null);
 const therapies = ref([]);
-const exercises = ref([]);
 const profile = ref(null);
 const activeTherapist = ref(null);
 const loadingTherapist = ref(false);
@@ -241,14 +222,6 @@ const completedAppointments = computed(() =>
 
 const completedSessionsCount = computed(
   () => completedAppointments.value.length
-);
-
-const learnedToolsCount = computed(() =>
-  exercises.value.filter(
-    (exercise) =>
-      exercise?.terapiaId === activeTherapy.value?.id &&
-      (exercise?.status || "").toString().trim().toLowerCase() === "completed"
-  ).length
 );
 
 const mainReason = computed(() => {
@@ -339,26 +312,22 @@ async function loadActiveTherapy() {
   if (!pacienteUid) {
     activeTherapyData.value = null;
     therapies.value = [];
-    exercises.value = [];
     therapiesReady.value = true;
     return;
   }
 
   try {
-    const [activeTherapy, patientTherapies, patientExercises] = await Promise.all([
+    const [activeTherapy, patientTherapies] = await Promise.all([
       getActiveTherapyByPatient(pacienteUid),
       getTherapiesByPatient(pacienteUid),
-      getExercisesByPatient(pacienteUid),
     ]);
 
     activeTherapyData.value = activeTherapy;
     therapies.value = patientTherapies;
-    exercises.value = patientExercises;
   } catch (error) {
     console.error("Error loading active therapy for dashboard:", error);
     activeTherapyData.value = null;
     therapies.value = [];
-    exercises.value = [];
   } finally {
     therapiesReady.value = true;
   }

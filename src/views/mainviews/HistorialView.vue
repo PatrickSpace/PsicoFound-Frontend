@@ -127,7 +127,7 @@ function sourceRoute(event) {
   if (!therapy) return null;
   const query = workspace.contextQuery(therapy);
   if (event.sourceType === "therapy_goal") return { path: "/progreso", query };
-  if (event.sourceType === "exercise") return { path: "/herramientas", query };
+  if (event.sourceType === "exercise") return professional.value ? { path: "/herramientas", query } : null;
   return { path: "/terapiadetail", query: { ...query, id: therapy.id } };
 }
 </script>

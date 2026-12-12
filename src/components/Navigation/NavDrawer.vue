@@ -138,11 +138,6 @@ const navigationByMode = {
     },
     { name: "Progreso en terapia", icon: "mdi-finance", link: "/progreso" },
     {
-      name: "Herramientas aprendidas",
-      icon: "mdi-tools",
-      link: "/herramientas",
-    },
-    {
       name: "Historial terapéutico",
       icon: "mdi-book-open-page-variant",
       link: "/historial",

@@ -125,7 +125,7 @@
                   >Revisa tus sesiones anteriores</v-list-item-title
                 >
                 <v-list-item-subtitle>
-                  Consulta notas y herramientas aprendidas.
+                  Consulta las notas de tus sesiones.
                 </v-list-item-subtitle>
                 <template #append>
                   <v-icon color="secondary">mdi-arrow-right</v-icon>

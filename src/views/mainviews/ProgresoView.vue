@@ -42,7 +42,6 @@
         :therapist="activeTherapyTherapist"
         :main-reason="mainReason"
         :loading-therapist="loadingActiveTherapist"
-        :learned-tools-count="learnedToolsCount"
       />
 
       <v-card data-care-guide="goals" :data-care-guide-state="goalsError ? 'error' : loadingGoals ? 'loading' : goals.length ? 'ready' : 'empty'" class="pa-4 mb-6 card-backgoundcustom" elevation="2" variant="text">
@@ -359,7 +358,6 @@ import TherapySelect from "@/components/Terapias/TherapySelect.vue";
 import { useTherapyWorkspace } from "@/composables/useTherapyWorkspace";
 import { watchProfile } from "@/services/conversationService";
 import { getTherapistById } from "@/services/psicologoService";
-import { getExercisesByPatient } from "@/services/exerciseService";
 import { createTherapyGoal, getGoalsForTherapies, updateTherapyGoalProgress } from "@/services/therapyGoalService";
 import { isProfileReadyForRecommendations } from "@/services/matchingService";
 import { formatTherapyDate, isActiveTherapy, therapyLabel } from "@/utils/therapyContext";
@@ -375,13 +373,10 @@ const goalsError = computed(() => workspace.error.value || actionError.value);
 const activeTherapy = computed(() => isPatientMode.value ? therapies.value.find(isActiveTherapy) : null);
 const activeTherapyTherapist = ref(null);
 const loadingActiveTherapist = ref(false);
-const learnedTools = ref([]);
 let unsubscribeProfile;
 let personalGeneration = 0;
 const mainReason = computed(() => profile.value?.motivoConsulta || "En exploración");
 const isProfileReady = computed(() => isProfileReadyForRecommendations(profile.value));
-const learnedToolsCount = computed(() => learnedTools.value.filter((e) =>
-  e.terapiaId === activeTherapy.value?.id && e.status === "completed").length);
 const activeGoalsCount = computed(() => goals.value.filter((g) => g.status !== "achieved").length);
 const achievedGoalsCount = computed(() => goals.value.filter((g) => g.status === "achieved").length);
 const therapistTherapyOptions = computed(() => activeTherapies.value.map((t) => ({ title: therapyLabel(t), value: t.id })));
@@ -420,18 +415,12 @@ watch([uid, isPatientMode], ([userId, patientMode]) => {
   const generation = ++personalGeneration;
   unsubscribeProfile?.();
   profile.value = null;
-  learnedTools.value = [];
   profileError.value = "";
   if (!userId || !patientMode) return;
   unsubscribeProfile = watchProfile(userId, (value) => {
     if (generation === personalGeneration) profile.value = value;
   }, () => {
     if (generation === personalGeneration) profileError.value = "No pudimos cargar tu perfil inicial.";
-  });
-  getExercisesByPatient(userId).then((items) => {
-    if (generation === personalGeneration) learnedTools.value = items;
-  }).catch(() => {
-    if (generation === personalGeneration) profileError.value = "No pudimos cargar el resumen de herramientas.";
   });
 }, { immediate: true, flush: "sync" });
 watch(() => activeTherapy.value?.terapeutaId, async (id, _, onCleanup) => {

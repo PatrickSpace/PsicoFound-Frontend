@@ -1,5 +1,5 @@
 <template>
-  <LayoutDefault layout>
+  <LayoutDefault v-if="therapist" layout>
     <v-container class="tools-view pa-0">
       <div class="page-header">
         <div class="page-header__row">
@@ -322,6 +322,7 @@
 
 <script setup>
 import { computed, reactive, ref, watch } from "vue";
+import { useRouter } from "vue-router";
 import LayoutDefault from "@/components/Layout/Layoutmain.vue";
 import TherapyContextFilters from "@/components/Terapias/TherapyContextFilters.vue";
 import TherapySelect from "@/components/Terapias/TherapySelect.vue";
@@ -329,10 +330,15 @@ import { useTherapyWorkspace } from "@/composables/useTherapyWorkspace";
 import { completeExercise, createExercise, getExercisesForTherapies } from "@/services/exerciseService";
 import { therapyLabel, formatTherapyDate } from "@/utils/therapyContext";
 
-const workspace = useTherapyWorkspace((therapies, ctx) => getExercisesForTherapies(therapies).then((items) =>
-  ctx.mode === "psychologist" ? items.filter((e) => e.createdBy === ctx.uid) : items));
+const workspace = useTherapyWorkspace((therapies, ctx) => ctx.mode === "psychologist"
+  ? getExercisesForTherapies(therapies).then((items) => items.filter((e) => e.createdBy === ctx.uid))
+  : []);
 const { therapies, professional: therapist, visibleItems: patientExercises, loading, mode,
   patientFilter, therapyFilter, statusFilter, activeTherapies, selectionKey } = workspace;
+const router = useRouter();
+watch(mode, (activeMode) => {
+  if (activeMode === "patient") router.replace({ name: "dashboard" });
+}, { immediate: true });
 const actionError = ref("");
 const errorMessage = computed(() => workspace.error.value || actionError.value);
 const therapistTherapies = activeTherapies;

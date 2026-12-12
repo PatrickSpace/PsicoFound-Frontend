@@ -82,11 +82,6 @@
               <span>Citas registradas</span>
               <strong>{{ appointmentCount }}</strong>
             </div>
-
-            <div class="therapy-summary-item">
-              <span>Herramientas aprendidas</span>
-              <strong>{{ learnedToolsCount }}</strong>
-            </div>
           </div>
         </v-col>
       </v-row>
@@ -246,10 +241,6 @@ const props = defineProps({
   loadingTherapist: {
     type: Boolean,
     default: false,
-  },
-  learnedToolsCount: {
-    type: Number,
-    default: 0,
   },
 });
 

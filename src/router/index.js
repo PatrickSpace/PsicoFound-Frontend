@@ -317,6 +317,10 @@ router.beforeEach(async (to) => {
       return {path: blockingOnboardingRoute, query: {redirect: safeReturnPath(to.fullPath)}};
     }
 
+    if (to.name === "herramientas" && appContext.activeMode === "patient") {
+      return { name: "dashboard" };
+    }
+
     const allowedModes = Array.isArray(to.meta.modes) ? to.meta.modes : [];
 
     if (
