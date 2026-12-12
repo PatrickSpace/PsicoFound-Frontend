@@ -1,5 +1,5 @@
 import { getFunctions, httpsCallable } from "firebase/functions";
-import { collection, getDocs, query, where } from "firebase/firestore";
+import { collection, getDocs, getDocsFromServer, query, where } from "firebase/firestore";
 import { app } from "@/plugins/Firebase/firebase";
 import { db } from "@/plugins/Firebase/firestore";
 
@@ -18,9 +18,10 @@ export async function getTherapySharedHistory(therapyId, cursor = "") {
     pageSize: 50,
   });
 }
-export async function getItemsForTherapies(name, therapies) {
+export async function getItemsForTherapies(name, therapies, { fromServer = false } = {}) {
+  const read = fromServer ? getDocsFromServer : getDocs;
   const groups = await Promise.all(therapies.map(async (therapy) => {
-    const snapshot = await getDocs(query(collection(db, name), where("terapiaId", "==", therapy.id)));
+    const snapshot = await read(query(collection(db, name), where("terapiaId", "==", therapy.id)));
     return snapshot.docs.map((item) => ({ id: item.id, ...item.data() }));
   }));
   return groups.flat();

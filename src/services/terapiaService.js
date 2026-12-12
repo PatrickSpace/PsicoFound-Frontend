@@ -2,6 +2,7 @@ import {
   collection,
   doc,
   getDocs,
+  getDocsFromServer,
   query,
   where,
   getDoc,
@@ -40,7 +41,7 @@ export async function getTherapyById(terapiaId) {
   };
 }
 
-export async function getTherapiesByPatient(pacienteUid) {
+export async function getTherapiesByPatient(pacienteUid, { fromServer = false } = {}) {
   if (!pacienteUid) {
     return [];
   }
@@ -51,7 +52,8 @@ export async function getTherapiesByPatient(pacienteUid) {
     where("pacienteUid", "==", pacienteUid)
   );
 
-  const snapshot = await getDocs(therapiesQuery);
+  const read = fromServer ? getDocsFromServer : getDocs;
+  const snapshot = await read(therapiesQuery);
 
   return snapshot.docs.map((item) => ({
     id: item.id,

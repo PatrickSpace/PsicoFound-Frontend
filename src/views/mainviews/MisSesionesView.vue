@@ -29,6 +29,11 @@
         <v-divider class="page-header-divider" />
       </div>
 
+      <div v-if="requestedTherapyId" class="d-flex flex-wrap align-center ga-2 mb-4">
+        <p v-if="selectedTherapy" class="text-body-2">Terapia con {{ selectedTherapy.terapeutaNombre || "tu profesional" }}</p>
+        <v-btn variant="text" to="/sesiones">Ver todas las sesiones</v-btn>
+      </div>
+
       <v-card
         v-if="loadError"
         class="pa-4 mb-5 card-backgoundcustom"
@@ -113,7 +118,7 @@
             class="pa-4 card-backgoundcustom flex-grow-1 d-flex flex-column session-card"
             elevation="2"
             variant="text"
-            to="/historial"
+            :to="historyRoute"
           >
             <v-card-title class="text-h6 font-weight-bold d-flex align-center ga-2">
               <v-icon color="secondary">mdi-file-document-multiple</v-icon>
@@ -138,7 +143,7 @@
         <v-col cols="12" sm="12" md="6" class="d-flex">
           <v-card
             class="pa-4 card-backgoundcustom flex-grow-1 d-flex flex-column clickable-card session-card"
-            :class="{ 'clickable-card--disabled pf-card--disabled': !activeTherapy?.id }"
+            :class="{ 'clickable-card--disabled pf-card--disabled': !selectedTherapy?.id }"
             elevation="2"
             variant="text"
             @click="openActiveTherapy"
@@ -156,7 +161,7 @@
                   Revisa objetivos, sesiones y seguimiento asociado.
                 </v-list-item-subtitle>
                 <template #append>
-                  <v-icon :color="activeTherapy?.id ? 'secondary' : 'grey'">
+                  <v-icon :color="selectedTherapy?.id ? 'secondary' : 'grey'">
                     mdi-arrow-right
                   </v-icon>
                 </template>
@@ -167,7 +172,7 @@
       </v-row>
 
       <v-card
-        v-if="activeTherapy"
+        v-if="selectedTherapy"
         class="pa-4 mt-5 card-backgoundcustom"
         elevation="2"
         variant="text"
@@ -178,12 +183,12 @@
           <v-icon color="secondary" size="small">
             mdi-calendar-check-outline
           </v-icon>
-          Citas de mi terapia actual
+          Citas de la terapia
         </v-card-title>
         <v-card-text>
           <v-divider class="mb-4" />
           <TherapyAppointmentsTable
-            :appointments="activeTherapy.citas || []"
+            :appointments="selectedTherapy.citas || []"
           />
         </v-card-text>
       </v-card>
@@ -275,7 +280,14 @@ const now = ref(new Date());
 const clockTimer = setInterval(() => { now.value = new Date(); }, 30_000);
 let unsubscribeTherapies = null;
 
-const openAppointments = computed(() => therapies.value
+const requestedTherapyId = computed(() => typeof notificationRoute.query.therapyId === "string"
+  ? notificationRoute.query.therapyId : "");
+const scopedTherapies = computed(() => requestedTherapyId.value
+  ? therapies.value.filter((therapy) => therapy.id === requestedTherapyId.value) : therapies.value);
+const selectedTherapy = computed(() => requestedTherapyId.value ? scopedTherapies.value[0] : activeTherapy.value);
+const historyRoute = computed(() => requestedTherapyId.value
+  ? { path: "/historial", query: { contextMode: "patient", therapyId: requestedTherapyId.value } } : "/historial");
+const openAppointments = computed(() => scopedTherapies.value
     .flatMap((therapy) =>
       (Array.isArray(therapy.citas) ? therapy.citas : []).map(
         (appointment) => ({
@@ -303,7 +315,7 @@ const activeTherapyHasOpenAppointment = computed(() => openAppointments.value.so
 
 const activeTherapy = computed(
   () =>
-    therapies.value.find(
+    scopedTherapies.value.find(
       (therapy) =>
         (therapy.estado || "").toString().trim().toLowerCase() === "activo"
     ) || null
@@ -373,13 +385,13 @@ function handleDialogSaved() {
 }
 
 function openActiveTherapy() {
-  if (!activeTherapy.value?.id) {
+  if (!selectedTherapy.value?.id) {
     return;
   }
 
   router.push({
     path: "/terapiadetail",
-    query: { id: activeTherapy.value.id },
+    query: { id: selectedTherapy.value.id },
   });
 }
 

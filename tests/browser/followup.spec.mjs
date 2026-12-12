@@ -184,8 +184,8 @@ test("E: dual role, empty filters, late requests and stale forms", async ({ page
   await page.route("**/src/services/followupService.js*", async (route) => {
     const response = await route.fetch();
     const body = (await response.text()).replace(
-      'export async function getItemsForTherapies(name, therapies) {',
-      'export async function getItemsForTherapies(name, therapies) { if (window.__holdFollowup) { window.__holdFollowup = false; await new Promise(resolve => { window.__releaseFollowup = resolve; }); }');
+      "const groups = await Promise.all",
+      "if (window.__holdFollowup) { window.__holdFollowup = false; await new Promise(resolve => { window.__releaseFollowup = resolve; }); } const groups = await Promise.all");
     await route.fulfill({ response, body });
   });
   await login(page, "A", "psychologist", "/progreso");

@@ -2,455 +2,221 @@
   <LayoutDefault layout>
     <div class="dashboard-shell">
       <div class="page-header">
-        <div class="page-header__row">
-          <div class="page-header__copy">
-            <p class="page-header__eyebrow text-overline text-secondary mb-1">
-              Inicio
-            </p>
-            <h1 class="text-h4 font-weight-bold">Bienvenido, {{ username }}</h1>
-            <p class="text-body-1 text-medium-emphasis mt-2 mb-0">
-              Revisa tu proceso, próximas sesiones y avances recientes.
-            </p>
-          </div>
+        <div class="page-header__copy">
+          <p class="page-header__eyebrow text-overline text-secondary mb-1">Inicio</p>
+          <h1 class="text-h4 font-weight-bold">Bienvenido, {{ username }}</h1>
         </div>
         <v-divider class="page-header-divider" />
       </div>
 
-      <v-skeleton-loader
-        v-if="!therapiesReady"
-        class="card-backgoundcustom"
-        type="heading, paragraph, actions"
-      />
+      <v-skeleton-loader v-if="!therapiesReady" class="card-backgoundcustom" type="heading, paragraph" />
 
-      <template v-else-if="activeTherapy">
-        <v-card
-          data-care-guide="summary"
-          class="progress-summary-card pa-4 card-backgoundcustom"
-          elevation="2"
-          variant="text"
-        >
-          <v-card-title
-            class="d-flex align-center ga-2 text-h6 font-weight-bold px-0 pt-0"
-          >
-            <v-icon color="secondary" size="small">mdi-chart-line</v-icon>
-            Tu progreso
-          </v-card-title>
-          <v-card-subtitle class="px-0 pb-1 text-body-2">
-            Un resumen de la continuidad de tu proceso terapéutico.
-          </v-card-subtitle>
-          <v-card-text class="px-0 pb-0">
-            <v-divider class="mb-2" />
-            <v-row class="progress-summary-stats" align="stretch">
-              <v-col cols="12" sm="6">
-                <div class="progress-summary-stat">
-                  <v-avatar color="secondary" variant="tonal" rounded="lg">
-                    <v-icon>mdi-calendar-clock-outline</v-icon>
-                  </v-avatar>
-                  <div>
-                    <p class="progress-summary-stat__value mb-0">
-                      {{ upcomingSessionsCount }}
-                    </p>
-                    <p class="text-body-2 text-medium-emphasis mb-0">
-                      Sesiones agendadas
-                    </p>
-                  </div>
-                </div>
-              </v-col>
+      <v-alert v-else-if="therapyError" type="warning" variant="tonal">
+        No pudimos cargar tus terapias.
+        <v-btn variant="text" @click="therapyRetry++">Reintentar</v-btn>
+      </v-alert>
 
-              <v-col cols="12" sm="6">
-                <div class="progress-summary-stat">
-                  <v-avatar color="success" variant="tonal" rounded="lg">
-                    <v-icon>mdi-check-circle-outline</v-icon>
-                  </v-avatar>
-                  <div>
-                    <p class="progress-summary-stat__value mb-0">
-                      {{ completedSessionsCount }}
-                    </p>
-                    <p class="text-body-2 text-medium-emphasis mb-0">
-                      Sesiones tomadas
-                    </p>
-                  </div>
-                </div>
-              </v-col>
-            </v-row>
+      <template v-else-if="selectedTherapy">
+        <TherapySelect
+          v-if="therapies.length > 1"
+          v-model="selectedTherapyId"
+          :items="therapyOptions"
+          class="mb-3"
+          label="Terapia"
+          variant="outlined"
+          density="comfortable"
+          hide-details
+        />
+        <p v-else class="text-body-2 text-medium-emphasis mb-3">
+          {{ therapistLabel(selectedTherapy) }}
+        </p>
 
-            <v-divider />
-            <v-card-actions class="px-0 pt-4 pb-0">
-              <v-btn
-                class="pf-btn-secondary"
-                to="/progreso"
-                append-icon="mdi-arrow-right"
-              >
-                Ver progreso
+        <section data-care-guide="summary">
+          <v-card data-testid="dashboard-next-session" class="pa-4 mb-4 card-backgoundcustom" elevation="2" variant="text">
+            <v-card-title tag="h2" class="d-flex align-center ga-2 text-h6 font-weight-bold px-0 pt-0">
+              <v-icon color="secondary" size="small">mdi-calendar-clock-outline</v-icon>
+              Tu próxima sesión
+            </v-card-title>
+            <v-card-text class="px-0">
+              <v-skeleton-loader v-if="appointmentsState === 'loading'" type="heading, text" />
+              <p v-else-if="appointmentsState === 'error'">No pudimos cargar el horario de tus sesiones.</p>
+              <template v-else-if="nextAppointment">
+                <p class="text-h5 font-weight-bold mb-2" data-testid="dashboard-next-date">{{ nextAppointment.label }}</p>
+                <v-chip :color="nextAppointment.confirmed ? 'success' : 'warning'" size="small" variant="tonal">
+                  {{ nextAppointment.confirmed ? "Confirmada" : "Pendiente de confirmación" }}
+                </v-chip>
+              </template>
+              <p v-else>Sin próxima sesión agendada</p>
+            </v-card-text>
+            <v-card-actions class="px-0 pb-0">
+              <v-btn class="pf-btn-secondary" color="secondary" variant="flat" :to="sessionsRoute" append-icon="mdi-arrow-right">
+                Ir a Mis sesiones
               </v-btn>
+              <v-btn v-if="appointmentsState === 'error'" variant="text" @click="dataRetry++">Reintentar</v-btn>
             </v-card-actions>
-          </v-card-text>
-        </v-card>
+          </v-card>
 
-        <v-card
-          v-if="!nextAppointment"
-          class="pa-2 my-5 card-backgoundcustom clickable-card"
-          elevation="2"
-          variant="text"
-          @click="openScheduleDialog"
-        >
-          <v-card-title class="text-h5">
-            Agenda una sesión <v-icon size="small">mdi-open-in-new</v-icon>
-          </v-card-title>
-          <v-card-text>
-            <v-divider />
-            <v-list-item class="pt-5 px-0">
-              <v-list-item-title>
-                {{
-                  nextAppointment
-                    ? `Ya tienes una terapia con ${nextAppointment.terapeutaNombre}`
-                    : "No tienes una sesión agendada"
-                }}
-              </v-list-item-title>
-              <v-list-item-subtitle>
-                Haz click aquí para revisar la agenda de tu terapeuta y agendar
-                una sesión
-              </v-list-item-subtitle>
-            </v-list-item>
-          </v-card-text>
-        </v-card>
-
-        <NextAppointmentCard
-          v-if="nextAppointment"
-          class="my-5"
-          :appointment="nextAppointment"
-          :reschedulable="Boolean(editableAppointment)"
-          @reschedule="openRescheduleDialog"
-        />
-
-        <ActiveTherapySummaryCard
-          :therapy="activeTherapy"
-          :therapist="activeTherapist"
-          :main-reason="mainReason"
-          :loading-therapist="loadingTherapist"
-        />
+          <v-card class="pa-4 card-backgoundcustom" elevation="2" variant="text" data-testid="dashboard-progress">
+            <v-card-title tag="h2" class="d-flex align-center ga-2 text-h6 font-weight-bold px-0 pt-0">
+              <v-icon color="secondary" size="small">mdi-chart-line</v-icon>
+              Tu progreso
+            </v-card-title>
+            <v-card-text class="px-0">
+              <v-row>
+                <v-col cols="12" sm="6">
+                  <h3 class="text-body-1 font-weight-medium">Sesiones realizadas</h3>
+                  <v-skeleton-loader v-if="appointmentsState === 'loading'" type="text" />
+                  <p v-else-if="appointmentsState === 'error'">No pudimos verificar el recuento.</p>
+                  <p v-else-if="completedSessionsCount" class="text-h5 font-weight-bold" data-testid="dashboard-completed-sessions">
+                    {{ completedSessionsCount }}
+                  </p>
+                  <p v-else>Aún no hay sesiones realizadas registradas.</p>
+                </v-col>
+                <v-col cols="12" sm="6">
+                  <h3 class="text-body-1 font-weight-medium">Metas registradas</h3>
+                  <v-skeleton-loader v-if="goalsState === 'loading'" type="text" />
+                  <p v-else-if="goalsState === 'error'">No pudimos cargar tus metas.</p>
+                  <template v-else-if="goals.length">
+                    <p class="text-h5 font-weight-bold" data-testid="dashboard-registered-goals">{{ goals.length }}</p>
+                    <p v-if="activeGoalsCount" data-testid="dashboard-active-goals">{{ activeGoalsCount }} en curso</p>
+                    <p v-if="achievedGoalsCount" data-testid="dashboard-achieved-goals">{{ achievedGoalsCount }} logradas</p>
+                  </template>
+                  <p v-else>Aún no hay metas registradas.</p>
+                </v-col>
+              </v-row>
+            </v-card-text>
+            <v-card-actions class="px-0 pb-0">
+              <v-btn class="pf-btn-secondary" :to="progressRoute" append-icon="mdi-arrow-right">Ver progreso</v-btn>
+              <v-btn v-if="goalsState === 'error'" variant="text" @click="dataRetry++">Reintentar metas</v-btn>
+            </v-card-actions>
+          </v-card>
+        </section>
       </template>
 
-      <v-card
-        v-else
-        id="container"
-        class="pa-6 card-backgoundcustom"
-        elevation="2"
-      >
-        <v-card-item>
-          <v-card-title class="text-h5">Aún no tienes una cita</v-card-title>
-          <v-card-subtitle>
-            Cuéntanos qué estás buscando para sugerirte psicólogos afines y
-            agendar tu primera sesión.
-          </v-card-subtitle>
-        </v-card-item>
-        <v-card-text class="pt-6">
-          <v-btn
-            color="secondary"
-            size="large"
-            to="/encuesta"
-            class="pf-btn-secondary"
-          >
-            Encontrar terapeuta
-          </v-btn>
+      <v-card v-else class="pa-5 card-backgoundcustom" elevation="2" variant="text">
+        <v-card-title tag="h2" class="px-0">Aún no tienes una terapia</v-card-title>
+        <v-card-text class="px-0">
+          Encuentra un profesional con quien iniciar tu proceso.
         </v-card-text>
+        <v-card-actions class="px-0">
+          <v-btn color="secondary" class="pf-btn-secondary" to="/encuesta">Encontrar terapeuta</v-btn>
+        </v-card-actions>
       </v-card>
-
-      <CitaDialog
-        v-model="dialog"
-        :terapia-id="dialogAppointment?.terapiaId || activeTherapy?.id || ''"
-        :terapeuta-id="dialogAppointment?.terapeutaId || activeTherapy?.terapeutaId || ''"
-        :terapeuta-nombre="dialogAppointment?.terapeutaNombre || activeTherapy?.terapeutaNombre || ''"
-        :cita-id="dialogAppointment?.citaId || ''"
-        :initial-appointment="dialogAppointment || {}"
-        :redirect-on-save="false"
-        @saved="handleDialogSaved"
-      />
     </div>
   </LayoutDefault>
 </template>
 
 <script setup>
-import { useAgendaClock } from "@/composables/useAgendaClock";
-const agendaNow = useAgendaClock();
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import { storeToRefs } from "pinia";
 import LayoutDefault from "@/components/Layout/Layoutmain.vue";
-import CitaDialog from "@/components/Terapias/CitaDialog.vue";
-import NextAppointmentCard from "@/components/Terapias/NextAppointmentCard.vue";
-import ActiveTherapySummaryCard from "@/components/Terapias/ActiveTherapySummaryCard.vue";
+import TherapySelect from "@/components/Terapias/TherapySelect.vue";
+import { useAgendaClock } from "@/composables/useAgendaClock";
 import { useAuthStore } from "@/store/auth";
-import { watchProfile } from "@/services/conversationService";
-import { getTherapistById } from "@/services/psicologoService";
-import {
-  getActiveTherapyByPatient,
-  getTherapiesByPatient,
-} from "@/services/terapiaService";
-import { appointmentStart, isFutureAppointment, DEFAULT_TIME_ZONE } from "@/utils/dateTime";
+import { getPatientTherapyAppointments } from "@/services/citaService";
+import { getItemsForTherapies } from "@/services/followupService";
+import { getTherapiesByPatient } from "@/services/terapiaService";
+import { resolveSchedule } from "@/utils/dateTime";
+import { formatTherapyDate, isActiveTherapy, itemsForContext } from "@/utils/therapyContext";
 
-const authStore = useAuthStore();
-const { currentUser, userName: username } = storeToRefs(authStore);
-const therapiesReady = ref(false);
-const activeTherapyData = ref(null);
+const { currentUser, userName: username } = storeToRefs(useAuthStore());
+const uid = computed(() => currentUser.value?.uid || "");
+const agendaNow = useAgendaClock();
 const therapies = ref([]);
-const profile = ref(null);
-const activeTherapist = ref(null);
-const loadingTherapist = ref(false);
-const dialog = ref(false);
-const dialogAppointment = ref(null);
+const therapiesReady = ref(false);
+const therapyError = ref(false);
+const selectedTherapyId = ref("");
+const therapyRetry = ref(0);
+const dataRetry = ref(0);
+const appointments = ref([]);
+const goals = ref([]);
+const appointmentsState = ref("loading");
+const goalsState = ref("loading");
 
-let unsubscribeProfile = null;
-let therapistRequestId = 0;
+const selectedTherapy = computed(() => therapies.value.find((therapy) => therapy.id === selectedTherapyId.value));
+const therapistLabel = (therapy) => `${therapy.terapeutaNombre || "Profesional sin nombre"} · ${therapy.estado || "Estado sin registrar"}`;
+const therapyOptions = computed(() => therapies.value.map((therapy) => ({
+  value: therapy.id,
+  title: `${therapistLabel(therapy)} · Inicio: ${formatTherapyDate(therapy.fechaCreacion, { dateOnly: true })} · ${therapy.id}`,
+})));
+const sessionsRoute = computed(() => ({ path: "/sesiones", query: { therapyId: selectedTherapyId.value } }));
+const progressRoute = computed(() => ({
+  path: "/progreso",
+  query: { contextMode: "patient", therapyId: selectedTherapyId.value },
+}));
 
-const activeTherapy = computed(() => activeTherapyData.value);
+const appointmentStatus = (appointment) => String(appointment.estado || "").trim().toLowerCase();
+const nextAppointment = computed(() => appointments.value
+  .filter((appointment) => ["pendiente", "confirmada"].includes(appointmentStatus(appointment)))
+  .map((appointment) => ({ ...resolveSchedule(appointment), confirmed: appointmentStatus(appointment) === "confirmada" }))
+  .filter((schedule) => schedule.start && schedule.start > agendaNow.value)
+  .sort((a, b) => a.start - b.start)[0]);
+const completedSessionsCount = computed(() => appointments.value
+  .filter((appointment) => ["realizada", "completada"].includes(appointmentStatus(appointment))).length);
+const activeGoalsCount = computed(() => goals.value.filter((goal) => goal.status === "active").length);
+const achievedGoalsCount = computed(() => goals.value.filter((goal) => goal.status === "achieved").length);
 
-const allAppointments = computed(() =>
-  therapies.value.flatMap((therapy) =>
-    (Array.isArray(therapy.citas) ? therapy.citas : []).map((appointment) => ({
-      ...appointment,
-      terapeutaNombre: therapy.terapeutaNombre,
-    }))
-  )
-);
-
-const completedAppointments = computed(() =>
-  allAppointments.value.filter((appointment) => {
-    const status = (appointment?.estado || "").toString().trim().toLowerCase();
-    return status === "realizada" || status === "completada";
-  })
-);
-
-const completedSessionsCount = computed(
-  () => completedAppointments.value.length
-);
-
-const mainReason = computed(() => {
-  const reason = profile.value?.motivoConsulta?.toString().trim();
-  return reason || "En exploración";
-});
-
-const nextAppointment = computed(() => {
-  const now = agendaNow.value;
-
-  const appointments = therapies.value
-    .flatMap((therapy) =>
-      (Array.isArray(therapy.citas) ? therapy.citas : []).map((appointment) => ({
-        ...appointment,
-        terapiaId: therapy.id,
-        terapeutaId: therapy.terapeutaId,
-        terapeutaNombre: therapy.terapeutaNombre,
-      }))
-    )
-    .filter((appointment) => {
-      const status = (appointment?.estado || "")
-        .toString()
-        .trim()
-        .toLowerCase();
-      return (
-        (status === "pendiente" || status === "confirmada") &&
-        appointmentStart(appointment) &&
-        appointmentStart(appointment) > now
-      );
-    })
-    .sort((a, b) => appointmentStart(a) - appointmentStart(b));
-
-  return appointments[0] || null;
-});
-
-const editableAppointment = computed(() => {
-  if (!nextAppointment.value) return null;
-
-  return {
-    citaId: nextAppointment.value.citaId || "",
-    terapiaId: nextAppointment.value.terapiaId || "",
-    terapeutaId: nextAppointment.value.terapeutaId || "",
-    terapeutaNombre: nextAppointment.value.terapeutaNombre || "",
-    fecha: nextAppointment.value.fecha || "",
-    hora: nextAppointment.value.hora || "",
-    notas: nextAppointment.value.notas || "",
-    modalidad: nextAppointment.value.modalidad || "",
-    ubicacion: nextAppointment.value.ubicacion || "",
-    meetingProvider: nextAppointment.value.meetingProvider || "",
-    meetingUrl: nextAppointment.value.meetingUrl || "",
-    availabilitySlotId: nextAppointment.value.availabilitySlotId || "",
-    timeZone: nextAppointment.value.timeZone || DEFAULT_TIME_ZONE,
-    startAtIso: nextAppointment.value.startAtIso || "",
-  };
-});
-
-const upcomingSessionsCount = computed(
-  () =>
-    allAppointments.value.filter((appointment) => {
-      const status = (appointment?.estado || "")
-        .toString()
-        .trim()
-        .toLowerCase();
-      return (status === "pendiente" || status === "confirmada") &&
-        isFutureAppointment(appointment, agendaNow.value);
-    }).length
-);
-
-function openScheduleDialog() {
-  dialogAppointment.value = null;
-  dialog.value = true;
-}
-
-function openRescheduleDialog() {
-  if (!editableAppointment.value) return;
-  dialogAppointment.value = { ...editableAppointment.value };
-  dialog.value = true;
-}
-
-function handleDialogSaved() {
-  dialogAppointment.value = null;
-  loadActiveTherapy();
-}
-
-async function loadActiveTherapy() {
-  const pacienteUid = currentUser.value?.uid;
-
-  if (!pacienteUid) {
-    activeTherapyData.value = null;
+watch([uid, therapyRetry], ([patientUid], previous, onCleanup) => {
+  therapiesReady.value = !patientUid;
+  therapyError.value = false;
+  if (patientUid !== previous?.[0]) {
+    selectedTherapyId.value = "";
     therapies.value = [];
-    therapiesReady.value = true;
-    return;
   }
+  if (!patientUid) return;
 
-  try {
-    const [activeTherapy, patientTherapies] = await Promise.all([
-      getActiveTherapyByPatient(pacienteUid),
-      getTherapiesByPatient(pacienteUid),
-    ]);
-
-    activeTherapyData.value = activeTherapy;
-    therapies.value = patientTherapies;
-  } catch (error) {
-    console.error("Error loading active therapy for dashboard:", error);
-    activeTherapyData.value = null;
+  let current = true;
+  getTherapiesByPatient(patientUid, { fromServer: true }).then((records) => {
+    if (!current) return;
+    const owned = records.filter((record) => record.pacienteUid === patientUid);
+    if (!owned.some((record) => record.id === selectedTherapyId.value)) {
+      selectedTherapyId.value = (owned.find(isActiveTherapy) || owned[0])?.id || "";
+    }
+    therapies.value = owned;
+    therapiesReady.value = true;
+  }).catch(() => {
+    if (!current) return;
+    selectedTherapyId.value = "";
     therapies.value = [];
-  } finally {
+    therapyError.value = true;
     therapiesReady.value = true;
-  }
-}
+  });
+  onCleanup(() => { current = false; });
+}, { immediate: true, flush: "sync" });
 
-watch(
-  () => currentUser.value?.uid,
-  (uid) => {
-    unsubscribeProfile?.();
-    unsubscribeProfile = null;
-    profile.value = null;
-    dialogAppointment.value = null;
+watch([uid, selectedTherapyId, () => selectedTherapy.value?.terapeutaId, dataRetry],
+  ([patientUid, therapyId], _, onCleanup) => {
+    appointments.value = [];
+    goals.value = [];
+    appointmentsState.value = "loading";
+    goalsState.value = "loading";
+    const therapy = selectedTherapy.value;
+    if (!patientUid || !therapyId || therapy?.pacienteUid !== patientUid) return;
 
-    if (uid) {
-      unsubscribeProfile = watchProfile(
-        uid,
-        (item) => {
-          profile.value = item;
-        },
-        (error) => {
-          console.error("Error loading profile for dashboard:", error);
-          profile.value = null;
-        }
-      );
-    }
-
-    therapiesReady.value = false;
-    loadActiveTherapy();
-  },
-  { immediate: true }
-);
-
-watch(
-  () => activeTherapy.value?.terapeutaId,
-  async (therapistId) => {
-    const requestId = ++therapistRequestId;
-    activeTherapist.value = null;
-
-    if (!therapistId) {
-      loadingTherapist.value = false;
-      return;
-    }
-
-    loadingTherapist.value = true;
-
-    try {
-      const therapist = await getTherapistById(therapistId);
-
-      if (requestId === therapistRequestId) {
-        activeTherapist.value = therapist;
-      }
-    } catch (error) {
-      console.error("Error loading therapist for dashboard:", error);
-
-      if (requestId === therapistRequestId) {
-        activeTherapist.value = null;
-      }
-    } finally {
-      if (requestId === therapistRequestId) {
-        loadingTherapist.value = false;
-      }
-    }
-  },
-  { immediate: true }
-);
-
-onBeforeUnmount(() => {
-  unsubscribeProfile?.();
-  therapistRequestId += 1;
-});
+    let current = true;
+    getPatientTherapyAppointments(patientUid, therapyId).then((records) => {
+      if (!current) return;
+      appointments.value = records;
+      appointmentsState.value = "ready";
+    }).catch(() => {
+      if (!current) return;
+      appointments.value = [];
+      appointmentsState.value = "error";
+    });
+    getItemsForTherapies("therapy_goals", [therapy], { fromServer: true }).then((records) => {
+      if (!current) return;
+      goals.value = itemsForContext(records, [therapy], "patient", patientUid)
+        .filter((goal) => !goal.goalType);
+      goalsState.value = "ready";
+    }).catch(() => {
+      if (current) goalsState.value = "error";
+    });
+    onCleanup(() => { current = false; });
+  }, { immediate: true });
 </script>
 
 <style scoped>
-.dashboard-shell {
-  width: 100%;
-}
-
-.progress-summary-card {
-  overflow: hidden;
-}
-
-.progress-summary-stats {
-  padding-block: 12px;
-}
-
-.progress-summary-stat {
-  align-items: center;
-  display: flex;
-  gap: 14px;
-  min-height: 72px;
-  padding: 4px 10px;
-}
-
-.progress-summary-stats .v-col + .v-col .progress-summary-stat {
-  border-left: 1px solid rgba(var(--v-theme-border-subtle), 0.4);
-}
-
-.progress-summary-stat__value {
-  font-size: 1.65rem;
-  font-weight: 800;
-  line-height: 1.15;
-}
-
-@media (max-width: 599px) {
-  .dashboard-shell {
-    padding-inline: 0;
-  }
-
-  .dashboard-shell :deep(.v-card) {
-    width: 100%;
-  }
-
-  .dashboard-shell :deep(.v-card-title) {
-    white-space: normal;
-  }
-
-  .dashboard-shell :deep(.v-list-item) {
-    padding-inline: 0;
-  }
-
-  .progress-summary-stats .v-col + .v-col .progress-summary-stat {
-    border-left: 0;
-    border-top: 1px solid rgba(var(--v-theme-border-subtle), 0.4);
-  }
+.dashboard-shell :deep(.v-card-title) {
+  white-space: normal;
 }
 </style>

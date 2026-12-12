@@ -1,5 +1,7 @@
+import { collection, getDocsFromServer, query, where } from "firebase/firestore";
 import { getFunctions, httpsCallable } from "firebase/functions";
 import { app } from "@/plugins/Firebase/firebase";
+import { db } from "@/plugins/Firebase/firestore";
 import { useAppContextStore } from "@/store/appContext";
 
 const functions = getFunctions(
@@ -120,4 +122,12 @@ export async function undoAppointmentCompletion({ citaId, reason, confirmNotAtte
     appointmentId: citaId, status: "confirmada", sessionAction: "undo", reason, confirmNotAttended,
     expectedVersion, requestId, mode: "psychologist",
   });
+}
+
+export async function getPatientTherapyAppointments(patientUid, therapyId) {
+  const appointments = query(collection(db, "citas"),
+    where("pacienteUid", "==", patientUid),
+    where("terapiaId", "==", therapyId));
+  const snapshot = await getDocsFromServer(appointments);
+  return snapshot.docs.map((item) => item.data());
 }
