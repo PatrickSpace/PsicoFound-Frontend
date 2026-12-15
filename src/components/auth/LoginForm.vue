@@ -26,7 +26,7 @@
           elevation="4"
           size="large"
           type="submit"
-          :disabled="!valid || loading"
+          :disabled="!valid || signingIn"
           :loading="loading"
         >
           Iniciar Sesión
@@ -41,7 +41,7 @@
       block
       class="mt-3 pf-btn-ghost"
       variant="text"
-      :disabled="loading || loadingGoogle"
+      :disabled="signingIn"
       @click="openPasswordReset"
     >
       ¿Olvidaste tu contraseña?
@@ -52,12 +52,35 @@
       id="google-login-button"
       elevation="4"
       size="large"
-      @click="LoginGoogle()"
-      :loading="loadingGoogle"
+      @click="loginWithProvider('google')"
+      :disabled="signingIn"
+      :loading="activeProvider === 'google'"
     >
       Iniciar sesión con Google
       <template #prepend>
         <v-icon>mdi-google</v-icon>
+      </template>
+    </v-btn>
+    <v-btn
+      block
+      class="mb-5 text-left"
+      id="microsoft-login-button"
+      color="secondary"
+      variant="outlined"
+      size="large"
+      type="button"
+      :disabled="signingIn"
+      :loading="activeProvider === 'microsoft'"
+      @click="loginWithProvider('microsoft')"
+    >
+      Iniciar sesión con Microsoft
+      <template #prepend>
+        <svg aria-hidden="true" focusable="false" width="20" height="20" viewBox="0 0 20 20">
+          <path fill="#f25022" d="M0 0h9v9H0z" />
+          <path fill="#7fba00" d="M11 0h9v9h-9z" />
+          <path fill="#00a4ef" d="M0 11h9v9H0z" />
+          <path fill="#ffb900" d="M11 11h9v9h-9z" />
+        </svg>
       </template>
     </v-btn>
     <v-alert v-if="message" class="mt-4" :color="messageColor" variant="tonal">
@@ -105,15 +128,17 @@
 }
 </style>
 <script setup>
-import { reactive, ref } from "vue";
+import { computed, reactive, ref } from "vue";
 import { auth } from "@/plugins/Firebase/firebase";
 import {
   signInWithEmailAndPassword,
   GoogleAuthProvider,
+  OAuthProvider,
   sendPasswordResetEmail,
   signInWithPopup,
 } from "firebase/auth";
 import { useRouter } from "vue-router";
+import { loginErrorMessage } from "@/utils/loginErrorMessage";
 import { safeReturnPath } from "@/utils/returnPath";
 import { useAppContextStore } from "@/store/appContext";
 import { getUserById } from "@/services/userService";
@@ -127,7 +152,8 @@ const appContext = useAppContextStore();
 const form = reactive({ usuario: "", password: "" });
 const valid = ref(false);
 const loading = ref(false);
-const loadingGoogle = ref(false);
+const activeProvider = ref(null);
+const signingIn = computed(() => loading.value || activeProvider.value !== null);
 const resetDialog = ref(false);
 const resetEmail = ref("");
 const resettingPassword = ref(false);
@@ -141,7 +167,8 @@ const r = {
 };
 
 async function LogIn() {
-  if (!valid.value || loading.value) return;
+  if (!valid.value || signingIn.value) return;
+  message.value = "";
   loading.value = true;
   try {
     const userlogged = await signInWithEmailAndPassword(
@@ -159,21 +186,24 @@ async function LogIn() {
   }
 }
 
-async function LoginGoogle() {
-  if (loadingGoogle.value) return;
+async function loginWithProvider(providerName) {
+  if (signingIn.value) return;
+  message.value = "";
+  activeProvider.value = providerName;
 
   try {
-    loadingGoogle.value = true;
-    const provider = new GoogleAuthProvider();
-    const result = await signInWithPopup(auth, provider);
-    const userlogged = result.user;
-    await routeAfterLogin(userlogged);
+    const provider =
+      providerName === "microsoft"
+        ? new OAuthProvider("microsoft.com")
+        : new GoogleAuthProvider();
+    const { user } = await signInWithPopup(auth, provider);
+    await routeAfterLogin(user);
   } catch (error) {
-    console.error("Google login error:", error);
+    // Do not log OAuth errors: they can carry credentials or personal data.
     messageColor.value = "error";
-    message.value = loginErrorMessage(error);
+    message.value = loginErrorMessage(error, providerName);
   } finally {
-    loadingGoogle.value = false;
+    activeProvider.value = null;
   }
 }
 
@@ -243,19 +273,5 @@ async function resetPassword() {
   } finally {
     resettingPassword.value = false;
   }
-}
-
-function loginErrorMessage(error) {
-  const code = error?.code || "";
-  if (code.includes("invalid-credential") || code.includes("wrong-password")) {
-    return "El correo o la contraseña no son correctos.";
-  }
-  if (code.includes("too-many-requests")) {
-    return "Se realizaron demasiados intentos. Espera un momento o recupera tu contraseña.";
-  }
-  if (code.includes("popup-closed")) {
-    return "La ventana de Google se cerró antes de completar el acceso.";
-  }
-  return "No pudimos iniciar sesión. Revisa tu conexión e intenta nuevamente.";
 }
 </script>
