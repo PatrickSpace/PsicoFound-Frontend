@@ -11,6 +11,7 @@
       <legend class="px-2">Consultorio {{ index + 1 }}</legend>
       <v-text-field v-model="office.name" label="Nombre del consultorio" maxlength="80" variant="outlined" :disabled="busy || saving" />
       <v-text-field v-model="office.address" label="Dirección profesional" maxlength="200" variant="outlined" :disabled="busy || saving" />
+      <v-text-field v-model="office.district" label="Distrito (opcional)" maxlength="60" variant="outlined" :disabled="busy || saving" />
       <v-select v-model="office.rateId" :items="options" label="Tarifa de este consultorio" variant="outlined" :disabled="busy || saving" />
       <v-btn type="button" variant="text" :disabled="busy || saving" @click="offices.splice(index, 1)">Quitar consultorio</v-btn>
     </fieldset>
@@ -87,7 +88,7 @@ async function load() {
 watch(() => props.therapistId, load, { immediate: true });
 function addOffice() {
   saved.value = false;
-  offices.value.push({ id: globalThis.crypto.randomUUID(), name: "", address: "", rateId: null });
+  offices.value.push({ id: globalThis.crypto.randomUUID(), name: "", address: "", district: "", rateId: null });
 }
 async function save() {
   if (!canSave.value) return;
@@ -99,7 +100,7 @@ async function save() {
     const config = await saveBookingOffers(props.therapistId, {
       expectedVersion: version.value,
       online: onlineId.value ? selection(onlineId.value) : null,
-      offices: offices.value.map(({id, name, address, rateId}) => ({ id, name, address, ...selection(rateId) })),
+      offices: offices.value.map(({id, name, address, district, rateId}) => ({ id, name, address, district, ...selection(rateId) })),
     });
     if (ticket === generation) { show(config); saved.value = true; }
   } catch (cause) {

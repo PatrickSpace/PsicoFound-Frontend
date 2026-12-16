@@ -200,6 +200,7 @@
     v-model="dialog"
     :terapeuta-id="selectedTherapist?.id"
     :terapeuta-nombre="selectedTherapist?.nombre"
+    :allowed-slot-ids="selectedTherapist?.bookingSlotIds ?? null"
   />
 
   <v-dialog v-model="profileDialog" max-width="680">

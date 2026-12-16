@@ -12,6 +12,9 @@ const {
 const {
   getCurrentProfile, finalizeProfileForMatching,
 } = require("../profiles/profile");
+const {offerForSlot} = require("../payments/bookingOffers");
+const {normalizeDistrict} = require("./bookingDistrict");
+const {normalizeModality} = require("./modality");
 const {assertFutureSlot} = require("../appointments/appointmentDomain");
 
 async function getRecommendedTherapists(request) {
@@ -33,6 +36,11 @@ async function getRecommendedTherapists(request) {
     );
   }
   const criteria = buildSearchCriteriaFromProfile(profile);
+  const district = normalizeDistrict(request.data?.district);
+  const modality = normalizeModality(criteria.modalidad);
+  if (district.key && modality === "remoto") {
+    throw new HttpsError("failed-precondition", "El filtro de distrito solo corresponde a atención presencial.");
+  }
   const requiredCriteria = [];
   const therapists = await getReceptionTherapists(db);
   const matches = findMatchingTherapists(
@@ -42,7 +50,7 @@ async function getRecommendedTherapists(request) {
       therapists.length,
   );
   const {recommendations, availability, hasEligible} =
-    await selectAvailableRecommendations(db, matches);
+    await selectAvailableRecommendations(db, matches, district.key);
   const outcome = recommendations.length ? "ok" :
     hasEligible ? "no_availability" : "no_matches";
 
@@ -51,6 +59,7 @@ async function getRecommendedTherapists(request) {
     criteria,
     requiredCriteria,
     outcome,
+    ...(district.key ? {district: district.name} : {}),
     therapists: recommendations.map((therapist) => {
       const slots = availability.get(therapist.id) || [];
       const matchDetails = getMatchDetails(therapist, criteria);
@@ -59,6 +68,7 @@ async function getRecommendedTherapists(request) {
         matchDetails,
         matchQuality: matchDetails.differs.length ? "closest" : "exact",
         availableSlots: slots.length,
+        ...(district.key ? {bookingSlotIds: slots} : {}),
       };
     }),
   };
@@ -72,7 +82,7 @@ async function getReceptionTherapists(db) {
       .filter(receptionAllowed);
 }
 
-async function selectAvailableRecommendations(db, rankedTherapists) {
+async function selectAvailableRecommendations(db, rankedTherapists, districtKey = "") {
   const documents = new Map();
   const read = (path) => {
     if (!documents.has(path)) documents.set(path, db.doc(path).get());
@@ -92,7 +102,7 @@ async function selectAvailableRecommendations(db, rankedTherapists) {
           owner.data().accountStatus === "suspended") return null;
     }
     hasEligible = true;
-    return {therapist, slots: await getFutureAvailability(db, therapist)};
+    return {therapist, slots: await getFutureAvailability(db, therapist, districtKey, read)};
   };
   // Rank everything first, then evaluate bounded parallel batches. Each batch
   // is no larger than the remaining result count: no speculative reads beyond
@@ -113,15 +123,18 @@ async function selectAvailableRecommendations(db, rankedTherapists) {
   return {recommendations, availability, hasEligible};
 }
 
-async function getFutureAvailability(db, therapist) {
+async function getFutureAvailability(db, therapist, districtKey, read) {
   // Scope reads to a ranked, eligible professional, never the global schedule.
   // Do not filter on startAt yet: historical slots may have only wall fields.
   // The exact count remains part of the public response (availableSlots).
   const snapshot = await db.collection("therapist_availability")
       .where("therapistId", "==", therapist.id)
       .where("status", "==", "available").get();
-  return snapshot.docs.filter((doc) => {
+  const available = snapshot.docs.filter((doc) => {
     const slot = doc.data();
+    if (districtKey && (slot.bookingDistrictKey !== districtKey ||
+        normalizeModality(slot.modality) !== "presencial" ||
+        !slot.bookingOfferKey)) return false;
     if (therapist.setupVersion === 1 &&
         !usableSlots(therapist, [slot]).length) return false;
     try {
@@ -130,7 +143,22 @@ async function getFutureAvailability(db, therapist) {
     } catch (_) {
       return false;
     }
-  }).map((doc) => doc.id);
+  });
+  if (!districtKey || !available.length) return available.map((doc) => doc.id);
+  const config = (await read(`therapists/${therapist.id}/booking_offers/current`)).data();
+  const candidates = await Promise.all(available.map(async (doc) => {
+    let offer;
+    try {
+      offer = offerForSlot(config, doc.data());
+    } catch (error) {
+      if (error.code === "failed-precondition") return null;
+      throw error;
+    }
+    if (offer?.districtKey !== districtKey) return null;
+    const rate = (await read(`payment_rates/${offer.rateId}`)).data();
+    return commercialRateReady(rate) ? doc.id : null;
+  }));
+  return candidates.filter(Boolean);
 }
 
 function normalizeRequiredCriteria() {

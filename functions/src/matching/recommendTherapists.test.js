@@ -98,3 +98,32 @@ test("audit planning fixture of 100 professionals and 2000 slots reads only the 
   assert.equal(readCount, 206); // 100 profiles + 5 owners + 1 rate + 100 slots.
   assert.equal(queries.length, 6); // One catalogue query and five schedule queries.
 });
+
+test("district filters before the top five and includes only future priced slots at configured offices", async () => {
+  const {normalizeDistrict} = require("./bookingDistrict");
+  const district = normalizeDistrict("  Jesús   María ");
+  assert.deepEqual(district, {name: "Jesús María", key: "jesus maria"});
+  assert.throws(() => normalizeDistrict("Alameda 123"), {code: "invalid-argument"});
+  const remote = {...future, bookingDistrictKey: district.key, bookingOfferKey: "online"};
+  const onsite = {...future, modality: "Presencial", bookingDistrictKey: district.key,
+    bookingOfferKey: "sede", location: "Centro · Dirección ficticia"};
+  const profiles = Array.from({length: 8}, (_, i) => profile(`t${i}`,
+      {modalidades: ["Remoto", "Presencial"], direccion: "Dirección ficticia"}));
+  const slots = Object.fromEntries(profiles.map((p) => [p.id, [remote]]));
+  slots.t5 = [{...onsite, date: "2025-01-01"}, {...onsite}];
+  slots.t6 = [{...onsite}];
+  slots.t7 = [{...onsite}, {...onsite, bookingDistrictKey: "lince"}, remote];
+  const office = {id: "sede", name: "Centro", address: "Dirección ficticia",
+    districtKey: district.key, rateId: "sede-rate"};
+  const {db} = setup(profiles, {slots, documents: {
+    "therapists/t5/booking_offers/current": {offices: [{...office, districtKey: "lince"}]},
+    "therapists/t6/booking_offers/current": {offices: [{...office, rateId: "inactive"}]},
+    "therapists/t7/booking_offers/current": {offices: [office]},
+    "payment_rates/inactive": {...rate, active: false},
+  }});
+  const ordinary = await selectAvailableRecommendations(db, profiles);
+  assert.deepEqual(ordinary.recommendations.map(p => p.id), ["t0", "t1", "t2", "t3", "t4"]);
+  const filtered = await selectAvailableRecommendations(db, profiles, district.key);
+  assert.deepEqual(filtered.recommendations.map(p => p.id), ["t7"]);
+  assert.deepEqual(filtered.availability.get("t7"), ["t7-0"]);
+});

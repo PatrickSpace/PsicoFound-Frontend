@@ -168,6 +168,16 @@
           </div>
         </v-card>
       </v-container>
+      <v-container v-if="showDistrictFilter" class="therapist-match-header pt-0">
+        <form class="d-flex flex-wrap align-start ga-3" @submit.prevent="applyDistrict">
+          <v-text-field v-model="districtInput" label="Distrito para atención presencial"
+            maxlength="60" clearable variant="outlined" density="comfortable" hide-details
+            class="flex-grow-1" :disabled="loading" />
+          <v-btn type="submit" variant="tonal" color="secondary" :disabled="loading">Filtrar</v-btn>
+          <v-btn v-if="activeDistrict" type="button" variant="text" :disabled="loading" @click="clearDistrict">Quitar filtro</v-btn>
+        </form>
+        <p v-if="activeDistrict" role="status" class="text-caption mt-2">Mostrando horarios presenciales en {{ activeDistrict }}.</p>
+      </v-container>
       <div v-if="loading" class="pa-6 d-flex justify-center">
         <v-card
           class="pa-6 card-backgoundcustom therapist-loading-card"
@@ -231,6 +241,7 @@ import TerapeutaLista from "@/components/encuesta/TerapeutaLista.vue";
 import { computed, onMounted, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { resetProfileChatConversation } from "@/services/conversationService";
+import { locationPricingEnabled } from "@/services/paymentService";
 import { getRecommendedTherapists } from "@/services/matchingService";
 const route = useRoute();
 const router = useRouter();
@@ -240,6 +251,11 @@ const resetting = ref(false);
 const errorMessage = ref("");
 const outcome = ref("");
 const criteria = ref(null);
+const districtInput = ref("");
+const activeDistrict = ref("");
+const pendingDistrict = ref("");
+const showDistrictFilter = computed(() => locationPricingEnabled && !isCrisisMode.value && !!criteria.value &&
+  !/^(remot[oa]|online|virtual)$/i.test(String(criteria.value.modalidad || "").trim()));
 const isCrisisMode = computed(() => route.query.crisis === "1");
 const criteriaChoices = computed(() => {
   const current = criteria.value || {};
@@ -263,6 +279,7 @@ const emptyStateTitle = computed(() =>
     : "Sin coincidencias con estos criterios"
 );
 const emptyStateText = computed(() =>
+  activeDistrict.value ? "No encontramos horarios presenciales en ese distrito. Puedes quitar el filtro sin cambiar tus respuestas." :
   outcome.value === "no_availability"
     ? "No encontramos profesionales con horarios futuros disponibles. Tus respuestas se conservaron para que puedas intentarlo más tarde."
     : "Todavía no hay perfiles disponibles. Puedes conservar o corregir tus respuestas sin reiniciar la encuesta."
@@ -273,11 +290,12 @@ async function buscarTerapeutas() {
   errorMessage.value = "";
 
   try {
-    const result = await getRecommendedTherapists();
+    const result = await getRecommendedTherapists(showDistrictFilter.value ? pendingDistrict.value : "");
     const results = result.therapists;
     therapists.value = results;
     criteria.value = result.criteria;
     outcome.value = result.outcome;
+    activeDistrict.value = result.district;
   } catch (error) {
     console.error("Error buscando terapeutas:", error);
     errorMessage.value =
@@ -286,6 +304,16 @@ async function buscarTerapeutas() {
   } finally {
     loading.value = false;
   }
+}
+
+function applyDistrict() {
+  pendingDistrict.value = districtInput.value?.trim() || "";
+  return buscarTerapeutas();
+}
+
+function clearDistrict() {
+  districtInput.value = "";
+  return applyDistrict();
 }
 
 async function handleRestartSurvey() {

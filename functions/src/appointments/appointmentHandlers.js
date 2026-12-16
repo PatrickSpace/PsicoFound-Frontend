@@ -955,7 +955,8 @@ async function manageAvailability(request) {
         therapistId, date: schedule.fecha, startTime: schedule.hora,
         endDate: endWall.date, endTime: endWall.time, durationMinutes: 60,
         timeZone: DEFAULT_TIME_ZONE, startAt: schedule.startAt, startAtIso: schedule.startAtIso,
-        modality, location, ...(offer ? {bookingOfferKey: key} : {}), status: "available",
+        modality, location, ...(offer ? {bookingOfferKey: key} : {}),
+        ...(offer?.districtKey ? {bookingDistrictKey: offer.districtKey} : {}), status: "available",
         createdBy: auth.uid, createdAt: now, updatedAt: now,
       };
       transaction.create(slotRef, slot);

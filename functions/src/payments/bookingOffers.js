@@ -1,6 +1,7 @@
 /* eslint-disable max-len */
 const {HttpsError} = require("firebase-functions/v2/https");
 const {requireDocumentId, requireVersion} = require("./paymentRates");
+const {normalizeDistrict} = require("../matching/bookingDistrict");
 const {normalizeModality} = require("../matching/modality");
 
 const ONLINE = "online";
@@ -29,7 +30,9 @@ function normalizeOfferInput(data) {
     const id = requireDocumentId(office?.id);
     if (ids.has(id)) throw new HttpsError("invalid-argument", "El identificador de cada consultorio debe ser único.");
     ids.add(id);
-    return {id, name: text(office.name, 80), address: text(office.address, 200), ...rateSelection(office)};
+    const district = normalizeDistrict(office.district);
+    return {id, name: text(office.name, 80), address: text(office.address, 200),
+      ...(district.key ? {district: district.name, districtKey: district.key} : {}), ...rateSelection(office)};
   });
   const online = data.online == null ? null : rateSelection(data.online);
   if (!online && !offices.length) throw new HttpsError("invalid-argument", "Configura al menos una modalidad de atención.");
@@ -41,7 +44,8 @@ function resolveOffer(config, key, modality) {
   const selected = normalized === "remoto" && key === ONLINE ? config?.online :
     normalized === "presencial" && key !== ONLINE ? config?.offices?.find((office) => office.id === key) : null;
   if (!selected) throw new HttpsError("failed-precondition", "La modalidad o el consultorio ya no está disponible. Elige otro horario.");
-  return {rateId: selected.rateId, location: key === ONLINE ? "Terapia Online" : `${selected.name} · ${selected.address}`};
+  return {rateId: selected.rateId, districtKey: selected.districtKey || "",
+    location: key === ONLINE ? "Terapia Online" : `${selected.name} · ${selected.address}`};
 }
 
 function offerForSlot(config, slot) {

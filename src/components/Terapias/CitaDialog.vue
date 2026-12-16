@@ -368,6 +368,7 @@ import { getBookingQuote } from "@/services/paymentService";
 import { formatPaymentAmount } from "@/utils/paymentRates";
 
 const props = defineProps({
+  allowedSlotIds: { type: Array, default: null },
   modelValue: {
     type: Boolean,
     default: false,
@@ -781,7 +782,9 @@ async function loadAvailabilitySlots() {
   try {
     const slots = await getAvailableSlotsByTherapist(props.terapeutaId);
     const appointment = props.initialAppointment;
+    const allowed = props.allowedSlotIds ? new Set(props.allowedSlotIds) : null;
     availabilitySlots.value = slots.filter((slot) => {
+      if (allowed && !allowed.has(slot.id)) return false;
       if (!props.citaId || !appointment?.paymentSnapshot || (!appointment.bookingOfferKey && !slot.bookingOfferKey)) return true;
       return (!appointment.bookingOfferKey || appointment.bookingOfferKey === slot.bookingOfferKey) &&
         normalizeModalidad(appointment.modalidad) === normalizeModalidad(slot.modality) &&

@@ -12,9 +12,9 @@ const getRecommendedTherapistsCallable = httpsCallable(
   "getRecommendedTherapists"
 );
 
-export async function getRecommendedTherapists() {
+export async function getRecommendedTherapists(district = "") {
   try {
-    const result = await getRecommendedTherapistsCallable({});
+    const result = await getRecommendedTherapistsCallable(district ? {district} : {});
     return {
       therapists: Array.isArray(result.data?.therapists)
         ? result.data.therapists
@@ -23,6 +23,7 @@ export async function getRecommendedTherapists() {
       criteria: result.data?.criteria || null,
       requiredCriteria: result.data?.requiredCriteria || [],
       outcome: result.data?.outcome || "no_matches",
+      district: result.data?.district || "",
     };
   } catch (error) {
     const readableError = new Error(
