@@ -11,6 +11,7 @@
       "
       color="primary"
       hide-details
+      :disabled="loadingEmail || loadingGoogle"
     />
 
     <v-alert
@@ -30,6 +31,7 @@
       class="signup-terms mt-3"
       color="primary"
       density="compact"
+      :disabled="loadingEmail || loadingGoogle"
       hide-details
     >
       <template #label>
@@ -149,6 +151,7 @@ import {
   legalConfig,
 } from "@/config/legal";
 
+const emit = defineEmits(["registration-pending", "registration-error"]);
 const router = useRouter();
 const appContext = useAppContextStore();
 const registrationIntent = ref(REGISTRATION_INTENTS.PATIENT);
@@ -178,26 +181,30 @@ const canSubmitEmail = computed(
 async function registerWithEmail() {
   if (!canSubmitEmail.value) return;
 
+  const registration = captureRegistration();
   rememberRegistrationIntent();
   loadingEmail.value = true;
   errorMessage.value = "";
+  emit("registration-pending", true);
 
   try {
     if (auth.currentUser) {
-      await finishRegistration(auth.currentUser);
+      await finishRegistration(auth.currentUser, registration);
     } else {
       const credential = await createUserWithEmailAndPassword(
         auth,
         form.email,
         form.password
       );
-      await finishRegistration(credential.user);
+      await finishRegistration(credential.user, registration);
     }
   } catch (error) {
     console.error("Email registration error:", error);
     errorMessage.value = getRegistrationErrorMessage(error);
+    emit("registration-error", errorMessage.value);
   } finally {
     loadingEmail.value = false;
+    emit("registration-pending", false);
   }
 }
 
@@ -215,31 +222,42 @@ async function registerWithGoogle() {
     return;
   }
 
+  const registration = captureRegistration();
   rememberRegistrationIntent();
   loadingGoogle.value = true;
   errorMessage.value = "";
+  emit("registration-pending", true);
 
   try {
     const result = await signInWithPopup(auth, new GoogleAuthProvider());
-    await finishRegistration(result.user);
+    await finishRegistration(result.user, registration);
   } catch (error) {
     console.error("Google registration error:", error);
     errorMessage.value = getRegistrationErrorMessage(error);
+    emit("registration-error", errorMessage.value);
   } finally {
     loadingGoogle.value = false;
+    emit("registration-pending", false);
   }
 }
 
-async function finishRegistration(user) {
-  const referral = registrationIntent.value === REGISTRATION_INTENTS.PATIENT ? registrationReferral() : "";
-  const result = await finalizeRegistration({
-    intent: registrationIntent.value,
-    displayName: user.displayName || "",
+function captureRegistration() {
+  const intent = registrationIntent.value;
+  const referral = intent === REGISTRATION_INTENTS.PATIENT ? registrationReferral() : "";
+  return {
+    intent,
     legalAccepted: true,
     legalVersion: legalConfig.version,
     termsUrl: legalConfig.termsUrl,
     privacyUrl: legalConfig.privacyUrl,
     ...(referral ? { referral } : {}),
+  };
+}
+
+async function finishRegistration(user, registration) {
+  const result = await finalizeRegistration({
+    ...registration,
+    displayName: user.displayName || "",
   });
   sessionStorage.removeItem(REGISTRATION_INTENT_STORAGE_KEY);
   clearRegistrationReferral();
@@ -279,7 +297,7 @@ function getRegistrationErrorMessage(error) {
   }
 
   if (code.includes("internal")) {
-    return "Tu cuenta fue creada, pero no pudimos preparar tu perfil. Intenta pulsar Crear cuenta nuevamente o inicia sesión para continuar.";
+    return "No pudimos terminar de preparar tu perfil. Intenta nuevamente o inicia sesión para retomar el registro.";
   }
 
   return getCallableErrorMessage(

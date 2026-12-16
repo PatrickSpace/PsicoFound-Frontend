@@ -1,5 +1,5 @@
 <template>
-  <OnboardingEntryView v-if="needsRecovery" />
+  <OnboardingEntryView v-if="needsRecovery" :previous-error="registrationError" />
   <section v-else class="brand-system-scope auth-page min-dvh-page">
     <div class="auth-image" aria-hidden="true"></div>
 
@@ -7,17 +7,24 @@
       <div class="auth-form-shell auth-form-shell--signup">
         <MainLogo class="auth-logo" :compact="smAndDown" />
         <h1 class="responsive-title-lg font-weight-medium theme-contrast-text">
-          {{ authStore.currentUser ? "Completa tu registro" : "Registrarse" }}
+          {{ showAccountAccess ? "Completa tu registro" : "Registrarse" }}
         </h1>
-        <template v-if="authStore.currentUser">
+        <template v-if="showAccountAccess">
+          <v-alert v-if="registrationError" type="error" variant="tonal" class="mb-4">
+            {{ registrationError }}
+          </v-alert>
           <p class="text-body-1 mb-4">Revisa y acepta los documentos vigentes para continuar donde estabas.</p>
           <AccountAccessCard @status="handleAccessStatus" />
         </template>
-        <SignUpForm v-else />
+        <SignUpForm
+          v-else
+          @registration-pending="setRegistrationPending"
+          @registration-error="registrationError = $event"
+        />
       </div>
 
       <v-btn
-        v-if="!authStore.currentUser"
+        v-if="!authStore.currentUser && !registrationPending"
         append-icon="mdi-arrow-top-right"
         class="auth-link theme-contrast-text text-body-1 pf-btn-ghost"
         variant="text"
@@ -30,7 +37,7 @@
   </section>
 </template>
 <script setup>
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import OnboardingEntryView from "@/views/onboarding/OnboardingEntryView.vue";
 import { useRoute, useRouter } from "vue-router";
 import { useAuthStore } from "@/store/auth";
@@ -44,6 +51,14 @@ import { useDisplay } from "vuetify";
 const { smAndDown } = useDisplay();
 const authStore = useAuthStore();
 const needsRecovery = ref(false);
+const registrationPending = ref(false);
+const registrationError = ref("");
+const showAccountAccess = computed(() => Boolean(authStore.currentUser) && !registrationPending.value);
+
+function setRegistrationPending(pending) {
+  registrationPending.value = pending;
+  if (pending) registrationError.value = "";
+}
 const route = useRoute(), router = useRouter();
 async function handleAccessStatus(status) {
   const uid = authStore.currentUser?.uid;

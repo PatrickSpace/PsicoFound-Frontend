@@ -3,7 +3,9 @@
     <v-card v-if="needsConsent" class="pa-6 card-backgoundcustom onboarding-recovery">
       <h1 class="text-h5 font-weight-bold">Completa tu registro</h1>
       <p class="my-4">Tu acceso ya existe. Revisa los documentos para terminar de preparar tu perfil sin crear otra cuenta.</p>
-      <v-alert v-if="errorMessage" type="error" variant="tonal" class="mb-4">{{ errorMessage }}</v-alert>
+      <v-alert v-if="errorMessage || (previousError && !hasRetried)" type="error" variant="tonal" class="mb-4">
+        {{ errorMessage || previousError }}
+      </v-alert>
       <template v-if="hasPublishedLegalDocuments">
         <p class="text-body-2">Versión {{ legalConfig.version }}</p>
         <div class="d-flex flex-wrap ga-2 my-3">
@@ -13,7 +15,7 @@
         <v-checkbox v-model="accepted" label="He leído y acepto los términos de uso y la política de privacidad vigentes." :disabled="loading" />
       </template>
       <v-alert v-else type="info" variant="tonal" class="my-4">{{ legalConfig.loading ? 'Consultando documentos legales…' : legalConfig.error || 'Los documentos legales todavía no están disponibles.' }}</v-alert>
-      <v-btn class="pf-btn-primary" :disabled="!accepted || !hasPublishedLegalDocuments || loading" :loading="loading" @click="resolveOnboarding">Completar registro</v-btn>
+      <v-btn class="pf-btn-primary" :disabled="!accepted || !hasPublishedLegalDocuments || loading" :loading="loading" @click="retryRegistration">Completar registro</v-btn>
     </v-card>
     <template v-else-if="!errorMessage">
       <v-progress-circular color="primary" indeterminate size="44" />
@@ -35,6 +37,8 @@ import { getUserById } from "@/services/userService";
 import { hasPublishedLegalDocuments, legalConfig } from "@/config/legal";
 import { registrationReferral, clearRegistrationReferral } from "@/services/referralRegistration";
 import { finalizeRegistration, getPostAuthenticationRoute, REGISTRATION_INTENT_STORAGE_KEY, REGISTRATION_INTENTS } from "@/services/onboardingService";
+defineProps({ previousError: { type: String, default: "" } });
+const hasRetried = ref(false);
 const router = useRouter();
 const route = useRoute();
 const errorMessage = ref(""), needsConsent = ref(false), accepted = ref(false), loading = ref(false);
@@ -42,6 +46,10 @@ let generation = 0;
 watch(() => legalConfig.version, () => { accepted.value = false; });
 onMounted(resolveOnboarding);
 onBeforeUnmount(() => { generation++; });
+function retryRegistration() {
+  hasRetried.value = true;
+  return resolveOnboarding();
+}
 async function resolveOnboarding() {
   if (loading.value) return;
   const current = ++generation;
