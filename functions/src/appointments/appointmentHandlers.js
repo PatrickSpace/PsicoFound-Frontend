@@ -13,6 +13,7 @@ const {
 } = require("./appointmentDomain");
 const {requirePatientAccess, requirePatientRole} = require("../accounts/accessPolicy");
 const {assertCommercialChange, fingerprint} = require("../payments/commercialPolicy");
+const {quotePaidReschedule, reschedulePreviewEnabled} = require("../payments/reschedulePenalty");
 const {attendanceChange, attendanceSnapshot} = require("./attendancePolicy");
 const {EXPLORATION, REGULAR, explorationEnabled, assertCanStartRegular} = require("../therapy/explorationStage");
 const {resolveBookingQuote, quoteStageContext} = require("../payments/paymentOperationHandlers");
@@ -473,6 +474,43 @@ async function reserveAppointment(request) {
   } catch (error) {
     throw mapDomainError(error);
   }
+}
+
+// Read-only preview, available only in an explicitly enabled demo emulator.
+async function getReschedulePaymentPreview(request) {
+  if (!reschedulePreviewEnabled()) throw new HttpsError("failed-precondition", "La vista previa de reprogramación no está habilitada.");
+  assertAgendaZone(request.data || {});
+  await requirePatientAccess(request);
+  const db = firestoreAdmin.getFirestore();
+  const appointmentId = cleanId(request.data?.appointmentId, "cita");
+  const nextSlotId = cleanId(request.data?.availabilitySlotId, "horario");
+  return db.runTransaction(async (transaction) => {
+    const current = (await transaction.get(db.doc(`${COLLECTIONS.appointments}/${appointmentId}`))).data();
+    if (!current || current.pacienteUid !== request.auth.uid) {
+      throw new HttpsError("permission-denied", "Esta cita no está disponible para tu cuenta.");
+    }
+    const therapy = (await transaction.get(db.doc(`${COLLECTIONS.therapies}/${cleanId(current.terapiaId, "terapia")}`))).data();
+    if (!therapy || therapy.pacienteUid !== request.auth.uid || !isOpenAppointment(current.estado)) {
+      throw new HttpsError("failed-precondition", "La cita no está abierta para reprogramar.");
+    }
+    const slot = (await transaction.get(db.doc(`${COLLECTIONS.slots}/${nextSlotId}`))).data();
+    if (!slot || slot.status !== "available" || slot.therapistId !== therapy.terapeutaId ||
+        nextSlotId === current.availabilitySlotId) {
+      throw new HttpsError("aborted", "El nuevo horario ya no está disponible.");
+    }
+    assertCompatibleBooking(current, slot);
+    const modality = normalizeModality(current.modalidad);
+    if (modality !== normalizeModality(slot.modality) ||
+        (modality === "presencial" && (!current.ubicacion || current.ubicacion !== slot.location))) {
+      throw new HttpsError("failed-precondition", "Elige un horario de la misma modalidad y sede.");
+    }
+    readSlotSchedule(slot);
+    const paymentId = current.paymentOperationId;
+    const payment = paymentId ?
+      (await transaction.get(db.doc(`payment_operations/${cleanId(paymentId, "pago")}`))).data() : null;
+    if (!payment || payment.therapistId !== therapy.terapeutaId) return {status: "manual_review"};
+    return quotePaidReschedule({...current, id: appointmentId}, payment, Date.now());
+  }, {readOnly: true});
 }
 
 async function rescheduleAppointment(request) {
@@ -1021,6 +1059,7 @@ module.exports = {
   changeTherapyStatus,
   startRegularTherapy,
   reserveAppointment,
+  getReschedulePaymentPreview,
   rescheduleAppointment,
   updateAppointmentDetails,
 };

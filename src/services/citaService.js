@@ -41,6 +41,10 @@ export async function createAppointment(data = {}) {
   };
 }
 
+export function getReschedulePaymentPreview(appointmentId, availabilitySlotId) {
+  return callAppointmentFunction("getReschedulePaymentPreview", { appointmentId, availabilitySlotId });
+}
+
 export async function updateAppointment(data = {}) {
   const functionName = data.reschedule
     ? "rescheduleAppointment"

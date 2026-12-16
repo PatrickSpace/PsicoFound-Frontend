@@ -17,6 +17,7 @@ const {
   startRegularTherapy,
   manageAvailability,
   reserveAppointment,
+  getReschedulePaymentPreview,
   rescheduleAppointment,
   updateAppointmentDetails,
 } = require("./src/appointments/appointmentHandlers");
@@ -214,6 +215,7 @@ exports.reserveAppointment = onCall(
     {minInstances: 0, timeoutSeconds: 30},
     reserveAppointment,
 );
+exports.getReschedulePaymentPreview = onCall({minInstances: 0, timeoutSeconds: 20}, getReschedulePaymentPreview);
 exports.rescheduleAppointment = onCall(
     {minInstances: 0, timeoutSeconds: 30},
     rescheduleAppointment,

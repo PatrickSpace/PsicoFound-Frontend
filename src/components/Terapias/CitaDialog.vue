@@ -326,6 +326,25 @@
               </v-alert>
             </v-col>
 
+            <v-col v-if="reschedulePreview" cols="12">
+              <v-alert v-if="reschedulePreview.status === 'manual_review'" type="warning" variant="tonal">
+                No se pudo verificar el saldo de esta cita. No se hizo ningún cambio ni cobro.
+              </v-alert>
+              <v-card v-else variant="outlined" class="pa-4">
+                <h3 class="text-subtitle-1 font-weight-bold mb-2">Resumen de reprogramación</h3>
+                <dl>
+                  <dt>Precio de la cita</dt>
+                  <dd>{{ formatPaymentAmount(reschedulePreview.newPriceMinor) }}</dd>
+                  <dt>Penalidad ({{ reschedulePreview.penaltyPercent }} %)</dt>
+                  <dd>{{ formatPaymentAmount(reschedulePreview.penaltyMinor) }}</dd>
+                  <dt>Saldo que se aplicaría</dt>
+                  <dd>{{ formatPaymentAmount(reschedulePreview.creditMinor) }}</dd>
+                  <dt class="font-weight-bold">Diferencia por pagar</dt>
+                  <dd class="font-weight-bold">{{ formatPaymentAmount(reschedulePreview.dueMinor) }}</dd>
+                </dl>
+                <p class="text-caption mt-3">Vista de prueba. No se cambiará la cita ni se realizará un cobro.</p>
+              </v-card>
+            </v-col>
             <v-col v-if="!bookingQuote" cols="12">
               <v-textarea
                 v-model="form.notas"
@@ -367,6 +386,7 @@ import { useAppContextStore } from "@/store/appContext";
 import {
   createAppointment,
   createOperationId,
+  getReschedulePaymentPreview,
   updateAppointment,
 } from "@/services/citaService";
 import { getAvailableSlotsByTherapist } from "@/services/availabilityService";
@@ -374,6 +394,7 @@ import { getTherapistById } from "@/services/psicologoService";
 import { getTherapyById } from "@/services/terapiaService";
 import { exploratorySessionsEnabled, getBookingQuote } from "@/services/paymentService";
 import { formatPaymentAmount } from "@/utils/paymentRates";
+import { useEmulators } from "@/plugins/Firebase/firebase";
 
 const props = defineProps({
   allowedSlotIds: { type: Array, default: null },
@@ -437,6 +458,8 @@ const availabilitySlots = ref([]);
 const selectedSlotId = ref("");
 const operationRequestId = ref("");
 const bookingQuote = ref(null);
+const reschedulePreview = ref(null);
+let previewGeneration = 0;
 const availabilityRange = ref("month");
 const form = reactive({
   fecha: "",
@@ -559,7 +582,12 @@ const filteredAvailabilityGroups = computed(() => {
     slots: group.slots.sort((a, b) => a.startTime.localeCompare(b.startTime)),
   }));
 });
+const requiresReschedulePreview = computed(() => useEmulators &&
+  import.meta.env.VITE_ENABLE_RESCHEDULE_PENALTY_PREVIEW === "true" &&
+  appContext.activeMode === "patient" && props.citaId && props.initialAppointment?.paymentOperationId &&
+  selectedSlotId.value && selectedSlotId.value !== props.initialAppointment?.availabilitySlotId);
 const canSubmitAppointment = computed(() => {
+  if (requiresReschedulePreview.value && reschedulePreview.value) return false;
   if (!props.terapeutaId || !form.modalidad || !form.ubicacion) {
     return false;
   }
@@ -574,6 +602,7 @@ const requiresBookingQuote = computed(
   () => showAvailabilityPicker.value && !props.citaId
 );
 const primaryActionLabel = computed(() => {
+  if (requiresReschedulePreview.value) return reschedulePreview.value ? "Vista de prueba" : "Revisar saldo y penalidad";
   if (requiresBookingQuote.value && !bookingQuote.value) {
     return "Revisar cotización";
   }
@@ -617,6 +646,11 @@ const meetingUrlForSave = computed(() => {
     ? form.meetingUrl.trim()
     : props.initialAppointment?.meetingUrl || "";
 });
+
+watch([() => props.modelValue, () => props.citaId, selectedSlotId], () => {
+  previewGeneration++;
+  reschedulePreview.value = null;
+}, { flush: "sync" });
 
 watch(
   () => props.modelValue,
@@ -827,6 +861,22 @@ function selectAvailabilitySlot(slot) {
 }
 
 async function handlePrimaryAction() {
+  if (requiresReschedulePreview.value) {
+    if (loadingQuote.value || reschedulePreview.value) return;
+    const generation = previewGeneration;
+    loadingQuote.value = true;
+    try {
+      const preview = await getReschedulePaymentPreview(props.citaId, selectedSlotId.value);
+      if (previewGeneration === generation) reschedulePreview.value = preview;
+    } catch (error) {
+      if (previewGeneration === generation) window.dispatchEvent(new CustomEvent("api-error", {
+        detail: { message: error?.message || "No pudimos calcular la diferencia." },
+      }));
+    } finally {
+      loadingQuote.value = false;
+    }
+    return;
+  }
   if (requiresBookingQuote.value && !bookingQuote.value) {
     await loadBookingQuote();
     return;

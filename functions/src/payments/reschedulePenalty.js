@@ -33,4 +33,33 @@ function assessPatientReschedulePenalty(appointment, {actorMode, now} = {}) {
     baseAmountMinor: amountMinor, currency};
 }
 
-module.exports = {RESCHEDULE_PENALTY_POLICY, assessPatientReschedulePenalty};
+// First version only supports moving the same paid booking at its frozen price.
+// A pending, refunded or mismatched payment must never create spending credit.
+function quotePaidReschedule(appointment, payment, now) {
+  const penalty = assessPatientReschedulePenalty(appointment, {actorMode: "patient", now});
+  if (!["penalty", "no_penalty"].includes(penalty.status)) return {status: "manual_review"};
+  const {amountMinor, currency} = appointment.paymentSnapshot || {};
+  if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0 || currency !== "PEN" ||
+      appointment.paymentStatus !== "confirmed" || payment?.status !== "confirmed" ||
+      typeof payment.paymentReference !== "string" || !payment.paymentReference.trim() ||
+      payment.appointmentId !== appointment.id || payment.patientUid !== appointment.pacienteUid ||
+      payment.amountMinor !== amountMinor || payment.currency !== currency) return {status: "manual_review"};
+  const creditMinor = amountMinor - penalty.amountMinor;
+  return {
+    status: "preview",
+    currency,
+    originalPaidMinor: amountMinor,
+    newPriceMinor: amountMinor,
+    penaltyMinor: penalty.amountMinor,
+    penaltyPercent: penalty.percent,
+    creditMinor,
+    dueMinor: amountMinor - creditMinor,
+  };
+}
+
+function reschedulePreviewEnabled(env = process.env) {
+  return env.ENABLE_RESCHEDULE_PENALTY_PREVIEW === "true" &&
+    env.FUNCTIONS_EMULATOR === "true" && (env.GCLOUD_PROJECT || "").startsWith("demo-");
+}
+
+module.exports = {RESCHEDULE_PENALTY_POLICY, assessPatientReschedulePenalty, quotePaidReschedule, reschedulePreviewEnabled};
