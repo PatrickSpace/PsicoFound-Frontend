@@ -18,6 +18,7 @@ const {
   manageAvailability,
   reserveAppointment,
   getReschedulePaymentPreview,
+  manageRescheduleQA,
   rescheduleAppointment,
   updateAppointmentDetails,
 } = require("./src/appointments/appointmentHandlers");
@@ -215,6 +216,7 @@ exports.reserveAppointment = onCall(
     {minInstances: 0, timeoutSeconds: 30},
     reserveAppointment,
 );
+exports.manageRescheduleQA = onCall({minInstances: 0, timeoutSeconds: 20}, (request) => manageRescheduleQA(request));
 exports.getReschedulePaymentPreview = onCall({minInstances: 0, timeoutSeconds: 20}, getReschedulePaymentPreview);
 exports.rescheduleAppointment = onCall(
     {minInstances: 0, timeoutSeconds: 30},

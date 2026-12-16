@@ -4,7 +4,7 @@
     class="appointment-dialog bg-transparent"
     max-width="640px"
     scrollable
-    @update:model-value="emit('update:modelValue', $event)"
+    @update:model-value="handleDialogModel"
   >
     <v-card class="appointment-card card-backgoundcustom ma-5" elevation="2" variant="text">
       <div class="appointment-topbar">
@@ -13,7 +13,7 @@
           variant="text"
           color="secondary"
           aria-label="Volver"
-          @click="emit('update:modelValue', false)"
+          @click="handleDialogModel(false)"
           class="pf-btn-icon"
         />
         <div class="appointment-topbar__title">
@@ -24,7 +24,7 @@
           variant="text"
           color="secondary"
           aria-label="Cerrar"
-          @click="emit('update:modelValue', false)"
+          @click="handleDialogModel(false)"
           class="pf-btn-icon"
         />
       </div>
@@ -83,7 +83,7 @@
               </div>
             </v-col>
 
-            <v-col v-if="showAvailabilityPicker && !bookingQuote" cols="12">
+            <v-col v-if="showAvailabilityPicker && !bookingQuote && !rescheduleAttempt" cols="12">
               <div class="availability-filter">
                 <button
                   v-for="option in availabilityRangeOptions"
@@ -342,7 +342,13 @@
                   <dt class="font-weight-bold">Diferencia por pagar</dt>
                   <dd class="font-weight-bold">{{ formatPaymentAmount(reschedulePreview.dueMinor) }}</dd>
                 </dl>
-                <p class="text-caption mt-3">Vista de prueba. No se cambiará la cita ni se realizará un cobro.</p>
+                <p class="text-caption mt-3">Prueba con datos ficticios. No se cobra dinero ni se emite una transferencia.</p>
+                <v-alert v-if="rescheduleAttempt" type="info" variant="tonal" density="compact" class="mt-3">
+                  La cita anterior sigue reservada hasta que confirmes la prueba.
+                  <v-btn variant="text" size="small" :disabled="loadingQuote" @click="abandonRescheduleQA">
+                    Cancelar prueba
+                  </v-btn>
+                </v-alert>
               </v-card>
             </v-col>
             <v-col v-if="!bookingQuote" cols="12">
@@ -387,6 +393,7 @@ import {
   createAppointment,
   createOperationId,
   getReschedulePaymentPreview,
+  manageRescheduleQA,
   updateAppointment,
 } from "@/services/citaService";
 import { getAvailableSlotsByTherapist } from "@/services/availabilityService";
@@ -459,6 +466,7 @@ const selectedSlotId = ref("");
 const operationRequestId = ref("");
 const bookingQuote = ref(null);
 const reschedulePreview = ref(null);
+const rescheduleAttempt = ref(null);
 let previewGeneration = 0;
 const availabilityRange = ref("month");
 const form = reactive({
@@ -582,12 +590,13 @@ const filteredAvailabilityGroups = computed(() => {
     slots: group.slots.sort((a, b) => a.startTime.localeCompare(b.startTime)),
   }));
 });
-const requiresReschedulePreview = computed(() => useEmulators &&
+const rescheduleQAEnabled = computed(() => useEmulators &&
   import.meta.env.VITE_ENABLE_RESCHEDULE_PENALTY_PREVIEW === "true" &&
-  appContext.activeMode === "patient" && props.citaId && props.initialAppointment?.paymentOperationId &&
+  appContext.activeMode === "patient" && props.citaId && props.initialAppointment?.paymentOperationId);
+const requiresReschedulePreview = computed(() => rescheduleQAEnabled.value &&
   selectedSlotId.value && selectedSlotId.value !== props.initialAppointment?.availabilitySlotId);
 const canSubmitAppointment = computed(() => {
-  if (requiresReschedulePreview.value && reschedulePreview.value) return false;
+  if (requiresReschedulePreview.value && reschedulePreview.value?.status === "manual_review") return false;
   if (!props.terapeutaId || !form.modalidad || !form.ubicacion) {
     return false;
   }
@@ -602,7 +611,10 @@ const requiresBookingQuote = computed(
   () => showAvailabilityPicker.value && !props.citaId
 );
 const primaryActionLabel = computed(() => {
-  if (requiresReschedulePreview.value) return reschedulePreview.value ? "Vista de prueba" : "Revisar saldo y penalidad";
+  if (requiresReschedulePreview.value) {
+    if (rescheduleAttempt.value) return reschedulePreview.value?.dueMinor ? "Simular pago de la diferencia" : "Confirmar prueba sin cobro";
+    return reschedulePreview.value ? "Preparar reprogramación de prueba" : "Revisar saldo y penalidad";
+  }
   if (requiresBookingQuote.value && !bookingQuote.value) {
     return "Revisar cotización";
   }
@@ -650,6 +662,7 @@ const meetingUrlForSave = computed(() => {
 watch([() => props.modelValue, () => props.citaId, selectedSlotId], () => {
   previewGeneration++;
   reschedulePreview.value = null;
+  rescheduleAttempt.value = null;
 }, { flush: "sync" });
 
 watch(
@@ -677,6 +690,7 @@ watch(
       selectedSlotId.value = props.initialAppointment?.availabilitySlotId || "";
 
       if (showAvailabilityPicker.value) {
+        await resumeRescheduleQA();
         await loadAvailabilitySlots();
       }
     }
@@ -854,6 +868,52 @@ async function loadAvailabilitySlots() {
   }
 }
 
+async function resumeRescheduleQA() {
+  if (!rescheduleQAEnabled.value) return;
+  const appointmentId = props.citaId;
+  try {
+    const result = await manageRescheduleQA("own_attempt", { appointmentId });
+    if (!props.modelValue || props.citaId !== appointmentId || result.status !== "awaiting_payment") return;
+    selectedSlotId.value = result.slotId;
+    form.fecha = result.schedule.fecha;
+    form.hora = result.schedule.hora;
+    form.modalidad = result.schedule.modalidad;
+    form.ubicacion = result.schedule.ubicacion;
+    rescheduleAttempt.value = result;
+    reschedulePreview.value = result.quote;
+  } catch (error) {
+    reportRescheduleQAError(error?.message || "No pudimos revisar el intento anterior.");
+  }
+}
+
+async function handleDialogModel(isOpen) {
+  if (!isOpen && rescheduleAttempt.value && !(await abandonRescheduleQA())) return;
+  if (!isOpen && requiresReschedulePreview.value && loadingQuote.value) return;
+  emit("update:modelValue", isOpen);
+}
+
+function reportRescheduleQAError(message) {
+  window.dispatchEvent(new CustomEvent("api-error", { detail: { message } }));
+}
+
+async function abandonRescheduleQA() {
+  if (!rescheduleAttempt.value || loadingQuote.value) return false;
+  loadingQuote.value = true;
+  try {
+    await manageRescheduleQA("abandon", { attemptId: rescheduleAttempt.value.attemptId });
+    rescheduleAttempt.value = null;
+    reschedulePreview.value = null;
+    operationRequestId.value = createOperationId("reschedule_qa");
+    await loadAvailabilitySlots();
+    return true;
+  } catch (error) {
+    reportRescheduleQAError(error?.message || "No pudimos liberar el horario de prueba.");
+    return false;
+  } finally {
+    loadingQuote.value = false;
+  }
+}
+
 function selectAvailabilitySlot(slot) {
   bookingQuote.value = null;
   selectedSlotId.value = slot.id;
@@ -862,16 +922,51 @@ function selectAvailabilitySlot(slot) {
 
 async function handlePrimaryAction() {
   if (requiresReschedulePreview.value) {
-    if (loadingQuote.value || reschedulePreview.value) return;
+    if (loadingQuote.value || reschedulePreview.value?.status === "manual_review") return;
     const generation = previewGeneration;
     loadingQuote.value = true;
     try {
-      const preview = await getReschedulePaymentPreview(props.citaId, selectedSlotId.value);
-      if (previewGeneration === generation) reschedulePreview.value = preview;
+      if (rescheduleAttempt.value) {
+        const result = await manageRescheduleQA("simulate_payment", { attemptId: rescheduleAttempt.value.attemptId });
+        if (previewGeneration !== generation) return;
+        rescheduleAttempt.value = null;
+        if (result.status === "confirmed_simulated") {
+          window.dispatchEvent(new CustomEvent("ui-success", { detail: {
+            title: "Reprogramación de prueba confirmada", message: "No se hizo un cobro real.",
+          } }));
+          emit("saved");
+          emit("update:modelValue", false);
+          return;
+        }
+        reschedulePreview.value = null;
+        operationRequestId.value = createOperationId("reschedule_qa");
+        reportRescheduleQAError("La prueba no se pudo confirmar. La cita y el pago originales no se modificaron.");
+        await loadAvailabilitySlots();
+      } else if (reschedulePreview.value?.quoteId) {
+        const result = await manageRescheduleQA("prepare", {
+          appointmentId: props.citaId, availabilitySlotId: selectedSlotId.value,
+          quoteId: reschedulePreview.value.quoteId, requestId: operationRequestId.value,
+        });
+        if (previewGeneration !== generation) {
+          if (result.status === "awaiting_payment") await manageRescheduleQA("abandon", { attemptId: result.attemptId });
+          return;
+        }
+        if (result.status === "awaiting_payment") {
+          rescheduleAttempt.value = result;
+        } else {
+          reschedulePreview.value = null;
+          operationRequestId.value = createOperationId("reschedule_qa");
+          reportRescheduleQAError("Revisa el importe para iniciar un nuevo intento de prueba.");
+        }
+      } else {
+        const preview = await getReschedulePaymentPreview(props.citaId, selectedSlotId.value);
+        if (previewGeneration === generation) reschedulePreview.value = preview;
+      }
     } catch (error) {
-      if (previewGeneration === generation) window.dispatchEvent(new CustomEvent("api-error", {
-        detail: { message: error?.message || "No pudimos calcular la diferencia." },
-      }));
+      if (previewGeneration === generation) {
+        if (!rescheduleAttempt.value) reschedulePreview.value = null;
+        reportRescheduleQAError(error?.message || "No pudimos preparar la reprogramación de prueba.");
+      }
     } finally {
       loadingQuote.value = false;
     }

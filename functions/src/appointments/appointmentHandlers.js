@@ -13,7 +13,7 @@ const {
 } = require("./appointmentDomain");
 const {requirePatientAccess, requirePatientRole} = require("../accounts/accessPolicy");
 const {assertCommercialChange, fingerprint} = require("../payments/commercialPolicy");
-const {quotePaidReschedule, reschedulePreviewEnabled} = require("../payments/reschedulePenalty");
+const {quotePaidReschedule, reschedulePreviewEnabled, rescheduleQuoteId, reschedulePenaltyObligation} = require("../payments/reschedulePenalty");
 const {attendanceChange, attendanceSnapshot} = require("./attendancePolicy");
 const {EXPLORATION, REGULAR, explorationEnabled, assertCanStartRegular} = require("../therapy/explorationStage");
 const {resolveBookingQuote, quoteStageContext} = require("../payments/paymentOperationHandlers");
@@ -476,41 +476,205 @@ async function reserveAppointment(request) {
   }
 }
 
-// Read-only preview, available only in an explicitly enabled demo emulator.
+async function loadPaidRescheduleQuote(transaction, db, uid, appointmentId, nextSlotId, now) {
+  const appointmentRef = db.doc(`${COLLECTIONS.appointments}/${appointmentId}`);
+  const current = (await transaction.get(appointmentRef)).data();
+  if (!current || current.pacienteUid !== uid) {
+    throw new HttpsError("permission-denied", "Esta cita no está disponible para tu cuenta.");
+  }
+  const therapyRef = db.doc(`${COLLECTIONS.therapies}/${cleanId(current.terapiaId, "terapia")}`);
+  const therapy = (await transaction.get(therapyRef)).data();
+  if (!therapy || therapy.pacienteUid !== uid || !isOpenAppointment(current.estado)) {
+    throw new HttpsError("failed-precondition", "La cita no está abierta para reprogramar.");
+  }
+  const slotRef = db.doc(`${COLLECTIONS.slots}/${nextSlotId}`);
+  const slot = (await transaction.get(slotRef)).data();
+  if (!slot || slot.status !== "available" || slot.therapistId !== therapy.terapeutaId ||
+      nextSlotId === current.availabilitySlotId) {
+    throw new HttpsError("aborted", "El nuevo horario ya no está disponible.");
+  }
+  assertCompatibleBooking(current, slot);
+  const modality = normalizeModality(current.modalidad);
+  if (modality !== normalizeModality(slot.modality) ||
+      (modality === "presencial" && (!current.ubicacion || current.ubicacion !== slot.location))) {
+    throw new HttpsError("failed-precondition", "Elige un horario de la misma modalidad y sede.");
+  }
+  const schedule = readSlotSchedule(slot);
+  const paymentId = current.paymentOperationId;
+  const payment = paymentId ?
+    (await transaction.get(db.doc(`payment_operations/${cleanId(paymentId, "pago")}`))).data() : null;
+  const quote = payment?.therapistId === therapy.terapeutaId ?
+    quotePaidReschedule({...current, id: appointmentId}, payment, now) : {status: "manual_review"};
+  if (quote.status === "preview") {
+    quote.quoteId = rescheduleQuoteId(quote, {...current, id: appointmentId}, nextSlotId, schedule.startAtIso);
+  }
+  return {appointmentRef, current, therapyRef, therapy, slotRef, schedule, quote};
+}
+
+function assertRescheduleQA() {
+  if (!reschedulePreviewEnabled()) throw new HttpsError("failed-precondition", "La reprogramación de prueba no está habilitada.");
+}
+
+// All workflow writes are intentionally restricted to the demo emulator.
 async function getReschedulePaymentPreview(request) {
-  if (!reschedulePreviewEnabled()) throw new HttpsError("failed-precondition", "La vista previa de reprogramación no está habilitada.");
+  assertRescheduleQA();
   assertAgendaZone(request.data || {});
   await requirePatientAccess(request);
   const db = firestoreAdmin.getFirestore();
   const appointmentId = cleanId(request.data?.appointmentId, "cita");
   const nextSlotId = cleanId(request.data?.availabilitySlotId, "horario");
-  return db.runTransaction(async (transaction) => {
-    const current = (await transaction.get(db.doc(`${COLLECTIONS.appointments}/${appointmentId}`))).data();
-    if (!current || current.pacienteUid !== request.auth.uid) {
-      throw new HttpsError("permission-denied", "Esta cita no está disponible para tu cuenta.");
+  return db.runTransaction(async (transaction) =>
+    (await loadPaidRescheduleQuote(transaction, db, request.auth.uid, appointmentId, nextSlotId, Date.now())).quote,
+  {readOnly: true});
+}
+
+const QA_RESCHEDULE = "reschedule_qa_operations";
+const QA_GUARDS = "reschedule_qa_appointment_guards";
+const QA_OBLIGATIONS = "reschedule_qa_obligations";
+const QA_HOLD_MS = 10 * 60 * 1000;
+
+async function manageRescheduleQA(request, deps = {}) {
+  assertRescheduleQA();
+  await (deps.requireAccess || requirePatientAccess)(request);
+  const {data = {}, auth: {uid}} = request;
+  const {action} = data;
+  const db = deps.db || firestoreAdmin.getFirestore();
+  const clock = deps.clock || Date.now;
+  if (action === "own_attempt") {
+    const appointmentId = cleanId(data.appointmentId, "cita");
+    const guard = (await db.doc(`${QA_GUARDS}/${appointmentId}`).get()).data();
+    if (!guard?.attemptId) return {status: "none"};
+    const activeRef = db.doc(`${QA_RESCHEDULE}/${guard.attemptId}`);
+    return db.runTransaction(async (tx) => {
+      const attempt = (await tx.get(activeRef)).data();
+      if (!attempt || attempt.uid !== uid || attempt.status !== "awaiting_payment") return {status: "none"};
+      if (attempt.expiresAt.toMillis() > clock()) {
+        return {attemptId: guard.attemptId, status: attempt.status, quote: attempt.quote,
+          slotId: attempt.slotId, schedule: attempt.schedule, expiresAtMs: attempt.expiresAt.toMillis()};
+      }
+      const slotRef = db.doc(`${COLLECTIONS.slots}/${attempt.slotId}`);
+      const slot = (await tx.get(slotRef)).data();
+      const updatedAt = FieldValue.serverTimestamp();
+      if (slot?.status === "reschedule_qa_hold" && slot.rescheduleQaAttemptId === guard.attemptId) {
+        tx.update(slotRef, {status: "available", rescheduleQaAttemptId: "", updatedAt});
+      }
+      tx.update(activeRef, {status: "expired", finishedAt: updatedAt});
+      return {status: "expired"};
+    });
+  }
+  if (!["prepare", "simulate_payment", "abandon"].includes(action)) {
+    throw new HttpsError("invalid-argument", "Acción de prueba inválida.");
+  }
+  try {
+    if (action === "prepare") {
+      const appointmentId = cleanId(data.appointmentId, "cita");
+      const slotId = cleanId(data.availabilitySlotId, "horario");
+      const requestId = cleanId(data.requestId, "identificador de operación");
+      if (!/^[A-Za-z0-9_-]{1,120}$/.test(requestId)) throw new HttpsError("invalid-argument", "Identificador de reintento inválido.");
+      const attemptId = fingerprint({uid, requestId});
+      const attemptRef = db.doc(`${QA_RESCHEDULE}/${attemptId}`);
+      const guardRef = db.doc(`${QA_GUARDS}/${appointmentId}`);
+      return await db.runTransaction(async (tx) => {
+        const now = clock();
+        const previous = (await tx.get(attemptRef)).data();
+        if (previous) {
+          if (previous.appointmentId !== appointmentId || previous.slotId !== slotId || previous.quote.quoteId !== data.quoteId) {
+            throw new HttpsError("already-exists", "El reintento no corresponde a esta cotización.");
+          }
+          return {attemptId, status: previous.status, expiresAtMs: previous.expiresAt.toMillis()};
+        }
+        const context = await loadPaidRescheduleQuote(tx, db, uid, appointmentId, slotId, now);
+        const {current, quote, schedule, slotRef, therapyRef} = context;
+        if (quote.status !== "preview" || quote.quoteId !== data.quoteId) {
+          throw new HttpsError("failed-precondition", "El importe o la cita cambió. Revisa el detalle nuevamente.");
+        }
+        const guard = (await tx.get(guardRef)).data();
+        const active = guard?.attemptId ? (await tx.get(db.doc(`${QA_RESCHEDULE}/${guard.attemptId}`))).data() : null;
+        if (active?.status === "awaiting_payment") {
+          throw new HttpsError("failed-precondition", "Cierra primero el intento de reprogramación anterior.");
+        }
+        const originalStart = resolveSchedule(current).start?.getTime();
+        const expiresAtMs = Math.min(now + QA_HOLD_MS, originalStart, schedule.startAt.toMillis());
+        if (!Number.isSafeInteger(expiresAtMs) || expiresAtMs <= now) {
+          throw new HttpsError("failed-precondition", "El horario cambió. Elige otro bloque.");
+        }
+        tx.create(attemptRef, {
+          uid, appointmentId, slotId, therapyId: therapyRef.id, originalSlotId: current.availabilitySlotId || "",
+          originalVersion: current.version || 1, originalPaymentId: current.paymentOperationId,
+          quote, schedule, status: "awaiting_payment", expiresAt: Timestamp.fromMillis(expiresAtMs),
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        tx.set(guardRef, {attemptId});
+        tx.update(slotRef, {status: "reschedule_qa_hold", rescheduleQaAttemptId: attemptId, updatedAt: FieldValue.serverTimestamp()});
+        return {attemptId, status: "awaiting_payment", expiresAtMs};
+      });
     }
-    const therapy = (await transaction.get(db.doc(`${COLLECTIONS.therapies}/${cleanId(current.terapiaId, "terapia")}`))).data();
-    if (!therapy || therapy.pacienteUid !== request.auth.uid || !isOpenAppointment(current.estado)) {
-      throw new HttpsError("failed-precondition", "La cita no está abierta para reprogramar.");
-    }
-    const slot = (await transaction.get(db.doc(`${COLLECTIONS.slots}/${nextSlotId}`))).data();
-    if (!slot || slot.status !== "available" || slot.therapistId !== therapy.terapeutaId ||
-        nextSlotId === current.availabilitySlotId) {
-      throw new HttpsError("aborted", "El nuevo horario ya no está disponible.");
-    }
-    assertCompatibleBooking(current, slot);
-    const modality = normalizeModality(current.modalidad);
-    if (modality !== normalizeModality(slot.modality) ||
-        (modality === "presencial" && (!current.ubicacion || current.ubicacion !== slot.location))) {
-      throw new HttpsError("failed-precondition", "Elige un horario de la misma modalidad y sede.");
-    }
-    readSlotSchedule(slot);
-    const paymentId = current.paymentOperationId;
-    const payment = paymentId ?
-      (await transaction.get(db.doc(`payment_operations/${cleanId(paymentId, "pago")}`))).data() : null;
-    if (!payment || payment.therapistId !== therapy.terapeutaId) return {status: "manual_review"};
-    return quotePaidReschedule({...current, id: appointmentId}, payment, Date.now());
-  }, {readOnly: true});
+    const attemptId = cleanId(data.attemptId, "intento");
+    const attemptRef = db.doc(`${QA_RESCHEDULE}/${attemptId}`);
+    return await db.runTransaction(async (tx) => {
+      const now = clock();
+      const attempt = (await tx.get(attemptRef)).data();
+      if (!attempt || attempt.uid !== uid) throw new HttpsError("permission-denied", "El intento no pertenece a tu cuenta.");
+      if (attempt.status !== "awaiting_payment") return {attemptId, status: attempt.status};
+      const nextSlotRef = db.doc(`${COLLECTIONS.slots}/${attempt.slotId}`);
+      const slot = (await tx.get(nextSlotRef)).data();
+      const ownHold = slot?.status === "reschedule_qa_hold" && slot.rescheduleQaAttemptId === attemptId;
+      const stamp = FieldValue.serverTimestamp();
+      const finish = (status, release = true) => {
+        tx.update(attemptRef, {status, finishedAt: stamp});
+        if (release && ownHold) tx.update(nextSlotRef, {status: "available", rescheduleQaAttemptId: "", updatedAt: stamp});
+        return {attemptId, status};
+      };
+      if (attempt.expiresAt.toMillis() <= now) return finish("expired");
+      if (action === "abandon") return finish("abandoned");
+      const appointmentRef = db.doc(`${COLLECTIONS.appointments}/${attempt.appointmentId}`);
+      const current = (await tx.get(appointmentRef)).data();
+      const therapyRef = db.doc(`${COLLECTIONS.therapies}/${attempt.therapyId}`);
+      const therapy = (await tx.get(therapyRef)).data();
+      const originalPayment = (await tx.get(db.doc(`payment_operations/${attempt.originalPaymentId}`))).data();
+      const originalSlotRef = attempt.originalSlotId ? db.doc(`${COLLECTIONS.slots}/${attempt.originalSlotId}`) : null;
+      const originalSlot = originalSlotRef ? (await tx.get(originalSlotRef)).data() : null;
+      const stillPaid = originalPayment?.therapistId === therapy?.terapeutaId &&
+        originalPayment?.status === "confirmed" && current?.paymentStatus === "confirmed" &&
+        originalPayment.amountMinor === attempt.quote.originalPaidMinor &&
+        originalPayment.currency === attempt.quote.currency &&
+        originalPayment.appointmentId === attempt.appointmentId && originalPayment.patientUid === uid;
+      if (!ownHold || !stillPaid || !isOpenAppointment(current?.estado) ||
+          current.pacienteUid !== uid || therapy?.pacienteUid !== uid ||
+          current.terapiaId !== attempt.therapyId || (current.version || 1) !== attempt.originalVersion ||
+          current.paymentOperationId !== attempt.originalPaymentId || slot.therapistId !== therapy.terapeutaId ||
+          (attempt.originalSlotId && originalSlot?.appointmentId !== attempt.appointmentId)) {
+        return finish("needs_review");
+      }
+      // This is a fixture, not a callback or a claim that Mercado Pago received money.
+      const obligation = reschedulePenaltyObligation(attempt.quote);
+      const update = {
+        ...attempt.schedule, estado: "pendiente", meetingProvider: "", meetingUrl: "",
+        availabilitySlotId: attempt.slotId, version: attempt.originalVersion + 1,
+      };
+      const next = {...current, ...update, id: attempt.appointmentId};
+      const recipientUid = await therapistRecipient(tx, db, therapy.terapeutaId);
+      tx.update(appointmentRef, {...update, updatedAt: stamp});
+      tx.update(therapyRef, {
+        citas: replaceAppointmentSummary(therapy.citas, attempt.appointmentId, appointmentSummary(next)), updatedAt: stamp,
+      });
+      tx.update(nextSlotRef, {status: "booked", rescheduleQaAttemptId: "", bookedBy: uid, appointmentId: attempt.appointmentId, updatedAt: stamp});
+      if (originalSlotRef) {
+        tx.update(originalSlotRef, {status: "available", bookedBy: "", appointmentId: "", updatedAt: stamp});
+      }
+      if (obligation.calculatedMinor) tx.create(db.doc(`${QA_OBLIGATIONS}/${attemptId}`), {
+        ...obligation, therapistId: therapy.terapeutaId, appointmentId: attempt.appointmentId,
+        source: "synthetic_reschedule_penalty", status: "simulated", createdAt: stamp,
+      });
+      setEventAndNotification(tx, db, {
+        appointment: next, actorUid: uid, recipientUid, type: "appointment_rescheduled",
+        title: "Cita reprogramada", message: "", requestId: attemptId,
+      });
+      return finish("confirmed_simulated", false);
+    });
+  } catch (error) {
+    throw mapDomainError(error);
+  }
 }
 
 async function rescheduleAppointment(request) {
@@ -1060,6 +1224,7 @@ module.exports = {
   startRegularTherapy,
   reserveAppointment,
   getReschedulePaymentPreview,
+  manageRescheduleQA,
   rescheduleAppointment,
   updateAppointmentDetails,
 };

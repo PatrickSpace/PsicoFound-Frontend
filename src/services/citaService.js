@@ -45,6 +45,10 @@ export function getReschedulePaymentPreview(appointmentId, availabilitySlotId) {
   return callAppointmentFunction("getReschedulePaymentPreview", { appointmentId, availabilitySlotId });
 }
 
+export function manageRescheduleQA(action, data = {}) {
+  return callAppointmentFunction("manageRescheduleQA", { ...data, action });
+}
+
 export async function updateAppointment(data = {}) {
   const functionName = data.reschedule
     ? "rescheduleAppointment"
