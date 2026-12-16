@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createRequestGate, formatTherapyDate, itemsForContext, therapyLabel } from "../../src/utils/therapyContext.js";
+import { createRequestGate, formatTherapyDate, itemsForContext, therapyLabel, therapyStatusPresentation } from "../../src/utils/therapyContext.js";
 
 test("therapy labels distinguish dates without losing patient, id or status", () => {
   const therapy = { id: "process-one", pacienteNombre: "Paciente B", estado: "pausa", fechaCreacion: "2026-08-01T12:00:00.000Z" };
@@ -45,4 +45,13 @@ test("dual-role data is separated and inconsistent patient/therapy pairs are dis
   assert.deepEqual(itemsForContext(items, [professional], "psychologist", "A").map((i) => i.id), ["professional"]);
   assert.deepEqual(itemsForContext(items, [personal], "patient", "A").map((i) => i.id), ["personal"]);
   assert.deepEqual(itemsForContext(items, [professional], "patient", "A"), []);
+});
+
+test("therapy status presents canonical callable codes and legacy saved states consistently", () => {
+  assert.deepEqual(therapyStatusPresentation(" pausa "), { code: "pausado", label: "En pausa", color: "warning" });
+  assert.deepEqual(therapyStatusPresentation("cancelada"), { code: "cancelado", label: "Cancelada", color: "error" });
+  assert.deepEqual(therapyStatusPresentation("CANCELADO"), therapyStatusPresentation("cancelada"));
+  assert.deepEqual(therapyStatusPresentation("pausado"), therapyStatusPresentation("pausa"));
+  assert.equal(therapyStatusPresentation("activo").code, "activo");
+  assert.equal(therapyStatusPresentation("toString").color, "secondary");
 });

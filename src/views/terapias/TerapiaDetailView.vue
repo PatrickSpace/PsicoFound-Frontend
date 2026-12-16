@@ -31,8 +31,8 @@
             <v-card-text>
               <v-divider class="mb-4"></v-divider>
               <div class="d-flex flex-wrap align-center ga-3 mb-4">
-                <v-chip size="small" variant="tonal" :color="statusColor(therapy.estado)">
-                  {{ therapy.estado || "activo" }}
+                <v-chip size="small" variant="tonal" :color="therapyStatus.color">
+                  {{ therapyStatus.label }}
                 </v-chip>
                 <span class="text-body-2 text-medium-emphasis">
                   Creada el {{ formattedCreationDate }}
@@ -58,7 +58,7 @@
                 <v-list-item
                   prepend-icon="mdi-heart-pulse"
                   title="Estado del proceso"
-                  :subtitle="therapy.estado || 'activo'"
+                  :subtitle="therapyStatus.label"
                 />
               </v-list>
             </v-card-text>
@@ -109,9 +109,9 @@
                 color="warning"
                 variant="tonal"
                 prepend-icon="mdi-pause-circle"
-                :loading="changingStatus === 'pausa'"
+                :loading="changingStatus === 'pausado'"
                 :disabled="normalizedTherapyStatus !== 'activo' || Boolean(changingStatus)"
-                @click="changeTherapyStatus('pausa')"
+                @click="changeTherapyStatus('pausado')"
               >
                 Poner en pausa
               </v-btn>
@@ -123,7 +123,7 @@
                 variant="tonal"
                 prepend-icon="mdi-play-circle"
                 :loading="changingStatus === 'activo'"
-                :disabled="!['pausa', 'cancelada'].includes(normalizedTherapyStatus) || Boolean(changingStatus)"
+                :disabled="!['pausado', 'cancelado'].includes(normalizedTherapyStatus) || Boolean(changingStatus)"
                 @click="changeTherapyStatus('activo')"
               >
                 Reactivar terapia
@@ -135,9 +135,9 @@
                 color="error"
                 variant="tonal"
                 prepend-icon="mdi-cancel"
-                :loading="changingStatus === 'cancelada'"
-                :disabled="normalizedTherapyStatus === 'cancelada' || Boolean(changingStatus)"
-                @click="changeTherapyStatus('cancelada')"
+                :loading="changingStatus === 'cancelado'"
+                :disabled="normalizedTherapyStatus === 'cancelado' || Boolean(changingStatus)"
+                @click="changeTherapyStatus('cancelado')"
               >
                 Cancelar terapia
               </v-btn>
@@ -192,7 +192,7 @@ import { storeToRefs } from "pinia";
 import { useRoute, useRouter } from "vue-router";
 import LayoutDefault from "@/components/Layout/Layoutmain.vue";
 import SharedInitialSummary from "@/components/Terapias/SharedInitialSummary.vue";
-import { createRequestGate, formatTherapyDate, therapyLabel } from "@/utils/therapyContext";
+import { createRequestGate, formatTherapyDate, therapyLabel, therapyStatusPresentation } from "@/utils/therapyContext";
 import TherapySelect from "@/components/Terapias/TherapySelect.vue";
 import CitaDialog from "@/components/Terapias/CitaDialog.vue";
 import TherapyAppointmentsTable from "@/components/Terapias/TherapyAppointmentsTable.vue";
@@ -253,9 +253,8 @@ function followupRoute(path) {
 
 const formattedCreationDate = computed(() => formatTherapyDate(therapy.value?.fechaCreacion, { dateOnly: true }));
 
-const normalizedTherapyStatus = computed(() =>
-  (therapy.value?.estado || "").toString().trim().toLowerCase()
-);
+const therapyStatus = computed(() => therapyStatusPresentation(therapy.value?.estado));
+const normalizedTherapyStatus = computed(() => therapyStatus.value.code);
 
 const isPatientMode = computed(() => appContext.activeMode === "patient");
 const isPsychologistMode = computed(() => appContext.activeMode === "psychologist");
@@ -292,16 +291,6 @@ const appointmentActionHint = computed(() =>
     ? "Solo puedes agendar nuevas citas cuando la terapia está en estado activo."
     : "La agenda de nuevas citas está disponible desde la vista del paciente."
 );
-
-function statusColor(status) {
-  const normalized = (status || "").toString().trim().toLowerCase();
-  if (normalized === "realizada" || normalized === "completada") return "primary";
-  if (normalized === "activo") return "success";
-  if (normalized === "pausa") return "warning";
-  if (normalized === "cancelada") return "error";
-  if (normalized === "finalizado") return "error";
-  return "secondary";
-}
 
 async function loadTherapy() {
   if (route.path !== "/terapiadetail") {
@@ -403,7 +392,7 @@ async function changeTherapyStatus(estado) {
       new CustomEvent("ui-success", {
         detail: {
           title: "Terapia actualizada",
-          message: `La terapia fue marcada como ${estado}.`,
+          message: `Estado de la terapia: ${therapyStatusPresentation(estado).label}.`,
         },
       })
     );

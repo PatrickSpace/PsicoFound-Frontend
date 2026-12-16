@@ -37,3 +37,19 @@ export function createRequestGate() {
   let generation = 0;
   return { next: () => ++generation, isCurrent: (ticket) => ticket === generation };
 }
+
+// The callable uses masculine state codes; older records may use other labels.
+const THERAPY_STATUS = {
+  activo: { code: "activo", label: "Activa", color: "success" },
+  pausado: { code: "pausado", label: "En pausa", color: "warning" },
+  cancelado: { code: "cancelado", label: "Cancelada", color: "error" },
+  finalizado: { code: "finalizado", label: "Finalizada", color: "error" },
+};
+
+export function therapyStatusPresentation(value) {
+  const raw = typeof value === "string" ? value.trim().toLowerCase() : "";
+  const code = raw === "pausa" ? "pausado" : raw === "cancelada" ? "cancelado" : raw;
+  return Object.hasOwn(THERAPY_STATUS, code)
+    ? THERAPY_STATUS[code]
+    : { code, label: raw || "Sin estado", color: "secondary" };
+}
