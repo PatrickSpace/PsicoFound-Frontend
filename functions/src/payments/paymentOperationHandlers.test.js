@@ -59,3 +59,45 @@ test("payment reconciliation accepts explicit state transitions", () => {
     );
   }
 });
+
+test("resolves the same catalog price for a slot at quote and reserve, invalidating stale selections", async (t) => {
+  const {resolveBookingQuote} = require("./paymentOperationHandlers");
+  const {assertCompatibleBooking} = require("./bookingOffers");
+  const original = process.env.COMMERCIAL_POLICY_JSON;
+  process.env.COMMERCIAL_POLICY_JSON = JSON.stringify(policy);
+  t.after(() => {
+    if (original === undefined) delete process.env.COMMERCIAL_POLICY_JSON;
+    else process.env.COMMERCIAL_POLICY_JSON = original;
+  });
+  const makeRate = (amount) => ({active: true, version: 1, amountMinor: amount, isTest: false,
+    currency: "PEN", name: "Sesión", paymentUrl: "https://mpago.la/example",
+    platformPercent: 30, psychologistPercent: 70});
+  const online = {rateId: "rate-online"};
+  const remote = {modality: "Remoto", location: "Terapia Online", bookingOfferKey: "online"};
+  const office = {modality: "Presencial", location: "Sede Centro · Dirección de prueba", bookingOfferKey: "sede-centro"};
+  const docs = {
+    "therapists/t/booking_offers/current": {version: 1, online,
+      offices: [{id: "sede-centro", name: "Sede Centro", address: "Dirección de prueba", rateId: "rate-office"}]},
+    "payment_rates/rate-online": makeRate(10500), "payment_rates/rate-office": makeRate(14600),
+    "payment_rates/rate-legacy": makeRate(9800),
+  };
+  const db = {doc: (path) => ({path, get: async () => ({data: () => docs[path]})})};
+  const booking = (slot, id, read = (ref) => ref.get()) =>
+    resolveBookingQuote(db, read, "t", {paymentRateId: "rate-legacy"}, slot, id);
+  assert.equal((await booking(remote, "r")).amountMinor, 10500);
+  const quote = await booking(office, "p");
+  assert.equal(quote.amountMinor, 14600);
+  assert.equal((await booking({}, "legacy")).amountMinor, 9800);
+  assert.equal((await booking(office, "p", (ref) => ref.get())).quoteId, quote.quoteId);
+  assert.notEqual((await booking(office, "otro")).quoteId, quote.quoteId);
+  const existing = {bookingOfferKey: "sede-centro", ubicacion: office.location, modalidad: "Presencial", paymentSnapshot: {amountMinor: quote.amountMinor}};
+  assert.doesNotThrow(() => assertCompatibleBooking(existing, office));
+  assert.throws(() => assertCompatibleBooking(existing, remote), {code: "failed-precondition"});
+  const config = docs["therapists/t/booking_offers/current"];
+  config.version++;
+  config.offices[0].rateId = "rate-online";
+  assert.notEqual((await booking(office, "p")).quoteId, quote.quoteId);
+  assert.equal(existing.paymentSnapshot.amountMinor, 14600);
+  config.offices[0].address += " nueva";
+  await assert.rejects(booking(office, "p"), {code: "failed-precondition"});
+});

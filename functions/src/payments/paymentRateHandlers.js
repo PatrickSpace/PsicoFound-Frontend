@@ -8,6 +8,9 @@ const {
   requireVersion,
 } = require("./paymentRates");
 
+const {NO_CONFIG, bookingOffersRef, normalizeOfferInput} = require("./bookingOffers");
+const {commercialRateReady} = require("../onboarding/professionalSetup");
+
 function requireUid(request) {
   if (!request.auth) {
     throw new HttpsError("unauthenticated", "Debes iniciar sesion.");
@@ -155,4 +158,44 @@ async function setPsychologistPaymentRate(request) {
   });
 }
 
-module.exports = {savePaymentRate, setPsychologistPaymentRate};
+async function managePsychologistBookingOffers(request) {
+  const uid = requireUid(request);
+  const data = request.data || {};
+  const id = requireDocumentId(data.therapistId);
+  if (!["get", "save"].includes(data.action)) {
+    throw new HttpsError("invalid-argument", "Acción no válida.");
+  }
+  const db = firestoreAdmin.getFirestore();
+  const configRef = bookingOffersRef(db, id);
+  return db.runTransaction(async (tx) => {
+    const [user, profile, config] = await Promise.all([
+      tx.get(db.doc(`users/${uid}`)), tx.get(db.doc(`therapists/${id}`)), tx.get(configRef),
+    ]);
+    if (!hasRole(user.data(), "psychologist") || user.data()?.accountStatus === "suspended" ||
+        profile.data()?.uid !== uid || profile.data()?.activo === false) {
+      throw new HttpsError("permission-denied", "Solo puedes administrar tus propios consultorios y tarifas.");
+    }
+    const {version, online, offices} = config.data() || NO_CONFIG;
+    if (data.action === "get") return {version, online, offices};
+    if (requireVersion(data.expectedVersion) !== version) {
+      throw new HttpsError("aborted", "La configuración cambió. Vuelve a cargarla antes de guardar.");
+    }
+    const input = normalizeOfferInput(data);
+    const selections = [...input.offices, ...(input.online ? [input.online] : [])];
+    const rates = new Map(await Promise.all([...new Set(selections.map((item) => item.rateId))].map(async (id) =>
+      [id, (await tx.get(db.doc(`payment_rates/${id}`))).data()])));
+    for (const selection of selections) {
+      const rate = rates.get(selection.rateId);
+      if (!commercialRateReady(rate) || rate.version !== selection.rateVersion) {
+        throw new HttpsError("failed-precondition", "Una tarifa cambió o no está disponible. Revisa el catálogo antes de guardar.");
+      }
+    }
+    const next = {...input, version: version + 1};
+    const audit = {changedAt: FieldValue.serverTimestamp(), changedBy: uid};
+    tx.set(configRef, {...next, ...audit});
+    tx.create(configRef.collection("versions").doc(String(next.version)), {...next, ...audit});
+    return next;
+  });
+}
+
+module.exports = {savePaymentRate, setPsychologistPaymentRate, managePsychologistBookingOffers};

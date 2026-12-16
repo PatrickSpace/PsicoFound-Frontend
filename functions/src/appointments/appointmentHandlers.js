@@ -1,5 +1,5 @@
 /* eslint-disable max-len */
-const {assertReceptionAllowed, commercialRateReady, usableSlots} = require("../onboarding/professionalSetup");
+const {assertReceptionAllowed, usableSlots} = require("../onboarding/professionalSetup");
 const firestoreAdmin = require("firebase-admin/firestore");
 const {FieldValue, Timestamp} = require("firebase-admin/firestore");
 const {HttpsError} = require("firebase-functions/v2/https");
@@ -14,7 +14,10 @@ const {
 const {requirePatientAccess, requirePatientRole} = require("../accounts/accessPolicy");
 const {assertCommercialChange, fingerprint} = require("../payments/commercialPolicy");
 const {attendanceChange, attendanceSnapshot} = require("./attendancePolicy");
-const {quoteFromRate} = require("../payments/paymentOperationHandlers");
+const {resolveBookingQuote} = require("../payments/paymentOperationHandlers");
+
+const {bookingOffersRef, resolveOffer, assertCompatibleBooking} = require("../payments/bookingOffers");
+const {normalizeModality, modalityMatches} = require("../matching/modality");
 
 const COLLECTIONS = Object.freeze({
   appointments: "citas",
@@ -115,6 +118,7 @@ function appointmentSummary(appointment) {
     meetingProvider: appointment.meetingProvider || "",
     meetingUrl: appointment.meetingUrl || "",
     availabilitySlotId: appointment.availabilitySlotId || "",
+    ...(appointment.bookingOfferKey ? {bookingOfferKey: appointment.bookingOfferKey} : {}),
     sessionSummary: appointment.sessionSummary || "",
     attendedAt: appointment.attendedAt || null,
     completedAt: appointment.completedAt || null,
@@ -313,25 +317,6 @@ async function reserveAppointment(request) {
         if (!owner || owner.accountStatus === "suspended") throw new HttpsError("failed-precondition", "La cuenta del profesional no está disponible.");
       }
 
-      let paymentQuote = null;
-      if (mode === "patient") {
-        if (!therapist.paymentRateId) {
-          throw new HttpsError("failed-precondition", "El profesional no tiene una tarifa activa.");
-        }
-        const rateId = cleanId(therapist.paymentRateId, "tarifa");
-        const rate = (await transaction.get(db.doc(`payment_rates/${rateId}`))).data();
-        if (!rate || rate.active !== true) {
-          throw new HttpsError("failed-precondition", "La tarifa ya no está disponible. Solicita otra cotización.");
-        }
-        if (therapist.setupVersion === 1 && !commercialRateReady(rate)) {
-          throw new HttpsError("failed-precondition", "La tarifa no está disponible para atención comercial.");
-        }
-        paymentQuote = quoteFromRate(therapistId, therapist, rateId, rate);
-        if (cleanId(data.quoteId, "cotización") !== paymentQuote.quoteId) {
-          throw new HttpsError("aborted", "La tarifa cambió. Revisa la nueva cotización antes de reservar.");
-        }
-      }
-
       let slotSnapshot = null;
       let schedule;
       if (slotId) {
@@ -347,6 +332,15 @@ async function reserveAppointment(request) {
       } else {
         if (mode === "patient") throw new HttpsError("failed-precondition", "Selecciona un bloque disponible.");
         schedule = readManualSchedule(data);
+      }
+
+      const slot = slotSnapshot?.data();
+      let paymentQuote = null;
+      if (mode === "patient") {
+        paymentQuote = await resolveBookingQuote(db, (ref) => transaction.get(ref), therapistId, therapist, slot, slotId);
+        if (cleanId(data.quoteId, "cotización") !== paymentQuote.quoteId) {
+          throw new HttpsError("aborted", "La tarifa cambió. Revisa la nueva cotización antes de reservar.");
+        }
       }
 
       const therapyRef = therapySnapshot ? therapySnapshot.ref : db.collection(COLLECTIONS.therapies).doc();
@@ -382,6 +376,7 @@ async function reserveAppointment(request) {
         meetingProvider: mode === "patient" ? "" : cleanText(data.meetingProvider || "", 80),
         meetingUrl: mode === "patient" ? "" : cleanText(data.meetingUrl || "", 600),
         availabilitySlotId: slotId,
+        ...(slot?.bookingOfferKey ? {bookingOfferKey: slot.bookingOfferKey} : {}),
         estado: "pendiente",
         isInitialAppointment: firstAppointmentId === appointmentRef.id,
         version: 1,
@@ -511,10 +506,14 @@ async function rescheduleAppointment(request) {
         if (!slot || slot.status !== "available" || slot.therapistId !== therapy.terapeutaId) {
           throw new HttpsError("aborted", "El nuevo horario ya no está disponible.");
         }
+        assertCompatibleBooking(current, slot);
         schedule = readSlotSchedule(slot);
       } else {
         if (actor.mode === "patient") throw new HttpsError("failed-precondition", "Selecciona un bloque disponible.");
         schedule = readManualSchedule(data);
+        if (current.bookingOfferKey && current.paymentSnapshot) {
+          assertCompatibleBooking(current, {bookingOfferKey: current.bookingOfferKey, location: schedule.ubicacion, modality: schedule.modalidad});
+        }
       }
       const previousSlotSnapshot = current.availabilitySlotId ?
         await transaction.get(db.doc(`${COLLECTIONS.slots}/${cleanId(current.availabilitySlotId, "horario anterior")}`)) : null;
@@ -944,13 +943,19 @@ async function manageAvailability(request) {
       })) throw new HttpsError("already-exists", "Ya existe un bloque que se superpone con ese horario.");
       const endWall = wallParts(end);
       const modality = cleanText(data.modality || "Remoto", 80);
-      const location = ["remoto", "remota", "online"].includes(modality.toLowerCase()) ?
-        "Terapia Online" : cleanText(data.location || "", 300);
+      const config = (await transaction.get(bookingOffersRef(db, therapistId))).data();
+      const key = cleanText(data.bookingOfferKey || "", 128);
+      const offer = config || key ? resolveOffer(config, key, modality) : null;
+      if (offer && !modalityMatches(therapist.modalidades || [], modality)) {
+        throw new HttpsError("failed-precondition", "La modalidad no está habilitada en tu perfil.");
+      }
+      const location = offer?.location || (normalizeModality(modality) === "remoto" ?
+        "Terapia Online" : cleanText(data.location || "", 300));
       const slot = {
         therapistId, date: schedule.fecha, startTime: schedule.hora,
         endDate: endWall.date, endTime: endWall.time, durationMinutes: 60,
         timeZone: DEFAULT_TIME_ZONE, startAt: schedule.startAt, startAtIso: schedule.startAtIso,
-        modality, location, status: "available",
+        modality, location, ...(offer ? {bookingOfferKey: key} : {}), status: "available",
         createdBy: auth.uid, createdAt: now, updatedAt: now,
       };
       transaction.create(slotRef, slot);

@@ -57,6 +57,7 @@ const {
 const {
   savePaymentRate,
   setPsychologistPaymentRate,
+  managePsychologistBookingOffers,
 } = require("./src/payments/paymentRateHandlers");
 const {
   getBookingQuote,
@@ -178,6 +179,7 @@ exports.setPsychologistPaymentRate = onCall(
     {minInstances: 0, timeoutSeconds: 20},
     setPsychologistPaymentRate,
 );
+exports.managePsychologistBookingOffers = onCall({minInstances: 0, timeoutSeconds: 20}, managePsychologistBookingOffers);
 exports.getBookingQuote = onCall(
     {minInstances: 0, timeoutSeconds: 20},
     getBookingQuote,

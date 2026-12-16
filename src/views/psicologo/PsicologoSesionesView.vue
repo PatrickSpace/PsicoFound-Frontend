@@ -352,14 +352,18 @@
               <v-col cols="12" md="6">
                 <v-select
                   v-model="availabilityForm.modality"
-                  :items="modalityOptions"
+                  :items="availabilityModalities"
                   label="Modalidad"
                   variant="outlined"
                   density="comfortable"
                 />
               </v-col>
               <v-col cols="12" md="6">
-                <v-text-field
+                <v-select v-if="usesBookingOffers && !isAvailabilityRemote"
+                  v-model="availabilityForm.officeId" :items="officeOptions" label="Consultorio"
+                  variant="outlined" density="comfortable" />
+                <p v-else-if="usesBookingOffers" class="text-body-2 mt-3">Terapia Online</p>
+                <v-text-field v-else
                   v-model="availabilityForm.location"
                   label="Ubicación"
                   variant="outlined"
@@ -368,6 +372,9 @@
                   :hint="isAvailabilityRemote ? 'Se registrará como Terapia Online' : 'Dirección o sede'"
                   persistent-hint
                 />
+              </v-col>
+              <v-col v-if="locationPricingEnabled && (loadingBookingOffers || bookingOffersError)" cols="12">
+                <v-alert type="info" variant="tonal">{{ bookingOffersError || 'Cargando consultorios…' }}</v-alert>
               </v-col>
             </v-row>
           </v-card-text>
@@ -386,7 +393,7 @@
               variant="tonal"
               prepend-icon="mdi-calendar-plus"
               :loading="savingAvailability"
-              :disabled="!availabilityForm.date || !availabilityForm.startTime"
+              :disabled="!availabilityForm.date || !availabilityForm.startTime || loadingBookingOffers || Boolean(bookingOffersError) || (usesBookingOffers && !isAvailabilityRemote && !availabilityForm.officeId)"
               @click="saveAvailabilitySlot"
               class="pf-btn-secondary"
             >
@@ -511,6 +518,8 @@ import {
   getAvailabilityByTherapist,
 } from "@/services/availabilityService";
 
+import { getBookingOffers, locationPricingEnabled } from "@/services/paymentService";
+
 const authStore = useAuthStore();
 const appContext = useAppContextStore();
 const { currentUser } = storeToRefs(authStore);
@@ -532,6 +541,7 @@ const availabilityForm = ref({
   startTime: "",
   modality: "Remoto",
   location: "",
+  officeId: null,
 });
 const completeDialog = ref(false);
 const completingAppointment = ref(null);
@@ -587,6 +597,40 @@ const headers = [
   { title: "Acciones", key: "actions", sortable: false },
 ];
 const modalityOptions = ["Remoto", "Presencial", "Híbrido"];
+const bookingOffers = ref(null);
+const loadingBookingOffers = ref(false);
+const bookingOffersError = ref("");
+const usesBookingOffers = computed(() => !!bookingOffers.value?.version);
+const availabilityModalities = computed(() => usesBookingOffers.value ?
+  [bookingOffers.value.online && "Remoto", bookingOffers.value.offices.length && "Presencial"].filter(Boolean) :
+  modalityOptions);
+const officeOptions = computed(() => (bookingOffers.value?.offices || []).map((office) =>
+  ({value: office.id, title: `${office.name} · ${office.address}`})));
+let offerLoad = 0;
+watch(() => [availabilityDialog.value, therapist.value?.id], async ([open, id]) => {
+  const ticket = ++offerLoad;
+  if (!locationPricingEnabled || !open || !id) {
+    loadingBookingOffers.value = false;
+    bookingOffersError.value = "";
+    return;
+  }
+  bookingOffers.value = null;
+  bookingOffersError.value = "";
+  loadingBookingOffers.value = true;
+  availabilityForm.value.officeId = null;
+  try {
+    const config = await getBookingOffers(id);
+    if (ticket !== offerLoad) return;
+    bookingOffers.value = config;
+    if (!availabilityModalities.value.includes(availabilityForm.value.modality)) {
+      availabilityForm.value.modality = availabilityModalities.value[0];
+    }
+  } catch {
+    if (ticket === offerLoad) bookingOffersError.value = "No pudimos cargar tus consultorios. Cierra esta ventana y vuelve a intentarlo.";
+  } finally {
+    if (ticket === offerLoad) loadingBookingOffers.value = false;
+  }
+});
 
 const appointments = computed(() =>
   therapies.value.flatMap((therapy) =>
@@ -757,7 +801,7 @@ async function loadTherapistSchedule() {
 }
 
 async function saveAvailabilitySlot() {
-  if (!therapist.value?.id || savingAvailability.value) {
+  if (!therapist.value?.id || savingAvailability.value || loadingBookingOffers.value || bookingOffersError.value) {
     return;
   }
 
@@ -770,6 +814,7 @@ async function saveAvailabilitySlot() {
       startTime: availabilityForm.value.startTime,
       modality: availabilityForm.value.modality,
       location: availabilityForm.value.location,
+      ...(usesBookingOffers.value ? {bookingOfferKey: isAvailabilityRemote.value ? "online" : availabilityForm.value.officeId} : {}),
     });
     availabilityForm.value.startTime = "";
     availabilityForm.value.location = "";

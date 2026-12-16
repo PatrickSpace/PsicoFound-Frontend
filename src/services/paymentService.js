@@ -85,3 +85,13 @@ export async function createPaymentCheckout(operationId) {
 export async function refreshOwnPaymentReservation(operationId) {
   return (await httpsCallable(functions, "refreshOwnPaymentReservation")({operationId})).data;
 }
+
+export const locationPricingEnabled = import.meta.env.VITE_ENABLE_LOCATION_PRICING === "true";
+
+export async function getBookingOffers(therapistId) {
+  return (await httpsCallable(functions, "managePsychologistBookingOffers")({therapistId, action: "get"})).data;
+}
+
+export async function saveBookingOffers(therapistId, data) {
+  return (await httpsCallable(functions, "managePsychologistBookingOffers")({ ...data, therapistId, action: "save" })).data;
+}

@@ -170,6 +170,7 @@
                 </div>
                 <v-list class="bg-transparent" density="compact">
                   <v-list-item title="Tarifa" :subtitle="bookingQuote.name" />
+                  <v-list-item title="Lugar de atención" :subtitle="selectedSlotLocation" />
                   <v-list-item
                     title="Profesional"
                     :subtitle="terapeutaNombre || therapist?.nombre"
@@ -778,7 +779,14 @@ async function loadAvailabilitySlots() {
   availabilityError.value = "";
 
   try {
-    availabilitySlots.value = await getAvailableSlotsByTherapist(props.terapeutaId);
+    const slots = await getAvailableSlotsByTherapist(props.terapeutaId);
+    const appointment = props.initialAppointment;
+    availabilitySlots.value = slots.filter((slot) => {
+      if (!props.citaId || !appointment?.paymentSnapshot || (!appointment.bookingOfferKey && !slot.bookingOfferKey)) return true;
+      return (!appointment.bookingOfferKey || appointment.bookingOfferKey === slot.bookingOfferKey) &&
+        normalizeModalidad(appointment.modalidad) === normalizeModalidad(slot.modality) &&
+        appointment.ubicacion === slot.location;
+    });
 
     if (!selectedSlotId.value && availabilitySlots.value.length === 1) {
       selectAvailabilitySlot(availabilitySlots.value[0]);

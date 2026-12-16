@@ -9,6 +9,7 @@ const {isOpenAppointment, replaceAppointmentSummary} = require("../appointments/
 const {FieldValue} = require("firebase-admin/firestore");
 const {HttpsError} = require("firebase-functions/v2/https");
 const {requireDocumentId} = require("./paymentRates");
+const {bookingOffersRef, offerForSlot} = require("./bookingOffers");
 const {automationConfig} = require("./mercadoPago");
 
 function requireAuth(request) {
@@ -33,13 +34,13 @@ function cleanText(value, max = 600, required = false) {
   return result;
 }
 
-function quoteFromRate(therapistId, therapist, rateId, rate, policy = commercialPolicy()) {
+function quoteFromRate(therapistId, therapist, rateId, rate, policy = commercialPolicy(), booking = null) {
   const paymentAutomation = automationConfig();
   if (rate.isTest && policy.status !== "synthetic") {
     throw new HttpsError("failed-precondition", "Las tarifas de prueba no están disponibles para reservas comerciales.");
   }
   return {
-    quoteId: fingerprint({therapistId, rateId, rate, selectionVersion: therapist.paymentRateSelectionVersion || 0, policy, paymentAutomation}),
+    quoteId: fingerprint({therapistId, rateId, rate, selectionVersion: therapist.paymentRateSelectionVersion || 0, policy, paymentAutomation, ...(booking ? {booking} : {})}),
     commercialPolicy: policy,
     therapistId,
     rateId,
@@ -117,30 +118,37 @@ function syncAppointmentPaymentStatus(transaction, context, nextStatus, now) {
   });
 }
 
+async function resolveBookingQuote(db, read, therapistId, therapist, slot, slotId) {
+  const offer = slot?.bookingOfferKey ?
+    offerForSlot((await read(bookingOffersRef(db, therapistId))).data(), slot) : null;
+  const selectedRate = offer?.rateId || therapist.paymentRateId;
+  if (!selectedRate) {
+    throw new HttpsError("failed-precondition", "El profesional todavía no tiene una tarifa activa para reservar.");
+  }
+  const rateId = requireDocumentId(selectedRate);
+  const rate = (await read(db.doc(`payment_rates/${rateId}`))).data();
+  if (!rate || rate.active !== true) {
+    throw new HttpsError("failed-precondition", "La tarifa dejó de estar disponible. Solicita una nueva cotización.");
+  }
+  if ((offer || therapist.setupVersion === 1) && !commercialRateReady(rate)) {
+    throw new HttpsError("failed-precondition", "La tarifa no está disponible para atención comercial.");
+  }
+  const booking = offer ? {slotId, key: offer.key, version: offer.version, location: offer.location, modality: slot.modality} : null;
+  return quoteFromRate(therapistId, therapist, rateId, rate, undefined, booking);
+}
+
 async function getBookingQuote(request) {
   await requirePatientAccess(request);
   const therapistId = requireDocumentId(request.data && request.data.therapistId);
   const db = firestoreAdmin.getFirestore();
   const therapist = (await db.doc(`therapists/${therapistId}`).get()).data();
   assertReceptionAllowed(therapist);
-  if (!therapist || therapist.activo === false || !therapist.paymentRateId) {
-    throw new HttpsError(
-        "failed-precondition",
-        "El profesional todavía no tiene una tarifa activa para reservar.",
-    );
+  if (!therapist || therapist.activo === false) {
+    throw new HttpsError("failed-precondition", "El profesional no está disponible.");
   }
-  const rateId = requireDocumentId(therapist.paymentRateId);
-  const rate = (await db.doc(`payment_rates/${rateId}`).get()).data();
-  if (!rate || rate.active !== true) {
-    throw new HttpsError(
-        "failed-precondition",
-        "La tarifa dejó de estar disponible. Solicita una nueva cotización.",
-    );
-  }
-  const quote = quoteFromRate(therapistId, therapist, rateId, rate);
   if (therapist.setupVersion === 1) {
     const owner = (await db.doc(`users/${therapist.uid}`).get()).data();
-    if (!owner || owner.accountStatus === "suspended" || !commercialRateReady(rate)) {
+    if (!owner || owner.accountStatus === "suspended") {
       throw new HttpsError("failed-precondition", "El profesional necesita actualizar su tarifa o disponibilidad.");
     }
     if (!request.data.availabilitySlotId) {
@@ -148,9 +156,11 @@ async function getBookingQuote(request) {
       if (!usableSlots(therapist, slots.docs.map((item) => item.data())).length) throw new HttpsError("failed-precondition", "El profesional necesita abrir nuevos horarios.");
     }
   }
-  if (request.data.availabilitySlotId) {
-    const id = requireDocumentId(request.data.availabilitySlotId);
-    const slot = (await db.doc(`therapist_availability/${id}`).get()).data();
+  const id = request.data.availabilitySlotId ? requireDocumentId(request.data.availabilitySlotId) : null;
+  let slot;
+  let schedule;
+  if (id) {
+    slot = (await db.doc(`therapist_availability/${id}`).get()).data();
     if (!slot || slot.status !== "available" || slot.therapistId !== therapistId) {
       throw new HttpsError("failed-precondition", "El horario ya no está disponible.");
     }
@@ -159,11 +169,13 @@ async function getBookingQuote(request) {
     }
     try {
       const {start} = assertFutureSlot(slot);
-      quote.schedule = {...wallParts(start), timeZone: DEFAULT_TIME_ZONE, startAtIso: start.toISOString()};
+      schedule = {...wallParts(start), timeZone: DEFAULT_TIME_ZONE, startAtIso: start.toISOString()};
     } catch (error) {
       throw new HttpsError("failed-precondition", error.message);
     }
   }
+  const quote = await resolveBookingQuote(db, (ref) => ref.get(), therapistId, therapist, slot, id);
+  if (schedule) quote.schedule = schedule;
   return quote;
 }
 
@@ -420,7 +432,7 @@ async function recordProfessionalTransfer(request) {
     return {transferId: transferRef.id, recorded: true};
   });
 }
-module.exports = {assertPaymentTransition, getBookingQuote, markPaymentSubmitted, quoteFromRate,
+module.exports = {assertPaymentTransition, getBookingQuote, markPaymentSubmitted, quoteFromRate, resolveBookingQuote,
   requestPaymentRefundReview, reviewPaymentOperation, expirePaymentReservation, recordProfessionalTransfer,
   expireOperation, requireOperator, loadAppointmentContext, syncAppointmentPaymentStatus, releaseContext, releaseReservation, receiptRef, paymentEvent};
 
