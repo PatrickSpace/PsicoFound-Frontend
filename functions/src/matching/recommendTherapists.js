@@ -12,6 +12,7 @@ const {
 const {
   getCurrentProfile, finalizeProfileForMatching,
 } = require("../profiles/profile");
+const {EXPLORATION, explorationEnabled} = require("../therapy/explorationStage");
 const {offerForSlot} = require("../payments/bookingOffers");
 const {normalizeDistrict} = require("./bookingDistrict");
 const {normalizeModality} = require("./modality");
@@ -130,8 +131,10 @@ async function getFutureAvailability(db, therapist, districtKey, read) {
   const snapshot = await db.collection("therapist_availability")
       .where("therapistId", "==", therapist.id)
       .where("status", "==", "available").get();
+  const stage = explorationEnabled() ? EXPLORATION : null;
   const available = snapshot.docs.filter((doc) => {
     const slot = doc.data();
+    if (stage && !slot.bookingOfferKey) return false;
     if (districtKey && (slot.bookingDistrictKey !== districtKey ||
         normalizeModality(slot.modality) !== "presencial" ||
         !slot.bookingOfferKey)) return false;
@@ -144,17 +147,17 @@ async function getFutureAvailability(db, therapist, districtKey, read) {
       return false;
     }
   });
-  if (!districtKey || !available.length) return available.map((doc) => doc.id);
+  if ((!districtKey && !stage) || !available.length) return available.map((doc) => doc.id);
   const config = (await read(`therapists/${therapist.id}/booking_offers/current`)).data();
   const candidates = await Promise.all(available.map(async (doc) => {
     let offer;
     try {
-      offer = offerForSlot(config, doc.data());
+      offer = offerForSlot(config, doc.data(), stage);
     } catch (error) {
       if (error.code === "failed-precondition") return null;
       throw error;
     }
-    if (offer?.districtKey !== districtKey) return null;
+    if (!offer || (districtKey && offer.districtKey !== districtKey)) return null;
     const rate = (await read(`payment_rates/${offer.rateId}`)).data();
     return commercialRateReady(rate) ? doc.id : null;
   }));

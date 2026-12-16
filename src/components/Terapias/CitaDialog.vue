@@ -32,6 +32,10 @@
       <v-card-text class="appointment-body">
         <v-container class="pa-0">
           <p class="text-caption mb-3">{{ AGENDA_NOTICE }}</p>
+          <v-alert v-if="showAvailabilityPicker && !bookingQuote && exploratorySessionsEnabled &&
+            (!terapiaId || therapy?.etapaTerapeutica === 'exploracion')" type="info" variant="tonal" class="mb-4">
+            Si estás empezando la terapia, tu primera sesión será exploratoria. El psicólogo te ayudará a definir qué tipo de terapia necesitas.
+          </v-alert>
           <v-row>
             <v-col v-if="!showAvailabilityPicker" cols="12">
               <div class="text-subtitle-1 font-weight-bold">
@@ -168,7 +172,11 @@
                     {{ bookingQuote.currency }}
                   </v-chip>
                 </div>
+                <v-alert v-if="bookingQuote.sessionStage === 'exploracion'" type="info" variant="tonal" class="mb-3">
+                  Sesión exploratoria. Esta sesión sirve para definir con el psicólogo el tipo de terapia que necesitas.
+                </v-alert>
                 <v-list class="bg-transparent" density="compact">
+                  <v-list-item v-if="bookingQuote.sessionStage === 'regular'" title="Tipo de sesión" subtitle="Regular" />
                   <v-list-item title="Tarifa" :subtitle="bookingQuote.name" />
                   <v-list-item title="Lugar de atención" :subtitle="selectedSlotLocation" />
                   <v-list-item
@@ -364,7 +372,7 @@ import {
 import { getAvailableSlotsByTherapist } from "@/services/availabilityService";
 import { getTherapistById } from "@/services/psicologoService";
 import { getTherapyById } from "@/services/terapiaService";
-import { getBookingQuote } from "@/services/paymentService";
+import { exploratorySessionsEnabled, getBookingQuote } from "@/services/paymentService";
 import { formatPaymentAmount } from "@/utils/paymentRates";
 
 const props = defineProps({
@@ -830,7 +838,7 @@ async function loadBookingQuote() {
   if (!selectedSlotId.value || loadingQuote.value) return;
   loadingQuote.value = true;
   try {
-    bookingQuote.value = await getBookingQuote(props.terapeutaId, selectedSlotId.value);
+    bookingQuote.value = await getBookingQuote(props.terapeutaId, selectedSlotId.value, props.terapiaId || "");
   } catch (error) {
     window.dispatchEvent(new CustomEvent("api-error", {
       detail: {

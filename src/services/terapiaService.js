@@ -144,3 +144,9 @@ export async function updateTherapyStatus(
   });
   return response.data;
 }
+
+export async function startRegularTherapy(therapyId, approach, requestId = "") {
+  return (await httpsCallable(functions, "startRegularTherapy")({
+    therapyId, approach, requestId: requestId || createOperationId("therapy_stage"),
+  })).data;
+}

@@ -14,7 +14,8 @@ const {
 const {requirePatientAccess, requirePatientRole} = require("../accounts/accessPolicy");
 const {assertCommercialChange, fingerprint} = require("../payments/commercialPolicy");
 const {attendanceChange, attendanceSnapshot} = require("./attendancePolicy");
-const {resolveBookingQuote} = require("../payments/paymentOperationHandlers");
+const {EXPLORATION, REGULAR, explorationEnabled, assertCanStartRegular} = require("../therapy/explorationStage");
+const {resolveBookingQuote, quoteStageContext} = require("../payments/paymentOperationHandlers");
 
 const {bookingOffersRef, resolveOffer, assertCompatibleBooking} = require("../payments/bookingOffers");
 const {normalizeModality, modalityMatches} = require("../matching/modality");
@@ -119,6 +120,7 @@ function appointmentSummary(appointment) {
     meetingUrl: appointment.meetingUrl || "",
     availabilitySlotId: appointment.availabilitySlotId || "",
     ...(appointment.bookingOfferKey ? {bookingOfferKey: appointment.bookingOfferKey} : {}),
+    ...(appointment.tipoSesion ? {tipoSesion: appointment.tipoSesion} : {}),
     sessionSummary: appointment.sessionSummary || "",
     attendedAt: appointment.attendedAt || null,
     completedAt: appointment.completedAt || null,
@@ -335,9 +337,10 @@ async function reserveAppointment(request) {
       }
 
       const slot = slotSnapshot?.data();
+      const stageContext = quoteStageContext(therapy, therapySnapshot?.id);
       let paymentQuote = null;
       if (mode === "patient") {
-        paymentQuote = await resolveBookingQuote(db, (ref) => transaction.get(ref), therapistId, therapist, slot, slotId);
+        paymentQuote = await resolveBookingQuote(db, (ref) => transaction.get(ref), therapistId, therapist, slot, slotId, stageContext);
         if (cleanId(data.quoteId, "cotización") !== paymentQuote.quoteId) {
           throw new HttpsError("aborted", "La tarifa cambió. Revisa la nueva cotización antes de reservar.");
         }
@@ -378,6 +381,7 @@ async function reserveAppointment(request) {
         availabilitySlotId: slotId,
         ...(slot?.bookingOfferKey ? {bookingOfferKey: slot.bookingOfferKey} : {}),
         estado: "pendiente",
+        ...(stageContext ? {tipoSesion: stageContext.stage} : {}),
         isInitialAppointment: firstAppointmentId === appointmentRef.id,
         version: 1,
         paymentOperationId: paymentQuote ? appointmentRef.id : "",
@@ -389,6 +393,7 @@ async function reserveAppointment(request) {
         paymentSnapshot: paymentQuote ? {
           isTest: paymentQuote.isTest,
           rateId: paymentQuote.rateId,
+          ...(stageContext ? {sessionStage: stageContext.stage} : {}),
           rateVersion: paymentQuote.rateVersion,
           selectionVersion: paymentQuote.selectionVersion,
           name: paymentQuote.name,
@@ -413,6 +418,7 @@ async function reserveAppointment(request) {
         terapeutaNombre: appointment.terapeutaNombre,
         modalidad: appointment.modalidad,
         estado: "activo",
+        ...(stageContext?.stage === EXPLORATION ? {etapaTerapeutica: EXPLORATION} : {}),
         fechaCreacion: new Date().toISOString(),
         createdAt: now,
       };
@@ -892,6 +898,42 @@ async function changeTherapyStatus(request) {
   });
 }
 
+async function startRegularTherapy(request) {
+  const auth = requireAuth(request);
+  const data = request.data || {};
+  const id = cleanId(data.therapyId, "terapia");
+  const approach = cleanText(data.approach, 80);
+  if (!approach) throw new HttpsError("invalid-argument", "Indica el tipo de terapia acordado.");
+  const db = firestoreAdmin.getFirestore();
+  const therapyRef = db.doc(`terapias/${id}`);
+  const opRef = operationRef(db, auth.uid, data.requestId);
+  const signature = fingerprint({action: "startRegularTherapy", data});
+  return db.runTransaction(async (tx) => {
+    const currentOp = await tx.get(opRef);
+    if (currentOp.exists) {
+      if (currentOp.data().fingerprint !== signature) throw new HttpsError("already-exists", "Ese identificador corresponde a otra operación.");
+      return currentOp.data().result;
+    }
+    const therapy = (await tx.get(therapyRef)).data();
+    if (!therapy) throw new HttpsError("not-found", "La terapia no existe.");
+    const actor = await authorizeTherapyActor(tx, db, auth, therapy, "psychologist");
+    if (actor.user?.accountStatus === "suspended") throw new HttpsError("permission-denied", "Tu cuenta no está habilitada.");
+    assertCanStartRegular(therapy);
+    const now = FieldValue.serverTimestamp();
+    tx.update(therapyRef, {etapaTerapeutica: REGULAR, tipoTerapiaAcordado: approach,
+      etapaExploratoriaTerminadaEn: now, updatedAt: now});
+    tx.create(db.collection("longitudinal_history").doc(), {
+      pacienteUid: therapy.pacienteUid, terapeutaId: therapy.terapeutaId, terapeutaNombre: therapy.terapeutaNombre || "",
+      terapiaId: id, sourceId: id, sourceType: "therapy", eventType: "therapy_exploration_completed",
+      title: "Terminó la etapa exploratoria", summary: "", visibility: "patient",
+      createdBy: auth.uid, occurredAt: new Date().toISOString(), createdAt: now,
+    });
+    const result = {therapyId: id, etapaTerapeutica: REGULAR};
+    tx.create(opRef, {fingerprint: signature, type: "therapy_stage", actorUid: auth.uid, result, createdAt: now});
+    return result;
+  });
+}
+
 async function manageAvailability(request) {
   const auth = requireAuth(request);
   const data = request.data || {};
@@ -946,6 +988,10 @@ async function manageAvailability(request) {
       const config = (await transaction.get(bookingOffersRef(db, therapistId))).data();
       const key = cleanText(data.bookingOfferKey || "", 128);
       const offer = config || key ? resolveOffer(config, key, modality) : null;
+      if (explorationEnabled()) {
+        if (!offer) throw new HttpsError("failed-precondition", "Configura una tarifa exploratoria y regular antes de abrir horarios.");
+        resolveOffer(config, key, modality, EXPLORATION);
+      }
       if (offer && !modalityMatches(therapist.modalidades || [], modality)) {
         throw new HttpsError("failed-precondition", "La modalidad no está habilitada en tu perfil.");
       }
@@ -973,6 +1019,7 @@ module.exports = {
   manageAvailability,
   changeAppointmentStatus,
   changeTherapyStatus,
+  startRegularTherapy,
   reserveAppointment,
   rescheduleAppointment,
   updateAppointmentDetails,

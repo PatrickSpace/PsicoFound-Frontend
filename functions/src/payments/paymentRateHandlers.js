@@ -181,7 +181,8 @@ async function managePsychologistBookingOffers(request) {
       throw new HttpsError("aborted", "La configuración cambió. Vuelve a cargarla antes de guardar.");
     }
     const input = normalizeOfferInput(data);
-    const selections = [...input.offices, ...(input.online ? [input.online] : [])];
+    const offers = [...input.offices, ...(input.online ? [input.online] : [])];
+    const selections = offers.flatMap((offer) => offer.exploratory ? [offer, offer.exploratory] : [offer]);
     const rates = new Map(await Promise.all([...new Set(selections.map((item) => item.rateId))].map(async (id) =>
       [id, (await tx.get(db.doc(`payment_rates/${id}`))).data()])));
     for (const selection of selections) {
@@ -189,6 +190,10 @@ async function managePsychologistBookingOffers(request) {
       if (!commercialRateReady(rate) || rate.version !== selection.rateVersion) {
         throw new HttpsError("failed-precondition", "Una tarifa cambió o no está disponible. Revisa el catálogo antes de guardar.");
       }
+    }
+    if (offers.some((offer) => offer.exploratory &&
+        rates.get(offer.rateId).amountMinor === rates.get(offer.exploratory.rateId).amountMinor)) {
+      throw new HttpsError("invalid-argument", "La tarifa exploratoria y la regular deben tener importes distintos.");
     }
     const next = {...input, version: version + 1};
     const audit = {changedAt: FieldValue.serverTimestamp(), changedBy: uid};

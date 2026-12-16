@@ -1,6 +1,7 @@
 /* eslint-disable max-len */
 const {HttpsError} = require("firebase-functions/v2/https");
 const {requireDocumentId, requireVersion} = require("./paymentRates");
+const {EXPLORATION, explorationEnabled} = require("../therapy/explorationStage");
 const {normalizeDistrict} = require("../matching/bookingDistrict");
 const {normalizeModality} = require("../matching/modality");
 
@@ -21,6 +22,14 @@ function rateSelection(value) {
   return {rateId: requireDocumentId(value?.rateId), rateVersion: requireVersion(value?.rateVersion)};
 }
 
+function selectionsForOffer(value) {
+  const regular = rateSelection(value);
+  if (explorationEnabled() && !value?.exploratory) {
+    throw new HttpsError("invalid-argument", "Elige una tarifa exploratoria y otra regular para cada sede o modalidad.");
+  }
+  return value?.exploratory ? {...regular, exploratory: rateSelection(value.exploratory)} : regular;
+}
+
 function normalizeOfferInput(data) {
   if (!Array.isArray(data.offices) || data.offices.length > 12) {
     throw new HttpsError("invalid-argument", "Puedes configurar hasta 12 consultorios.");
@@ -32,25 +41,27 @@ function normalizeOfferInput(data) {
     ids.add(id);
     const district = normalizeDistrict(office.district);
     return {id, name: text(office.name, 80), address: text(office.address, 200),
-      ...(district.key ? {district: district.name, districtKey: district.key} : {}), ...rateSelection(office)};
+      ...(district.key ? {district: district.name, districtKey: district.key} : {}), ...selectionsForOffer(office)};
   });
-  const online = data.online == null ? null : rateSelection(data.online);
+  const online = data.online == null ? null : selectionsForOffer(data.online);
   if (!online && !offices.length) throw new HttpsError("invalid-argument", "Configura al menos una modalidad de atención.");
   return {online, offices};
 }
 
-function resolveOffer(config, key, modality) {
+function resolveOffer(config, key, modality, stage) {
   const normalized = normalizeModality(modality);
   const selected = normalized === "remoto" && key === ONLINE ? config?.online :
     normalized === "presencial" && key !== ONLINE ? config?.offices?.find((office) => office.id === key) : null;
   if (!selected) throw new HttpsError("failed-precondition", "La modalidad o el consultorio ya no está disponible. Elige otro horario.");
-  return {rateId: selected.rateId, districtKey: selected.districtKey || "",
+  const rateId = stage === EXPLORATION ? selected.exploratory?.rateId : selected.rateId;
+  if (!rateId) throw new HttpsError("failed-precondition", "El profesional todavía no configuró una tarifa exploratoria para este horario.");
+  return {rateId, districtKey: selected.districtKey || "",
     location: key === ONLINE ? "Terapia Online" : `${selected.name} · ${selected.address}`};
 }
 
-function offerForSlot(config, slot) {
+function offerForSlot(config, slot, stage) {
   if (!slot?.bookingOfferKey) return null;
-  const offer = resolveOffer(config, slot.bookingOfferKey, slot.modality);
+  const offer = resolveOffer(config, slot.bookingOfferKey, slot.modality, stage);
   if (offer.location !== slot.location) {
     throw new HttpsError("failed-precondition", "La ubicación del horario cambió. Elige otro horario.");
   }

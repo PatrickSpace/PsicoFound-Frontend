@@ -38,7 +38,13 @@
                   Creada el {{ formattedCreationDate }}
                 </span>
               </div>
+              <v-alert v-if="therapy.etapaTerapeutica === 'exploracion'" type="info" variant="tonal" class="mb-4">
+                Etapa exploratoria. Las sesiones de esta etapa sirven para definir con el psicólogo qué tipo de terapia necesitas.
+              </v-alert>
               <v-list density="compact" class="bg-transparent pa-0">
+                <v-list-item v-if="therapy.etapaTerapeutica" title="Etapa terapéutica"
+                  :subtitle="therapy.etapaTerapeutica === 'exploracion' ? 'Exploración' : 'Terapia regular'" />
+                <v-list-item v-if="therapy.tipoTerapiaAcordado" title="Tipo de terapia acordado" :subtitle="therapy.tipoTerapiaAcordado" />
                 <v-list-item
                   prepend-icon="mdi-account-outline"
                   title="Paciente"
@@ -72,6 +78,15 @@
                 <v-btn v-if="isPsychologistMode" class="pf-btn-secondary" :to="followupRoute('/herramientas')">Ejercicios de esta terapia</v-btn>
                 <v-btn class="pf-btn-secondary" :to="followupRoute('/historial')">Historial terapéutico</v-btn>
               </div>
+              <form v-if="canManageExploration" class="mb-4" @submit.prevent="finishExploration">
+                <v-text-field v-model="approach" label="Tipo de terapia acordado" maxlength="80"
+                  hint="Indica el enfoque acordado, sin diagnósticos ni notas clínicas." persistent-hint
+                  variant="outlined" density="comfortable" :disabled="savingStage" />
+                <v-alert v-if="stageError" type="error" variant="tonal" class="mb-2">{{ stageError }}</v-alert>
+                <p v-if="!stageReady" class="text-caption mb-2">Necesitas una sesión exploratoria realizada y no tener citas abiertas.</p>
+                <v-btn type="submit" block color="secondary" variant="tonal" :loading="savingStage"
+                  :disabled="!stageReady || !approach.trim() || savingStage">Terminar exploración</v-btn>
+              </form>
               <v-btn
                 v-if="canCreateAppointment"
                 block
@@ -190,6 +205,7 @@ import {
   getTherapyById,
   getTherapyByIdForPatient,
   updateTherapyStatus,
+  startRegularTherapy,
 } from "@/services/terapiaService";
 
 const route = useRoute();
@@ -200,6 +216,9 @@ const { currentUser } = storeToRefs(authStore);
 const therapy = ref(null);
 const dialog = ref(false);
 const changingStatus = ref("");
+const approach = ref("");
+const savingStage = ref(false);
+const stageError = ref("");
 const loading = ref(false);
 const loadError = ref("");
 const siblingTherapies = ref([]);
@@ -215,6 +234,8 @@ async function selectTherapy(id) {
   siblingTherapies.value = [];
   dialog.value = false;
   loadError.value = "";
+  approach.value = "";
+  stageError.value = "";
   loading.value = true;
   try {
     const failure = await router.replace({ path: "/terapiadetail", query: { id, contextMode: appContext.activeMode } });
@@ -242,6 +263,27 @@ const isAdminMode = computed(() => appContext.activeMode === "admin");
 const canCreateAppointment = computed(
   () => isPatientMode.value && normalizedTherapyStatus.value === "activo"
 );
+const canManageExploration = computed(() => isPsychologistMode.value &&
+  therapy.value?.etapaTerapeutica === "exploracion" && normalizedTherapyStatus.value === "activo");
+const stageReady = computed(() => {
+  const sessions = therapy.value?.citas || [];
+  return sessions.some((item) => item.tipoSesion === "exploracion" && item.estado === "realizada") &&
+    !sessions.some((item) => ["pendiente", "confirmada"].includes(item.estado));
+});
+async function finishExploration() {
+  if (!canManageExploration.value || !stageReady.value || savingStage.value || !approach.value.trim()) return;
+  const id = therapy.value.id;
+  savingStage.value = true;
+  stageError.value = "";
+  try {
+    await startRegularTherapy(id, approach.value.trim());
+    if (therapy.value?.id === id) await loadTherapy();
+  } catch (error) {
+    if (therapy.value?.id === id) stageError.value = error?.message || "No pudimos guardar el cambio de etapa.";
+  } finally {
+    savingStage.value = false;
+  }
+}
 const canChangeTherapyStatus = computed(
   () => isPatientMode.value && Boolean(therapy.value?.id)
 );
@@ -272,6 +314,8 @@ async function loadTherapy() {
   siblingTherapies.value = [];
   dialog.value = false;
   loadError.value = "";
+  approach.value = "";
+  stageError.value = "";
   loading.value = true;
   const uid = currentUser.value?.uid;
   let therapyId = route.query.id?.toString() || "";

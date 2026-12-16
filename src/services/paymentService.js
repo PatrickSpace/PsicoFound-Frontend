@@ -52,8 +52,8 @@ export async function getPaymentRateHistory(rateId, cursor = null) {
   return {items: snapshot.docs.map((item) => ({ id: item.id, ...item.data() })), cursor: snapshot.docs.at(-1), hasMore: snapshot.size === 20};
 }
 
-export async function getBookingQuote(therapistId, availabilitySlotId = "") {
-  const response = await quoteCallable({ therapistId, availabilitySlotId });
+export async function getBookingQuote(therapistId, availabilitySlotId = "", therapyId = "") {
+  const response = await quoteCallable({ therapistId, availabilitySlotId, ...(therapyId ? {therapyId} : {}) });
   return response.data;
 }
 
@@ -87,6 +87,7 @@ export async function refreshOwnPaymentReservation(operationId) {
 }
 
 export const locationPricingEnabled = import.meta.env.VITE_ENABLE_LOCATION_PRICING === "true";
+export const exploratorySessionsEnabled = locationPricingEnabled && import.meta.env.VITE_ENABLE_EXPLORATORY_SESSIONS === "true";
 
 export async function getBookingOffers(therapistId) {
   return (await httpsCallable(functions, "managePsychologistBookingOffers")({therapistId, action: "get"})).data;

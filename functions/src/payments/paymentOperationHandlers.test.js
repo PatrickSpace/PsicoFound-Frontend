@@ -101,3 +101,38 @@ test("resolves the same catalog price for a slot at quote and reserve, invalidat
   config.offices[0].address += " nueva";
   await assert.rejects(booking(office, "p"), {code: "failed-precondition"});
 });
+
+test("quote changes with therapy stage, keeps each location's rates and never falls back for exploration", async (t) => {
+  const {resolveBookingQuote, quoteStageContext} = require("./paymentOperationHandlers");
+  const restore = {};
+  for (const [key, value] of Object.entries({COMMERCIAL_POLICY_JSON: JSON.stringify(policy), ENABLE_EXPLORATORY_SESSIONS: "true"})) {
+    restore[key] = process.env[key];
+    process.env[key] = value;
+  }
+  t.after(() => {
+    for (const [key, value] of Object.entries(restore)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  const rate = (amountMinor) => ({active: true, version: 1, amountMinor, name: "Sesión", currency: "PEN",
+    paymentUrl: "https://mpago.la/qa", platformPercent: 30, psychologistPercent: 70});
+  const docs = {
+    "therapists/t/booking_offers/current": {version: 1, offices: [
+      {id: "sur", name: "Sur", address: "Avenida ficticia", rateId: "regular", exploratory: {rateId: "explora"}},
+    ]},
+    "payment_rates/regular": rate(16000), "payment_rates/explora": rate(9000),
+  };
+  const db = {doc: (path) => path};
+  const read = async (path) => ({data: () => docs[path]});
+  const slot = {bookingOfferKey: "sur", modality: "Presencial", location: "Sur · Avenida ficticia"};
+  const quote = (stage, selected = slot) => resolveBookingQuote(db, read, "t", {paymentRateId: "regular"}, selected, "slot", stage);
+  const exploratory = await quote(quoteStageContext({etapaTerapeutica: "exploracion"}, "id-terapia"));
+  const regular = await quote(quoteStageContext({etapaTerapeutica: "regular"}, "id-terapia"));
+  assert.equal(exploratory.sessionStage, "exploracion");
+  assert.equal(exploratory.amountMinor, 9000);
+  assert.equal(regular.amountMinor, 16000);
+  assert.notEqual(exploratory.quoteId, regular.quoteId);
+  assert.notEqual(exploratory.quoteId, (await quote(quoteStageContext({etapaTerapeutica: "exploracion"}, "otra"))).quoteId);
+  await assert.rejects(quote(quoteStageContext(null), {}), {code: "failed-precondition"});
+});

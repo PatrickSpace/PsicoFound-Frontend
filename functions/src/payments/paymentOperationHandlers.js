@@ -9,6 +9,7 @@ const {isOpenAppointment, replaceAppointmentSummary} = require("../appointments/
 const {FieldValue} = require("firebase-admin/firestore");
 const {HttpsError} = require("firebase-functions/v2/https");
 const {requireDocumentId} = require("./paymentRates");
+const {EXPLORATION, explorationEnabled, bookingStage} = require("../therapy/explorationStage");
 const {bookingOffersRef, offerForSlot} = require("./bookingOffers");
 const {automationConfig} = require("./mercadoPago");
 
@@ -34,15 +35,16 @@ function cleanText(value, max = 600, required = false) {
   return result;
 }
 
-function quoteFromRate(therapistId, therapist, rateId, rate, policy = commercialPolicy(), booking = null) {
+function quoteFromRate(therapistId, therapist, rateId, rate, policy = commercialPolicy(), booking = null, stageContext = null) {
   const paymentAutomation = automationConfig();
   if (rate.isTest && policy.status !== "synthetic") {
     throw new HttpsError("failed-precondition", "Las tarifas de prueba no están disponibles para reservas comerciales.");
   }
   return {
-    quoteId: fingerprint({therapistId, rateId, rate, selectionVersion: therapist.paymentRateSelectionVersion || 0, policy, paymentAutomation, ...(booking ? {booking} : {})}),
+    quoteId: fingerprint({therapistId, rateId, rate, selectionVersion: therapist.paymentRateSelectionVersion || 0, policy, paymentAutomation, ...(booking ? {booking} : {}), ...(stageContext ? {stageContext} : {})}),
     commercialPolicy: policy,
     therapistId,
+    ...(stageContext ? {sessionStage: stageContext.stage} : {}),
     rateId,
     rateVersion: rate.version,
     selectionVersion: therapist.paymentRateSelectionVersion || 0,
@@ -118,9 +120,17 @@ function syncAppointmentPaymentStatus(transaction, context, nextStatus, now) {
   });
 }
 
-async function resolveBookingQuote(db, read, therapistId, therapist, slot, slotId) {
+function quoteStageContext(therapy, therapyId) {
+  return explorationEnabled() || therapy?.etapaTerapeutica ?
+    {stage: bookingStage(therapy), therapyId: therapyId || ""} : null;
+}
+
+async function resolveBookingQuote(db, read, therapistId, therapist, slot, slotId, stageContext = null) {
   const offer = slot?.bookingOfferKey ?
-    offerForSlot((await read(bookingOffersRef(db, therapistId))).data(), slot) : null;
+    offerForSlot((await read(bookingOffersRef(db, therapistId))).data(), slot, stageContext?.stage) : null;
+  if (stageContext?.stage === EXPLORATION && !offer) {
+    throw new HttpsError("failed-precondition", "Elige un horario que tenga una tarifa exploratoria configurada.");
+  }
   const selectedRate = offer?.rateId || therapist.paymentRateId;
   if (!selectedRate) {
     throw new HttpsError("failed-precondition", "El profesional todavía no tiene una tarifa activa para reservar.");
@@ -134,7 +144,7 @@ async function resolveBookingQuote(db, read, therapistId, therapist, slot, slotI
     throw new HttpsError("failed-precondition", "La tarifa no está disponible para atención comercial.");
   }
   const booking = offer ? {slotId, key: offer.key, version: offer.version, location: offer.location, modality: slot.modality} : null;
-  return quoteFromRate(therapistId, therapist, rateId, rate, undefined, booking);
+  return quoteFromRate(therapistId, therapist, rateId, rate, undefined, booking, stageContext);
 }
 
 async function getBookingQuote(request) {
@@ -174,7 +184,26 @@ async function getBookingQuote(request) {
       throw new HttpsError("failed-precondition", error.message);
     }
   }
-  const quote = await resolveBookingQuote(db, (ref) => ref.get(), therapistId, therapist, slot, id);
+  const therapyId = request.data.therapyId ? requireDocumentId(request.data.therapyId) : "";
+  let therapySnapshot;
+  if (therapyId) {
+    therapySnapshot = await db.doc(`terapias/${therapyId}`).get();
+    const therapy = therapySnapshot.data();
+    if (!therapy || therapy.pacienteUid !== request.auth.uid ||
+        therapy.terapeutaId !== therapistId || therapy.estado !== "activo") {
+      throw new HttpsError("permission-denied", "Esta terapia no está disponible para tu reserva.");
+    }
+  } else if (explorationEnabled()) {
+    const active = await db.collection("terapias").where("pacienteUid", "==", request.auth.uid)
+        .where("estado", "==", "activo").limit(2).get();
+    if (active.size > 1) throw new HttpsError("failed-precondition", "Hay más de una terapia activa; solicita soporte.");
+    therapySnapshot = active.docs[0];
+    if (therapySnapshot && therapySnapshot.data().terapeutaId !== therapistId) {
+      throw new HttpsError("failed-precondition", "El profesional no corresponde a tu terapia activa.");
+    }
+  }
+  const stageContext = quoteStageContext(therapySnapshot?.data(), therapySnapshot?.id);
+  const quote = await resolveBookingQuote(db, (ref) => ref.get(), therapistId, therapist, slot, id, stageContext);
   if (schedule) quote.schedule = schedule;
   return quote;
 }
@@ -432,7 +461,7 @@ async function recordProfessionalTransfer(request) {
     return {transferId: transferRef.id, recorded: true};
   });
 }
-module.exports = {assertPaymentTransition, getBookingQuote, markPaymentSubmitted, quoteFromRate, resolveBookingQuote,
+module.exports = {assertPaymentTransition, getBookingQuote, markPaymentSubmitted, quoteFromRate, resolveBookingQuote, quoteStageContext,
   requestPaymentRefundReview, reviewPaymentOperation, expirePaymentReservation, recordProfessionalTransfer,
   expireOperation, requireOperator, loadAppointmentContext, syncAppointmentPaymentStatus, releaseContext, releaseReservation, receiptRef, paymentEvent};
 

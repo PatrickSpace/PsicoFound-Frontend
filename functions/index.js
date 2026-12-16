@@ -14,6 +14,7 @@ const {
 const {
   changeAppointmentStatus,
   changeTherapyStatus,
+  startRegularTherapy,
   manageAvailability,
   reserveAppointment,
   rescheduleAppointment,
@@ -225,6 +226,7 @@ exports.updateAppointmentDetails = onCall(
     {minInstances: 0, timeoutSeconds: 30},
     updateAppointmentDetails,
 );
+exports.startRegularTherapy = onCall(startRegularTherapy);
 exports.changeTherapyStatus = onCall(
     {minInstances: 0, timeoutSeconds: 30},
     changeTherapyStatus,
