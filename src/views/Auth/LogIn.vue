@@ -6,7 +6,7 @@ import { useDisplay } from "vuetify";
 const { smAndDown } = useDisplay();
 </script>
 <template>
-  <section class="brand-system-scope auth-page min-dvh-page">
+  <section class="brand-system-scope auth-page auth-login-page min-dvh-page">
     <div class="auth-image" aria-hidden="true"></div>
 
     <main class="auth-content safe-bottom-mobile">
@@ -30,3 +30,11 @@ const { smAndDown } = useDisplay();
     </main>
   </section>
 </template>
+
+<style scoped>
+@media (max-width: 600px) {
+  .auth-login-page {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+</style>

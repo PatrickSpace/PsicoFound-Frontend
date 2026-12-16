@@ -48,25 +48,25 @@
     </v-btn>
     <v-btn
       block
-      class="my-5 text-left pf-btn-google"
+      class="mt-5 text-left pf-btn-primary auth-provider-button"
       id="google-login-button"
       elevation="4"
       size="large"
+      type="button"
       @click="loginWithProvider('google')"
       :disabled="signingIn"
       :loading="activeProvider === 'google'"
     >
       Iniciar sesión con Google
       <template #prepend>
-        <v-icon>mdi-google</v-icon>
+        <v-icon size="24">mdi-google</v-icon>
       </template>
     </v-btn>
     <v-btn
       block
-      class="mb-5 text-left"
+      class="mt-3 mb-5 text-left pf-btn-primary auth-provider-button"
       id="microsoft-login-button"
-      color="secondary"
-      variant="outlined"
+      elevation="4"
       size="large"
       type="button"
       :disabled="signingIn"
@@ -75,7 +75,7 @@
     >
       Iniciar sesión con Microsoft
       <template #prepend>
-        <svg aria-hidden="true" focusable="false" width="20" height="20" viewBox="0 0 20 20">
+        <svg class="microsoft-mark" aria-hidden="true" focusable="false" width="24" height="24" viewBox="-3 -3 26 26">
           <path fill="#f25022" d="M0 0h9v9H0z" />
           <path fill="#7fba00" d="M11 0h9v9h-9z" />
           <path fill="#00a4ef" d="M0 11h9v9H0z" />
@@ -122,9 +122,21 @@
   </div>
 </template>
 <style scoped>
-#google-login-button{
-  background-color: #d82518 !important;
-  color: white;
+.microsoft-mark {
+  background: #fff;
+  border-radius: 4px;
+}
+
+@media (max-width: 360px) {
+  .auth-provider-button {
+    padding-inline: 12px !important;
+    font-size: 0.875rem;
+    grid-template-columns: max-content minmax(0, auto) max-content;
+  }
+
+  .auth-provider-button :deep(.v-btn__content) {
+    white-space: normal;
+  }
 }
 </style>
 <script setup>
