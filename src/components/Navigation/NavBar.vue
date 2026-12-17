@@ -82,7 +82,10 @@
           class="nav-icon-btn"
           aria-label="Enviar feedback"
           variant="text"
-          @click="isFeedbackDialogOpen = true"
+          :href="feedbackFormUrl"
+          :target="feedbackFormUrl ? '_blank' : undefined"
+          :rel="feedbackFormUrl ? 'noopener noreferrer' : undefined"
+          @click="openFeedback"
         >
           <v-icon>mdi-message-alert-outline</v-icon>
         </v-btn>
@@ -126,6 +129,7 @@ import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { storeToRefs } from "pinia";
 import { useRoute, useRouter } from "vue-router";
 import FeedbackDialog from "@/components/Navigation/FeedbackDialog.vue";
+import { resolveFeedbackFormUrl } from "@/config/feedbackForm";
 import { useAppContextStore } from "@/store/appContext";
 import { useAuthStore } from "@/store/auth";
 import { APP_ROLES } from "@/utils/roles";
@@ -145,6 +149,10 @@ const authStore = useAuthStore();
 const appContext = useAppContextStore();
 const { currentUser } = storeToRefs(authStore);
 const isFeedbackDialogOpen = ref(false);
+const feedbackFormUrl = resolveFeedbackFormUrl(import.meta.env.VITE_FEEDBACK_FORM_URL);
+function openFeedback() {
+  if (!feedbackFormUrl) isFeedbackDialogOpen.value = true;
+}
 const showFeedbackSaved = ref(false);
 const notifications = ref([]);
 const notificationsOpen = ref(false);
