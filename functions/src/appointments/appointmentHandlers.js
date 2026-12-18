@@ -14,6 +14,9 @@ const {
 const {requirePatientAccess, requirePatientRole} = require("../accounts/accessPolicy");
 const {assertCommercialChange, fingerprint} = require("../payments/commercialPolicy");
 const {quotePaidReschedule, reschedulePreviewEnabled, rescheduleQuoteId, reschedulePenaltyObligation} = require("../payments/reschedulePenalty");
+const {rescheduleCreditEnabled, buildCreditQuote, reserveWallet, resolveWallet, penaltyAccounting, quoteNewBookingCredit, spendNewBookingCredit, holdNewBookingCredit, classifyVerifiedPayment} = require("../payments/rescheduleCredit");
+const {buildCheckoutPreference} = require("../payments/checkoutPreference");
+const {settleNewBookingCredit,collection:NEW_DEMO_BOOKINGS}=require("../payments/newBookingCredit");
 const {attendanceChange, attendanceSnapshot} = require("./attendancePolicy");
 const {EXPLORATION, REGULAR, explorationEnabled, assertCanStartRegular} = require("../therapy/explorationStage");
 const {resolveBookingQuote, quoteStageContext} = require("../payments/paymentOperationHandlers");
@@ -254,13 +257,13 @@ async function therapistRecipient(transaction, db, therapistId) {
   return therapist && therapist.uid || "";
 }
 
-async function reserveAppointment(request) {
+async function reserveAppointment(request, deps = {}) {
   assertAgendaZone(request.data || {});
   const auth = requireAuth(request);
   const data = request.data || {};
   const mode = cleanMode(data.mode || "patient");
-  if (mode === "patient") await requirePatientAccess(request);
-  const db = firestoreAdmin.getFirestore();
+  if (mode === "patient") await (deps.requireAccess || requirePatientAccess)(request);
+  const db = deps.db || firestoreAdmin.getFirestore();
   const opRef = operationRef(db, auth.uid, data.requestId);
   const appointmentRef = db.collection(COLLECTIONS.appointments).doc();
   const requestedTherapyId = cleanText(data.terapiaId || "", 160);
@@ -339,9 +342,15 @@ async function reserveAppointment(request) {
 
       const slot = slotSnapshot?.data();
       const stageContext = quoteStageContext(therapy, therapySnapshot?.id);
-      let paymentQuote = null;
+      let paymentQuote = null, demoWalletRef, demoWallet;
       if (mode === "patient") {
         paymentQuote = await resolveBookingQuote(db, (ref) => transaction.get(ref), therapistId, therapist, slot, slotId, stageContext);
+        if (rescheduleCreditEnabled() && reschedulePreviewEnabled()) {
+          demoWalletRef=db.doc(`reschedule_credit_demo_wallets/${auth.uid}`);
+          demoWallet=(await transaction.get(demoWalletRef)).data();
+          paymentQuote=quoteNewBookingCredit(paymentQuote,demoWallet,auth.uid);
+          if (paymentQuote.creditDemo && data.confirmCreditDemo !== true) throw new HttpsError("failed-precondition","Confirma explícitamente la reserva con pago simulado.");
+        }
         if (cleanId(data.quoteId, "cotización") !== paymentQuote.quoteId) {
           throw new HttpsError("aborted", "La tarifa cambió. Revisa la nueva cotización antes de reservar.");
         }
@@ -386,7 +395,7 @@ async function reserveAppointment(request) {
         isInitialAppointment: firstAppointmentId === appointmentRef.id,
         version: 1,
         paymentOperationId: paymentQuote ? appointmentRef.id : "",
-        paymentStatus: paymentQuote ? "pending" : "not_applicable",
+        paymentStatus: paymentQuote ? (paymentQuote.creditDemo ? "confirmed" : "pending") : "not_applicable",
         surveyHistoryConsent: mode === "patient",
         surveyHistoryConsentAt: mode === "patient" ? new Date().toISOString() : "",
         surveySummarySessionId: approvedSurveySummary?.sessionId || "",
@@ -424,6 +433,43 @@ async function reserveAppointment(request) {
         createdAt: now,
       };
 
+      // A positive difference reserves only credit and destination. The normal
+      // booking/financial records are created after an API-verified synthetic payment.
+      if (paymentQuote?.creditDemo?.dueMinor > 0) {
+        const clock=deps.clock || Date.now;
+        const expiresAtMs=Math.min(clock()+paymentQuote.commercialPolicy.holdMinutes*60000,schedule.startAt.toMillis());
+        if(expiresAtMs<=clock()) throw new HttpsError("failed-precondition","El horario venció.");
+        const attemptId=fingerprint({uid:patientUid,requestId:data.requestId,type:"new_booking_credit"});
+        const expiresAt=Timestamp.fromMillis(expiresAtMs);
+        const {createdAt,...base}=therapyBase;
+        const operation={appointmentId:appointment.id,therapyId:therapyRef.id,patientUid,therapistId,
+          reference:`LUR-${appointment.id.toUpperCase().slice(0,12)}`,currency:"PEN",amountMinor:paymentQuote.amountMinor,
+          paymentUrl:"",provider:"synthetic",reconciliation:"manual",rateSnapshot:appointment.paymentSnapshot,demoCreditOnly:true,
+          expirationPolicyConfigured:true,expiresAt};
+        transaction.create(db.doc(`${NEW_DEMO_BOOKINGS}/${attemptId}`),{id:attemptId,uid:patientUid,status:"awaiting_payment",
+          quote:paymentQuote,appointment,therapyBase:base,existingTherapy:Boolean(therapy),firstAppointmentId,
+          summary:appointmentSummary(appointment),operation,expiresAt,
+          demoCheckout:buildCheckoutPreference(attemptId,{currency:"PEN",amountMinor:paymentQuote.creditDemo.dueMinor,expiresAt},
+            {publicOrigin:"https://demo.invalid",notificationUrl:"https://demo.invalid/webhook"},clock())});
+        transaction.set(demoWalletRef,holdNewBookingCredit(demoWallet,paymentQuote));
+        transaction.update(slotSnapshot.ref,{status:"reschedule_qa_hold",rescheduleQaAttemptId:attemptId,updatedAt:now});
+        const result={bookingCreditAttemptId:attemptId,status:"awaiting_payment",expiresAtMs,creditDemo:paymentQuote.creditDemo};
+        transaction.create(opRef,{fingerprint:fingerprint({action:"reserveAppointment",data}),type:"reserve",actorUid:auth.uid,result,createdAt:now});
+        return result;
+      }
+      // The fully covered booking consumes only the wallet and never calls Checkout.
+      if (paymentQuote?.creditDemo) {
+        transaction.set(demoWalletRef,spendNewBookingCredit(demoWallet,paymentQuote));
+        const id=appointmentRef.id;
+        transaction.create(db.doc(`reschedule_credit_demo_fundings/${id}`),{
+          id,appointmentId:id,patientUid,therapistId,currency:"PEN",amountMinor:paymentQuote.amountMinor,status:"confirmed",
+        });
+        transaction.create(db.doc(`reschedule_credit_demo_session_review/${id}`),{
+          therapistId,amountMinor:paymentQuote.amountMinor,psychologistPercent:paymentQuote.psychologistPercent,
+          platformPercent:paymentQuote.platformPercent,status:"manual_review",createdAt:now,
+        });
+
+      }
       transaction.set(appointmentRef, {...appointment, createdAt: now, updatedAt: now});
       if (paymentQuote) {
         transaction.create(db.doc(`payment_operations/${appointmentRef.id}`), {
@@ -432,14 +478,16 @@ async function reserveAppointment(request) {
           therapyId: therapyRef.id,
           patientUid,
           therapistId,
-          status: "pending",
+          status: paymentQuote.creditDemo ? "confirmed" : "pending",
+          ...(paymentQuote.creditDemo ? {demoCreditOnly:true,externalPaidMinor:paymentQuote.creditDemo.dueMinor,
+            paymentReference:`synthetic-${appointmentRef.id}`} : {}),
           amountMinor: paymentQuote.amountMinor,
           currency: paymentQuote.currency,
-          paymentUrl: paymentQuote.paymentUrl,
-          provider: paymentQuote.provider,
-          providerAccountId: paymentQuote.providerAccountId,
-          providerMode: paymentQuote.providerMode,
-          reconciliation: paymentQuote.reconciliation,
+          paymentUrl: paymentQuote.creditDemo ? "" : paymentQuote.paymentUrl,
+          provider: paymentQuote.creditDemo ? "synthetic" : paymentQuote.provider,
+          providerAccountId: paymentQuote.creditDemo ? "" : paymentQuote.providerAccountId,
+          providerMode: paymentQuote.creditDemo ? "test" : paymentQuote.providerMode,
+          reconciliation: paymentQuote.creditDemo ? "manual" : paymentQuote.reconciliation,
           rateSnapshot: appointment.paymentSnapshot,
           expirationPolicyConfigured: true,
           expiresAt: Timestamp.fromMillis(Math.min(Date.now() + paymentQuote.commercialPolicy.holdMinutes * 60000, schedule.startAt.toMillis())),
@@ -503,6 +551,23 @@ async function loadPaidRescheduleQuote(transaction, db, uid, appointmentId, next
   const paymentId = current.paymentOperationId;
   const payment = paymentId ?
     (await transaction.get(db.doc(`payment_operations/${cleanId(paymentId, "pago")}`))).data() : null;
+  if (rescheduleCreditEnabled()) {
+    if (!payment || payment.therapistId !== therapy.terapeutaId || payment.status !== "confirmed" || !payment.paymentReference) {
+      return {appointmentRef, current, therapyRef, therapy, slotRef, schedule, quote: {status:"manual_review"}};
+    }
+    const fundingRef = db.doc(`reschedule_credit_demo_fundings/${cleanId(paymentId, "pago")}`);
+    const stored = (await transaction.get(fundingRef)).data();
+    const funding = stored || {id:paymentId, status:"confirmed", amountMinor:payment.amountMinor, currency:payment.currency,
+      patientUid:payment.patientUid, appointmentId:payment.appointmentId, therapistId:payment.therapistId};
+    const walletRef = db.doc(`reschedule_credit_demo_wallets/${uid}`);
+    const creditWallet = (await transaction.get(walletRef)).data();
+    const therapist = (await transaction.get(db.doc(`therapists/${therapy.terapeutaId}`))).data();
+    if (!therapist || therapist.activo === false) throw new HttpsError("failed-precondition", "Profesional no disponible.");
+    const price = await resolveBookingQuote(db, ref => transaction.get(ref), therapy.terapeutaId, therapist, slot, nextSlotId, quoteStageContext(therapy, therapyRef.id));
+    const quote = buildCreditQuote({appointment:{...current,id:appointmentId},funding,
+      newPriceMinor:price.amountMinor, creditWallet, now, slotId:nextSlotId, rateId:price.rateId, rateVersion:price.rateVersion});
+    return {appointmentRef, current, therapyRef, therapy, slotRef, schedule, quote, dynamic:{walletRef,creditWallet,fundingRef,funding,price}};
+  }
   const quote = payment?.therapistId === therapy.terapeutaId ?
     quotePaidReschedule({...current, id: appointmentId}, payment, now) : {status: "manual_review"};
   if (quote.status === "preview") {
@@ -516,15 +581,16 @@ function assertRescheduleQA() {
 }
 
 // All workflow writes are intentionally restricted to the demo emulator.
-async function getReschedulePaymentPreview(request) {
+async function getReschedulePaymentPreview(request, deps = {}) {
   assertRescheduleQA();
   assertAgendaZone(request.data || {});
-  await requirePatientAccess(request);
-  const db = firestoreAdmin.getFirestore();
+  await (deps.requireAccess || requirePatientAccess)(request);
+  const db = deps.db || firestoreAdmin.getFirestore();
+  const clock = deps.clock || Date.now;
   const appointmentId = cleanId(request.data?.appointmentId, "cita");
   const nextSlotId = cleanId(request.data?.availabilitySlotId, "horario");
   return db.runTransaction(async (transaction) =>
-    (await loadPaidRescheduleQuote(transaction, db, request.auth.uid, appointmentId, nextSlotId, Date.now())).quote,
+    (await loadPaidRescheduleQuote(transaction, db, request.auth.uid, appointmentId, nextSlotId, clock())).quote,
   {readOnly: true});
 }
 
@@ -533,6 +599,20 @@ const QA_GUARDS = "reschedule_qa_appointment_guards";
 const QA_OBLIGATIONS = "reschedule_qa_obligations";
 const QA_HOLD_MS = 10 * 60 * 1000;
 
+async function loadDemoCreditHold(tx, db, attempt, attemptId) {
+  if (!rescheduleCreditEnabled()) throw new HttpsError("failed-precondition", "La reprogramación dinámica de prueba no está habilitada.");
+  const walletRef = db.doc(`reschedule_credit_demo_wallets/${attempt.uid}`);
+  const fundingRef = db.doc(`reschedule_credit_demo_fundings/${attempt.originalPaymentId}`);
+  const funding = (await tx.get(fundingRef)).data();
+  const wallet = (await tx.get(walletRef)).data();
+  if (funding?.heldBy !== attemptId || !wallet) throw new HttpsError("failed-precondition", "El saldo de prueba requiere revisión.");
+  return {walletRef,fundingRef,funding,wallet};
+}
+function releaseDemoCreditHold(tx, hold, quote, confirmed) {
+  tx.set(hold.walletRef,resolveWallet(hold.wallet,quote,confirmed));
+  tx.update(hold.fundingRef,{heldBy:""});
+}
+
 async function manageRescheduleQA(request, deps = {}) {
   assertRescheduleQA();
   await (deps.requireAccess || requirePatientAccess)(request);
@@ -540,6 +620,22 @@ async function manageRescheduleQA(request, deps = {}) {
   const {action} = data;
   const db = deps.db || firestoreAdmin.getFirestore();
   const clock = deps.clock || Date.now;
+  if (["booking_demo_approve","booking_demo_abandon","booking_demo_status"].includes(action)) {
+    if(!rescheduleCreditEnabled()) throw new HttpsError("failed-precondition","Reserva de saldo demo no habilitada.");
+    const id=cleanId(data.attemptId,"intento");
+    const attempt=(await db.doc(`${NEW_DEMO_BOOKINGS}/${id}`).get()).data();
+    if(!attempt || attempt.uid!==uid) throw new HttpsError("permission-denied","El intento no pertenece a tu cuenta.");
+    if(action==="booking_demo_status") {
+      if(attempt.status==="awaiting_payment" && attempt.expiresAt.toMillis()<=clock())
+        return settleNewBookingCredit(db,{id,uid,action:"expire",now:clock()});
+      return {status:attempt.status,appointmentId:attempt.status==="confirmed"?attempt.appointment.id:null};
+    }
+    if(action==="booking_demo_abandon") return settleNewBookingCredit(db,{id,uid,action:"abandon",now:clock()});
+    // Server fixture only: no user-supplied payment ID, amount or provider result.
+    const payment={id:BigInt("0x"+id.slice(0,16)).toString(),external_reference:id,currency_id:"PEN",
+      transaction_amount:attempt.quote.creditDemo.dueMinor/100,collector_id:"1",live_mode:false,status:"approved",date_approved:new Date(clock()).toISOString()};
+    return settleNewBookingCredit(db,{id,uid,action:"payment",payment,config:{mode:"test",collectorId:"1"},now:clock()});
+  }
   if (action === "own_attempt") {
     const appointmentId = cleanId(data.appointmentId, "cita");
     const guard = (await db.doc(`${QA_GUARDS}/${appointmentId}`).get()).data();
@@ -555,6 +651,8 @@ async function manageRescheduleQA(request, deps = {}) {
       const slotRef = db.doc(`${COLLECTIONS.slots}/${attempt.slotId}`);
       const slot = (await tx.get(slotRef)).data();
       const updatedAt = FieldValue.serverTimestamp();
+      const credit = attempt.dynamicCredit ? await loadDemoCreditHold(tx, db, attempt, guard.attemptId) : null;
+      if (credit) releaseDemoCreditHold(tx, credit, attempt.quote, false);
       if (slot?.status === "reschedule_qa_hold" && slot.rescheduleQaAttemptId === guard.attemptId) {
         tx.update(slotRef, {status: "available", rescheduleQaAttemptId: "", updatedAt});
       }
@@ -562,7 +660,7 @@ async function manageRescheduleQA(request, deps = {}) {
       return {status: "expired"};
     });
   }
-  if (!["prepare", "simulate_payment", "abandon"].includes(action)) {
+  if (!["prepare", "simulate_payment", "abandon"].includes(action) && !(deps.internalDemo && rescheduleCreditEnabled() && ["verified_payment","expire"].includes(action))) {
     throw new HttpsError("invalid-argument", "Acción de prueba inválida.");
   }
   try {
@@ -598,10 +696,23 @@ async function manageRescheduleQA(request, deps = {}) {
         if (!Number.isSafeInteger(expiresAtMs) || expiresAtMs <= now) {
           throw new HttpsError("failed-precondition", "El horario cambió. Elige otro bloque.");
         }
+        const dynamic = context.dynamic;
+        let demoCheckout = null;
+        if (dynamic) {
+          if (dynamic.funding.heldBy || dynamic.funding.consumedBy) throw new HttpsError("aborted", "El pago ya está reservado.");
+          tx.set(dynamic.walletRef, reserveWallet(dynamic.creditWallet, quote));
+          tx.set(dynamic.fundingRef, {...dynamic.funding, heldBy:attemptId});
+          if (quote.dueMinor > 0) {
+            // Same builder as Checkout Pro, only a synthetic payload. No invoke of providerClient or external URL.
+            demoCheckout = buildCheckoutPreference(attemptId,{amountMinor:quote.dueMinor,currency:"PEN",expiresAt:Timestamp.fromMillis(expiresAtMs)},
+              {publicOrigin:"https://demo.invalid",notificationUrl:"https://demo.invalid/webhook"},now);
+          }
+        }
         tx.create(attemptRef, {
           uid, appointmentId, slotId, therapyId: therapyRef.id, originalSlotId: current.availabilitySlotId || "",
           originalVersion: current.version || 1, originalPaymentId: current.paymentOperationId,
           quote, schedule, status: "awaiting_payment", expiresAt: Timestamp.fromMillis(expiresAtMs),
+          ...(dynamic ? {dynamicCredit:true, priceSnapshot:dynamic.price, demoCheckout} : {}),
           createdAt: FieldValue.serverTimestamp(),
         });
         tx.set(guardRef, {attemptId});
@@ -615,18 +726,41 @@ async function manageRescheduleQA(request, deps = {}) {
       const now = clock();
       const attempt = (await tx.get(attemptRef)).data();
       if (!attempt || attempt.uid !== uid) throw new HttpsError("permission-denied", "El intento no pertenece a tu cuenta.");
+      let verifiedResult, verifiedReceiptRef;
+      const internalPayment = action === "verified_payment";
+      if (internalPayment) {
+        if (!attempt.dynamicCredit || !deps.internalDemo || deps.config?.mode !== "test") throw new HttpsError("failed-precondition","Pago demo inválido.");
+        const payment = deps.payment;
+        const paymentId = String(payment?.id || "");
+        if (!/^\d+$/.test(paymentId)) throw new HttpsError("invalid-argument","Recibo inválido.");
+        verifiedReceiptRef = db.doc(`reschedule_credit_demo_receipts/${paymentId}`);
+        const prior = (await tx.get(verifiedReceiptRef)).data();
+        verifiedResult = classifyVerifiedPayment({payment,config:deps.config,now,receiptOwner:prior?.operationId,
+          operation:{id:attemptId,quote:attempt.quote,status:attempt.status === "confirmed_simulated" ? "confirmed" : attempt.status,
+            paymentId:attempt.verifiedPaymentId,expiresAtMs:attempt.expiresAt.toMillis()}});
+        if (prior && verifiedResult.action === "confirm") verifiedResult={action:"review",reason:"receipt_already_registered"};
+        if (verifiedResult.action === "review") {
+          // A review entry never consumes funds. An overdue hold is released by expiry sweep.
+          tx.set(db.doc(`reschedule_credit_demo_review/${attemptId}_${paymentId}`),{attemptId,paymentId,reason:verifiedResult.reason});
+          return {attemptId,status:"needs_review"};
+        }
+        if (["pending","unchanged"].includes(verifiedResult.action)) return {attemptId,status:attempt.status};
+      }
       if (attempt.status !== "awaiting_payment") return {attemptId, status: attempt.status};
       const nextSlotRef = db.doc(`${COLLECTIONS.slots}/${attempt.slotId}`);
       const slot = (await tx.get(nextSlotRef)).data();
       const ownHold = slot?.status === "reschedule_qa_hold" && slot.rescheduleQaAttemptId === attemptId;
       const stamp = FieldValue.serverTimestamp();
+      const credit = attempt.dynamicCredit ? await loadDemoCreditHold(tx, db, attempt, attemptId) : null;
       const finish = (status, release = true) => {
+        if (credit && release) releaseDemoCreditHold(tx, credit, attempt.quote, false);
         tx.update(attemptRef, {status, finishedAt: stamp});
         if (release && ownHold) tx.update(nextSlotRef, {status: "available", rescheduleQaAttemptId: "", updatedAt: stamp});
         return {attemptId, status};
       };
       if (attempt.expiresAt.toMillis() <= now) return finish("expired");
-      if (action === "abandon") return finish("abandoned");
+      if (action === "abandon" || verifiedResult?.action === "release") return finish("abandoned");
+      if (action === "expire") return {attemptId,status:attempt.status};
       const appointmentRef = db.doc(`${COLLECTIONS.appointments}/${attempt.appointmentId}`);
       const current = (await tx.get(appointmentRef)).data();
       const therapyRef = db.doc(`${COLLECTIONS.therapies}/${attempt.therapyId}`);
@@ -644,16 +778,64 @@ async function manageRescheduleQA(request, deps = {}) {
           current.terapiaId !== attempt.therapyId || (current.version || 1) !== attempt.originalVersion ||
           current.paymentOperationId !== attempt.originalPaymentId || slot.therapistId !== therapy.terapeutaId ||
           (attempt.originalSlotId && originalSlot?.appointmentId !== attempt.appointmentId)) {
+        if (internalPayment) tx.set(db.doc(`reschedule_credit_demo_review/${attemptId}_${verifiedResult.paymentId}`),
+          {attemptId,paymentId:verifiedResult.paymentId,reason:"reservation_inconsistent"});
         return finish("needs_review");
       }
       // This is a fixture, not a callback or a claim that Mercado Pago received money.
-      const obligation = reschedulePenaltyObligation(attempt.quote);
+      const obligation = credit ?
+        penaltyAccounting(attempt.quote, credit.funding.feeMinor, therapy.terapeutaId) :
+        reschedulePenaltyObligation(attempt.quote);
       const update = {
         ...attempt.schedule, estado: "pendiente", meetingProvider: "", meetingUrl: "",
         availabilitySlotId: attempt.slotId, version: attempt.originalVersion + 1,
+        ...(credit ? {paymentOperationId:attemptId, paymentSnapshot:attempt.priceSnapshot, paymentStatus:"confirmed"} : {}),
       };
       const next = {...current, ...update, id: attempt.appointmentId};
       const recipientUid = await therapistRecipient(tx, db, therapy.terapeutaId);
+      const priorObligationRef = db.doc(`professional_obligations/${attempt.originalPaymentId}`);
+      const priorObligation = credit ? (await tx.get(priorObligationRef)).data() : null;
+      let syntheticReceiptRef = null;
+      if (internalPayment) {
+        syntheticReceiptRef = verifiedReceiptRef;
+      } else if (credit && attempt.quote.dueMinor > 0) {
+        // A deterministic test-only response equivalent to an API-verified
+        // receipt. Do not use user-supplied amounts, status or provider IDs.
+        const syntheticId = BigInt("0x" + attemptId.slice(0,16)).toString();
+        syntheticReceiptRef = db.doc(`reschedule_credit_demo_receipts/${syntheticId}`);
+        const receipt = (await tx.get(syntheticReceiptRef)).data();
+        const verified = classifyVerifiedPayment({
+          payment:{id:syntheticId,collector_id:"1",live_mode:false,external_reference:attemptId,
+            currency_id:"PEN",transaction_amount:attempt.quote.dueMinor/100,status:"approved",date_approved:new Date(now).toISOString()},
+          operation:{id:attemptId,quote:attempt.quote,status:attempt.status,expiresAtMs:attempt.expiresAt.toMillis()},
+          config:{mode:"test",collectorId:"1"},now,receiptOwner:receipt?.operationId,
+        });
+        if (receipt || verified.action !== "confirm") return finish("needs_review");
+      }
+      if (credit) {
+        if(syntheticReceiptRef) tx.create(syntheticReceiptRef,{operationId:attemptId,synthetic:true});
+        if (internalPayment) tx.update(attemptRef,{verifiedPaymentId:verifiedResult.paymentId});
+        // Synthetic evidence is separate from verified provider receipts. A new
+        // full-price funding snapshot is not a claim about amount charged externally.
+        releaseDemoCreditHold(tx, credit, attempt.quote, true);
+        tx.update(credit.fundingRef,{consumedBy:attemptId});
+        tx.create(db.doc(`reschedule_credit_demo_fundings/${attemptId}`),{
+          id:attemptId, status:"confirmed", patientUid:uid, appointmentId:attempt.appointmentId,
+          therapistId:therapy.terapeutaId, amountMinor:attempt.quote.newPriceMinor, currency:"PEN",
+        });
+        tx.create(db.doc(`payment_operations/${attemptId}`),{
+          patientUid:uid, appointmentId:attempt.appointmentId, therapyId:attempt.therapyId, therapistId:therapy.terapeutaId,
+          amountMinor:attempt.quote.newPriceMinor, currency:"PEN", externalPaidMinor:attempt.quote.dueMinor,
+          status:"confirmed", paymentReference:`synthetic-${attemptId}`, provider:"synthetic", reconciliation:"manual",
+          rateSnapshot:attempt.priceSnapshot, createdAt:stamp, demoCreditOnly:true,
+        });
+        if (priorObligation) tx.update(priorObligationRef,{status:"refund_review",pendingMinor:0,updatedAt:stamp});
+        tx.create(db.doc(`reschedule_credit_demo_session_review/${attemptId}`),{
+          therapistId:therapy.terapeutaId, amountMinor:attempt.quote.newPriceMinor,
+          psychologistPercent:attempt.priceSnapshot.psychologistPercent, platformPercent:attempt.priceSnapshot.platformPercent,
+          status:"manual_review", createdAt:stamp,
+        });
+      }
       tx.update(appointmentRef, {...update, updatedAt: stamp});
       tx.update(therapyRef, {
         citas: replaceAppointmentSummary(therapy.citas, attempt.appointmentId, appointmentSummary(next)), updatedAt: stamp,
@@ -662,7 +844,10 @@ async function manageRescheduleQA(request, deps = {}) {
       if (originalSlotRef) {
         tx.update(originalSlotRef, {status: "available", bookedBy: "", appointmentId: "", updatedAt: stamp});
       }
-      if (obligation.calculatedMinor) tx.create(db.doc(`${QA_OBLIGATIONS}/${attemptId}`), {
+      if (credit && attempt.quote.penaltyMinor) tx.create(db.doc(`reschedule_credit_demo_penalties/${attemptId}`),{
+        ...obligation,appointmentId:attempt.appointmentId,source:"synthetic_reschedule_penalty",createdAt:stamp,
+      });
+      else if (obligation.calculatedMinor) tx.create(db.doc(`${QA_OBLIGATIONS}/${attemptId}`), {
         ...obligation, therapistId: therapy.terapeutaId, appointmentId: attempt.appointmentId,
         source: "synthetic_reschedule_penalty", status: "simulated", createdAt: stamp,
       });
@@ -1227,6 +1412,7 @@ module.exports = {
   manageRescheduleQA,
   rescheduleAppointment,
   updateAppointmentDetails,
+  setEventAndNotification,
 };
 
 // Narrow operational command: no access to clinical notes, attendance or reassignment.

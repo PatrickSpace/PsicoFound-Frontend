@@ -34,6 +34,7 @@ async function callAppointmentFunction(name, data = {}) {
 
 export async function createAppointment(data = {}) {
   const result = await callAppointmentFunction("reserveAppointment", data);
+  if (result.bookingCreditAttemptId) return result;
   return {
     id: result.appointmentId,
     terapiaId: result.therapyId,

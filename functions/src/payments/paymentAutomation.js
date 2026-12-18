@@ -6,6 +6,7 @@ const {requireDocumentId} = require("./paymentRates");
 const {fingerprint, snapshotPolicy, obligationAmounts} = require("./commercialPolicy");
 const {automationConfig, providerClient, checkoutUrl, verifySignature, validatePayment, amountMinor} = require("./mercadoPago");
 const {loadAppointmentContext, syncAppointmentPaymentStatus, releaseContext, releaseReservation, receiptRef, paymentEvent, expireOperation} = require("./paymentOperationHandlers");
+const {buildCheckoutPreference} = require("./checkoutPreference");
 const {isOpenAppointment, replaceAppointmentSummary} = require("../appointments/appointmentDomain");
 const {operationalException, bootstrapTasks, ensureChecklist, reopenDueChecklist} = require("../operations/adminTasks");
 
@@ -25,13 +26,7 @@ async function createCheckout(db, uid, operationId, config, client, clock = Date
   });
   if (operation.checkoutUrl) return {url: checkoutUrl({init_point: operation.checkoutUrl, sandbox_init_point: operation.checkoutUrl}, config)};
   try {
-    const back = `${config.publicOrigin}/sesiones?operation=${encodeURIComponent(operationId)}`;
-    const preference = await client.createPreference({
-      items: [{id: operationId, title: "Reserva de sesión", quantity: 1, currency_id: operation.currency, unit_price: operation.amountMinor / 100}],
-      external_reference: operationId, metadata: {operation_id: operationId}, notification_url: config.notificationUrl,
-      back_urls: {success: back, pending: back, failure: back}, auto_return: "approved", expires: true,
-      expiration_date_from: new Date(clock()).toISOString(), expiration_date_to: operation.expiresAt.toDate().toISOString(),
-    }, `lurems-${operationId}`);
+    const preference = await client.createPreference(buildCheckoutPreference(operationId, operation, config, clock()), `lurems-${operationId}`);
     if (String(preference.collector_id) !== config.collectorId) throw new Error("La preferencia corresponde a otro comercio.");
     const url = checkoutUrl(preference, config);
     await db.runTransaction(async (tx) => {
@@ -154,15 +149,15 @@ async function ingestPaymentNotification(req, res, dependencies = {}) {
   // Persist before acknowledging: background work survives process shutdown and duplicate delivery.
   const id = fingerprint({dataId, requestId});
   try {
-    await (dependencies.db || getFirestore()).doc(`payment_webhook_inbox/${id}`).create({paymentId: dataId, status: "pending", attempts: 0,
+    await (dependencies.db || getFirestore()).doc(`${dependencies.inboxCollection || "payment_webhook_inbox"}/${id}`).create({paymentId: dataId, status: "pending", attempts: 0,
       nextAttemptAt: Timestamp.now(), createdAt: FieldValue.serverTimestamp()});
   } catch (error) {
     if (error.code !== 6 && error.code !== "already-exists") return res.status(503).end();
   }
   return res.status(200).end();
 }
-async function processInbox(db, id, client, config) {
-  const ref = db.doc(`payment_webhook_inbox/${id}`);
+async function processInbox(db, id, client, config, dependencies = {}) {
+  const ref = db.doc(`${dependencies.inboxCollection || "payment_webhook_inbox"}/${id}`);
   const event = await db.runTransaction(async (tx) => {
     const value = (await tx.get(ref)).data();
     if (!value || value.status === "done" || value.leaseUntil > Date.now()) return null;
@@ -173,13 +168,13 @@ async function processInbox(db, id, client, config) {
   try {
     const payment = await client.getPayment(event.paymentId);
     if (String(payment.id) !== event.paymentId) throw new Error("El proveedor devolvió otro pago.");
-    await applyProviderPayment(db, payment, config);
+    await (dependencies.applyPayment || applyProviderPayment)(db, payment, config);
     await ref.update({status: "done", leaseUntil: 0, processedAt: FieldValue.serverTimestamp()});
-    await db.doc("operations_health/payments").set({lastProviderSuccess: FieldValue.serverTimestamp()}, {merge: true});
+    if (!dependencies.inboxCollection) await db.doc("operations_health/payments").set({lastProviderSuccess: FieldValue.serverTimestamp()}, {merge: true});
   } catch {
     const attempts = (event.attempts || 0) + 1;
     await ref.update({leaseUntil: 0, nextAttemptAt: Timestamp.fromMillis(Date.now() + Math.min(3600000, 60000 * 2 ** Math.min(attempts, 6)))});
-    if (attempts >= 3) await operationalException(db, "webhook_processing", event.paymentId, `No se pudo verificar el pago ${event.paymentId}. La conciliación seguirá reintentándose; revisar conexión y credenciales.`);
+    if (attempts >= 3 && !dependencies.inboxCollection) await operationalException(db, "webhook_processing", event.paymentId, `No se pudo verificar el pago ${event.paymentId}. La conciliación seguirá reintentándose; revisar conexión y credenciales.`);
   }
 }
 

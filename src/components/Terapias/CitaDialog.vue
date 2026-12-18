@@ -178,6 +178,15 @@
                 <v-list class="bg-transparent" density="compact">
                   <v-list-item v-if="bookingQuote.sessionStage === 'regular'" title="Tipo de sesión" subtitle="Regular" />
                   <v-list-item title="Tarifa" :subtitle="bookingQuote.name" />
+                  <template v-if="bookingQuote.creditDemo">
+                    <v-list-item title="Crédito del paciente" :subtitle="formatPaymentAmount(bookingQuote.creditDemo.appliedWalletMinor)" />
+                    <v-list-item title="Diferencia (pago simulado)" :subtitle="formatPaymentAmount(bookingQuote.creditDemo.dueMinor)" />
+                    <v-alert type="info" variant="tonal">Entorno de prueba: no hay pagos externos ni transferencias reales.</v-alert>
+                    <v-alert v-if="bookingDemoAttempt" type="warning" variant="tonal" class="mt-2">
+                      Saldo y horario retenidos. La cita se crea únicamente al confirmar el pago simulado.
+                      <v-btn size="small" variant="text" :disabled="loadingQuote" @click="abandonBookingDemo">Cancelar prueba y liberar</v-btn>
+                    </v-alert>
+                  </template>
                   <v-list-item title="Lugar de atención" :subtitle="selectedSlotLocation" />
                   <v-list-item
                     title="Profesional"
@@ -338,7 +347,15 @@
                   <dt>Penalidad ({{ reschedulePreview.penaltyPercent }} %)</dt>
                   <dd>{{ formatPaymentAmount(reschedulePreview.penaltyMinor) }}</dd>
                   <dt>Saldo que se aplicaría</dt>
-                  <dd>{{ formatPaymentAmount(reschedulePreview.creditMinor) }}</dd>
+                  <dd>{{ formatPaymentAmount(reschedulePreview.appliedOriginalMinor !== undefined
+                    ? reschedulePreview.appliedOriginalMinor + reschedulePreview.appliedWalletMinor
+                    : reschedulePreview.creditMinor) }}</dd>
+                  <template v-if="reschedulePreview.extraCreditMinor !== undefined">
+                    <dt>Crédito sobrante para próximas citas</dt>
+                    <dd>{{ formatPaymentAmount(reschedulePreview.extraCreditMinor) }}</dd>
+                    <dt>Crédito previo aplicado</dt>
+                    <dd>{{ formatPaymentAmount(reschedulePreview.appliedWalletMinor) }}</dd>
+                  </template>
                   <dt class="font-weight-bold">Diferencia por pagar</dt>
                   <dd class="font-weight-bold">{{ formatPaymentAmount(reschedulePreview.dueMinor) }}</dd>
                 </dl>
@@ -467,6 +484,7 @@ const operationRequestId = ref("");
 const bookingQuote = ref(null);
 const reschedulePreview = ref(null);
 const rescheduleAttempt = ref(null);
+const bookingDemoAttempt = ref(null);
 let previewGeneration = 0;
 const availabilityRange = ref("month");
 const form = reactive({
@@ -612,13 +630,16 @@ const requiresBookingQuote = computed(
 );
 const primaryActionLabel = computed(() => {
   if (requiresReschedulePreview.value) {
-    if (rescheduleAttempt.value) return reschedulePreview.value?.dueMinor ? "Simular pago de la diferencia" : "Confirmar prueba sin cobro";
+    if (rescheduleAttempt.value) return reschedulePreview.value?.dueMinor
+      ? (reschedulePreview.value?.extraCreditMinor !== undefined ? "Simular Checkout Pro de la diferencia" : "Simular pago de la diferencia")
+      : "Confirmar prueba sin cobro";
     return reschedulePreview.value ? "Preparar reprogramación de prueba" : "Revisar saldo y penalidad";
   }
   if (requiresBookingQuote.value && !bookingQuote.value) {
     return "Revisar cotización";
   }
-  if (requiresBookingQuote.value) return "Confirmar reserva";
+  if (bookingDemoAttempt.value) return "Simular Checkout Pro de la diferencia";
+  if (requiresBookingQuote.value) return bookingQuote.value?.creditDemo ? (bookingQuote.value.creditDemo.dueMinor ? "Retener saldo y horario de prueba" : "Confirmar prueba sin cobro") : "Confirmar reserva";
   if (props.citaId) return "Guardar cambios";
   return "Registrar cita";
 });
@@ -887,6 +908,7 @@ async function resumeRescheduleQA() {
 }
 
 async function handleDialogModel(isOpen) {
+  if (!isOpen && bookingDemoAttempt.value && !(await abandonBookingDemo())) return;
   if (!isOpen && rescheduleAttempt.value && !(await abandonRescheduleQA())) return;
   if (!isOpen && requiresReschedulePreview.value && loadingQuote.value) return;
   emit("update:modelValue", isOpen);
@@ -920,7 +942,44 @@ function selectAvailabilitySlot(slot) {
   applySlotToForm(slot);
 }
 
+async function abandonBookingDemo() {
+  if (!bookingDemoAttempt.value || loadingQuote.value) return false;
+  loadingQuote.value=true;
+  try {
+    await manageRescheduleQA("booking_demo_abandon",{attemptId:bookingDemoAttempt.value.bookingCreditAttemptId});
+    bookingDemoAttempt.value=null;
+    bookingQuote.value=null;
+    operationRequestId.value=createOperationId("booking_credit_qa");
+    await loadAvailabilitySlots();
+    return true;
+  } catch(error) {
+    reportRescheduleQAError(error?.message || "No pudimos liberar la reserva de prueba.");
+    return false;
+  } finally {loadingQuote.value=false;}
+}
+
 async function handlePrimaryAction() {
+  if (bookingDemoAttempt.value) {
+    if(loadingQuote.value) return;
+    loadingQuote.value=true;
+    try {
+      const result=await manageRescheduleQA("booking_demo_approve",{attemptId:bookingDemoAttempt.value.bookingCreditAttemptId});
+      bookingDemoAttempt.value=null;
+      if(result.status==="confirmed"){
+        window.dispatchEvent(new CustomEvent("ui-success",{detail:{title:"Reserva de prueba confirmada",message:"No se hizo un cobro real."}}));
+        emit("saved",{id:result.appointmentId});
+        emit("update:modelValue",false);
+        if(props.redirectOnSave) router.push("/sesiones");
+      } else {
+        bookingQuote.value=null;
+        operationRequestId.value=createOperationId("booking_credit_qa");
+        reportRescheduleQAError("La prueba no se confirmó. Revisa la disponibilidad.");
+        await loadAvailabilitySlots();
+      }
+    } catch(error) {reportRescheduleQAError(error?.message || "Pago de prueba no confirmado.");}
+    finally {loadingQuote.value=false;}
+    return;
+  }
   if (requiresReschedulePreview.value) {
     if (loadingQuote.value || reschedulePreview.value?.status === "manual_review") return;
     const generation = previewGeneration;
@@ -1079,10 +1138,15 @@ async function submitAppointment() {
         mode: appContext.activeMode,
         requestId: operationRequestId.value,
         quoteId: bookingQuote.value?.quoteId || "",
+        ...(bookingQuote.value?.creditDemo && useEmulators ? {confirmCreditDemo:true}:{}),
         shareSurveyHistoryConsent: appContext.activeMode === "patient",
       });
     }
 
+    if(savedAppointment?.bookingCreditAttemptId){
+      bookingDemoAttempt.value=savedAppointment;
+      return;
+    }
     window.dispatchEvent(
       new CustomEvent("ui-success", {
         detail: {

@@ -306,7 +306,14 @@ const {getFirestore: operationalDb} = require("firebase-admin/firestore");
 const {onDocumentWritten} = require("firebase-functions/v2/firestore");
 const {runPaymentMaintenance} = require("./src/payments/paymentAutomation");
 const {getAdminOperationsOverview, updateAdminTask, getAdminTaskHistory, getAdminAffectedAppointments, syncSource} = require("./src/operations/adminTasks");
-exports.maintainPaymentReservations = onSchedule({schedule: "every 1 minutes", timeZone: "America/Lima", minInstances: 0, maxInstances: 1, concurrency: 1, timeoutSeconds: 540}, async () => runPaymentMaintenance(operationalDb(), null, null));
+exports.maintainPaymentReservations = onSchedule({schedule: "every 1 minutes", timeZone: "America/Lima", minInstances: 0, maxInstances: 1, concurrency: 1, timeoutSeconds: 540}, async () => {
+  // Demo-only extension; the established production maintenance path remains identical.
+  if (require("./src/payments/rescheduleCredit").rescheduleCreditEnabled() &&
+      require("./src/payments/reschedulePenalty").reschedulePreviewEnabled()) {
+    await require("./src/payments/rescheduleCreditInbox").scheduledDemoRecovery(operationalDb());
+  }
+  return runPaymentMaintenance(operationalDb(), null, null);
+});
 exports.getAdminOperationsOverview = onCall({minInstances: 0, timeoutSeconds: 30}, getAdminOperationsOverview);
 exports.updateAdminTask = onCall({minInstances: 0, timeoutSeconds: 20}, updateAdminTask);
 exports.getAdminTaskHistory = onCall({minInstances: 0, timeoutSeconds: 20}, getAdminTaskHistory);

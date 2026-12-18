@@ -12,6 +12,8 @@ const {requireDocumentId} = require("./paymentRates");
 const {EXPLORATION, explorationEnabled, bookingStage} = require("../therapy/explorationStage");
 const {bookingOffersRef, offerForSlot} = require("./bookingOffers");
 const {automationConfig} = require("./mercadoPago");
+const {rescheduleCreditEnabled,quoteNewBookingCredit} = require("./rescheduleCredit");
+const {reschedulePreviewEnabled}=require("./reschedulePenalty");
 
 function requireAuth(request) {
   if (!request.auth) throw new HttpsError("unauthenticated", "Debes iniciar sesión.");
@@ -203,7 +205,11 @@ async function getBookingQuote(request) {
     }
   }
   const stageContext = quoteStageContext(therapySnapshot?.data(), therapySnapshot?.id);
-  const quote = await resolveBookingQuote(db, (ref) => ref.get(), therapistId, therapist, slot, id, stageContext);
+  let quote = await resolveBookingQuote(db, (ref) => ref.get(), therapistId, therapist, slot, id, stageContext);
+  if (rescheduleCreditEnabled() && reschedulePreviewEnabled()) {
+    const wallet = (await db.doc(`reschedule_credit_demo_wallets/${request.auth.uid}`).get()).data();
+    quote = quoteNewBookingCredit(quote,wallet,request.auth.uid);
+  }
   if (schedule) quote.schedule = schedule;
   return quote;
 }
