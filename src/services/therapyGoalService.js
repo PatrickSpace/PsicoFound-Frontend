@@ -2,6 +2,8 @@ import { collection, getDocs } from "firebase/firestore";
 import { db } from "@/plugins/Firebase/firestore";
 import { callFollowup, getItemsForTherapies } from "@/services/followupService";
 
+export const saveLongTermGoal = (data) => callFollowup("saveLongTermGoal", data);
+
 export const createTherapyGoal = (data) => callFollowup("createFollowupGoal", data);
 export const updateTherapyGoalProgress = ({ goal, progress, note, mode }) =>
   callFollowup("recordGoalProgress", { goalId: goal.id, expectedVersion: goal.version || 0, progress, note, mode });

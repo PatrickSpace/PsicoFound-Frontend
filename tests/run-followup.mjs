@@ -7,6 +7,7 @@ assert.match(process.env.FIREBASE_AUTH_EMULATOR_HOST || "", /^127\.0\.0\.1:9099$
 const env = {
   ...process.env, FUNCTIONS_EMULATOR: "true", GCLOUD_PROJECT: "demo-lurems-followup",
   VITE_USE_FIREBASE_EMULATORS: "true", VITE_FIREBASE_PROJECT_ID: "demo-lurems-followup",
+  VITE_ENABLE_LONG_TERM_GOALS: "true",
   VITE_FIREBASE_API_KEY: "synthetic-only", VITE_FIREBASE_APP_ID: "synthetic-only",
   VITE_FIREBASE_AUTH_DOMAIN: "demo-lurems-followup.firebaseapp.com",
   VITE_LEGAL_DOCUMENT_VERSION: "review-2026-10-06",

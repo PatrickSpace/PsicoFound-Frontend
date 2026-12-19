@@ -399,3 +399,35 @@ test("REV-PSI-02: a separate unverified account stays blocked after reseeding", 
   await expect(page.getByText("El correo aún no figura como verificado.")).toBeVisible();
   await shot(page, testInfo, "REV-PSI-02-correo-no-verificado");
 });
+
+test("#13: professional revises the goal; patient sees the current and previous wording", async ({ page, browser }, testInfo) => {
+  await login(page, "A", "psychologist", "/progreso?contextMode=psychologist&patientUid=patient-b&therapyId=b-active");
+  const goals = page.getByTestId("long-term-goals");
+  await goals.getByRole("button", { name: "Registrar meta", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("textbox", { name: "Meta acordada" }).fill("Meta compartida inicial");
+  await dialog.getByRole("button", { name: "Guardar meta" }).click();
+  const card = goals.getByTestId("long-term-goal");
+  await expect(card).toContainText("Meta compartida inicial");
+  await card.getByRole("button", { name: "Revisar meta" }).click();
+  await dialog.getByRole("textbox", { name: "Meta acordada" }).fill("Meta compartida reformulada");
+  await dialog.getByRole("button", { name: "Guardar meta" }).click();
+  await expect(card).toContainText("Meta compartida reformulada");
+
+  const patientContext = await browser.newContext({ viewport: testInfo.project.use.viewport });
+  try {
+    await patientContext.route("**/*", (route) => ["127.0.0.1", "localhost"].includes(new URL(route.request().url()).hostname)
+      ? route.continue() : route.abort());
+    const patient = await patientContext.newPage();
+    await login(patient, "B", "patient", "/progreso?contextMode=patient&therapyId=b-active");
+    const patientGoal = patient.getByTestId("long-term-goal");
+    await expect(patientGoal).toContainText("Meta compartida reformulada");
+    await expect(patientGoal).toContainText("Tu psicólogo puede ajustar esta meta");
+    await expect(patient.getByRole("button", { name: "Revisar meta" })).toHaveCount(0);
+    await expect(patient.getByRole("button", { name: "Registrar meta" })).toHaveCount(0);
+    await patientGoal.getByRole("button", { name: "Versiones anteriores" }).click();
+    await expect(patientGoal.getByText("Meta compartida inicial", { exact: true })).toBeVisible();
+  } finally {
+    await patientContext.close();
+  }
+});

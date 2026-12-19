@@ -8,7 +8,7 @@ const {
 } = require("./src/onboarding/setupHandlers");
 const {
   getTherapySharedHistory, getTherapySharedSummary,
-  createFollowupGoal, recordGoalProgress,
+  createFollowupGoal, recordGoalProgress, saveLongTermGoal,
   assignFollowupExercise, completeFollowupExercise, createEmotionalCheckin,
 } = require("./src/therapy/followupHandlers");
 const {
@@ -209,6 +209,7 @@ exports.getTherapySharedSummary = onCall(getTherapySharedSummary);
 exports.getTherapySharedHistory = onCall(getTherapySharedHistory);
 exports.createFollowupGoal = onCall(createFollowupGoal);
 exports.recordGoalProgress = onCall(recordGoalProgress);
+exports.saveLongTermGoal = onCall(saveLongTermGoal);
 exports.assignFollowupExercise = onCall(assignFollowupExercise);
 exports.completeFollowupExercise = onCall(completeFollowupExercise);
 exports.createEmotionalCheckin = onCall(createEmotionalCheckin);

@@ -44,7 +44,7 @@
         :loading-therapist="loadingActiveTherapist"
       />
 
-      <v-card data-care-guide="goals" :data-care-guide-state="goalsError ? 'error' : loadingGoals ? 'loading' : goals.length ? 'ready' : 'empty'" class="pa-4 mb-6 card-backgoundcustom" elevation="2" variant="text">
+      <v-card data-care-guide="goals" :data-care-guide-state="goalsError ? 'error' : loadingGoals ? 'loading' : (goals.length || longTermGoals.length) ? 'ready' : 'empty'" class="pa-4 mb-6 card-backgoundcustom" elevation="2" variant="text">
         <v-card-title class="d-flex align-center ga-2 text-h6 font-weight-bold px-0 pt-0">
           <v-icon color="secondary" size="small">mdi-bullseye-arrow</v-icon>
           Objetivos terapéuticos
@@ -67,6 +67,53 @@
             :statuses="[{ title: 'Activos', value: 'active' }, { title: 'Alcanzados', value: 'achieved' }]" />
           <v-btn class="pf-btn-secondary mb-4" :loading="loadingGoals" @click="workspace.refresh">Actualizar</v-btn>
           <v-progress-linear v-if="loadingGoals" indeterminate class="mb-4" />
+          <section class="mb-6" aria-labelledby="long-term-heading" data-testid="long-term-goals">
+            <div class="d-flex flex-wrap align-center justify-space-between ga-2 mb-3">
+              <h3 id="long-term-heading" class="text-subtitle-1 font-weight-bold">Metas de largo plazo</h3>
+              <v-btn v-if="isPsychologistMode" color="secondary" variant="tonal"
+                prepend-icon="mdi-plus" :disabled="!longTermEditingEnabled || !canOpenGoalDialog" @click="openLongTermDialog()">
+                Registrar meta
+              </v-btn>
+            </div>
+            <p v-if="isPsychologistMode && !longTermEditingEnabled" class="text-caption text-medium-emphasis mb-2">
+              El registro de metas de largo plazo aún no está habilitado en este entorno.
+            </p>
+            <p v-if="!loadingGoals && !goalsError && !longTermGoals.length" class="text-body-2">
+              {{ isPsychologistMode ? 'Registra una meta cuando la acuerdes con el paciente.' : 'Aún no tienes metas de largo plazo registradas en esta selección.' }}
+            </p>
+            <v-row v-if="longTermGoals.length" class="mt-0">
+              <v-col v-for="goal in longTermGoals" :key="goal.id" cols="12" md="6">
+                <v-card class="pa-4" variant="outlined" data-testid="long-term-goal">
+                  <p v-if="isPsychologistMode" class="text-caption mb-1">{{ goal.pacienteNombre || 'Paciente' }} · {{ goal.terapiaId }}</p>
+                  <div class="d-flex align-start justify-space-between ga-3">
+                    <h4 class="text-subtitle-1 font-weight-bold">{{ goal.title }}</h4>
+                    <v-chip size="small" variant="tonal" :color="goal.status === 'achieved' ? 'success' : 'secondary'">
+                      {{ goalStatusLabel(goal.status) }}
+                    </v-chip>
+                  </div>
+                  <p v-if="goal.description" class="text-body-2 mt-2">{{ goal.description }}</p>
+                  <p class="text-caption mt-2">Actualizada: {{ formatTherapyDate(goal.updatedAt, { dateOnly: true }) }}</p>
+                  <p v-if="goal.lastNote" class="text-body-2 mt-2"><strong>Última revisión:</strong> {{ goal.lastNote }}</p>
+                  <p v-if="isPatientMode" class="text-caption text-medium-emphasis mt-2">{{ LONG_TERM_ADJUSTMENT_NOTICE }}</p>
+                  <v-expansion-panels v-if="previousGoalVersions(goal).length" class="mt-3" variant="accordion">
+                    <v-expansion-panel title="Versiones anteriores">
+                      <v-expansion-panel-text>
+                        <div v-for="entry in previousGoalVersions(goal)" :key="entry.id" class="mb-3">
+                          <strong>{{ entry.title }}</strong> · {{ goalStatusLabel(entry.status) }}
+                          <p v-if="entry.description">{{ entry.description }}</p>
+                          <p v-if="entry.note">{{ entry.note }}</p>
+                          <p class="text-caption">{{ formatTherapyDate(entry.createdAt, { dateOnly: true }) }}</p>
+                        </div>
+                      </v-expansion-panel-text>
+                    </v-expansion-panel>
+                  </v-expansion-panels>
+                  <v-btn v-if="isPsychologistMode" class="mt-3" variant="text" color="secondary"
+                    :disabled="!longTermEditingEnabled || !canUpdate(goal)" @click="openLongTermDialog(goal)">Revisar meta</v-btn>
+                </v-card>
+              </v-col>
+            </v-row>
+          </section>
+
           <v-row class="mb-4" align="stretch">
             <v-col cols="12" md="4" class="d-flex">
               <v-card class="pa-4 card-backgoundcustom flex-grow-1 progress-stat-card" elevation="2" variant="text">
@@ -223,6 +270,34 @@
         </v-card-text>
       </v-card>
 
+      <v-dialog v-model="longTermDialog" max-width="640" :persistent="savingLongTerm">
+        <v-card class="pa-3">
+          <v-card-title>{{ editingLongTerm ? 'Revisar meta de largo plazo' : 'Registrar meta de largo plazo' }}</v-card-title>
+          <v-form @submit.prevent="submitLongTerm">
+            <v-card-text>
+              <v-alert v-if="longTermError" type="error" variant="tonal" class="mb-4">{{ longTermError }}</v-alert>
+              <TherapySelect v-if="!editingLongTerm" v-model="longTermForm.therapyId" :items="therapistTherapyOptions"
+                label="Terapia activa" item-title="title" item-value="value" :disabled="savingLongTerm" />
+              <v-text-field v-model.trim="longTermForm.title" label="Meta acordada" maxlength="160" counter
+                variant="outlined" :disabled="savingLongTerm" />
+              <v-textarea v-model.trim="longTermForm.description" label="Descripción compartida (opcional)" maxlength="2000"
+                rows="2" variant="outlined" :disabled="savingLongTerm" />
+              <v-select v-if="editingLongTerm" v-model="longTermForm.status" :items="longTermStatuses"
+                label="Estado" variant="outlined" :disabled="savingLongTerm" />
+              <v-textarea v-model.trim="longTermForm.note" label="Nota de revisión compartida (opcional)" maxlength="2000"
+                hint="El paciente podrá leerla. No incluyas notas clínicas privadas." persistent-hint
+                rows="2" variant="outlined" :disabled="savingLongTerm" />
+            </v-card-text>
+            <v-card-actions>
+              <v-spacer />
+              <v-btn variant="text" :disabled="savingLongTerm" @click="longTermDialog = false">Cancelar</v-btn>
+              <v-btn type="submit" color="secondary" variant="tonal" :loading="savingLongTerm"
+                :disabled="!canSaveLongTerm">Guardar meta</v-btn>
+            </v-card-actions>
+          </v-form>
+        </v-card>
+      </v-dialog>
+
       <v-dialog v-model="goalDialog" class="bg-transparent" max-width="760">
         <v-card class="pa-4 card-backgoundcustom" elevation="2" variant="text">
           <v-card-title class="text-h6 font-weight-bold px-0 pt-0">
@@ -358,13 +433,17 @@ import TherapySelect from "@/components/Terapias/TherapySelect.vue";
 import { useTherapyWorkspace } from "@/composables/useTherapyWorkspace";
 import { watchProfile } from "@/services/conversationService";
 import { getTherapistById } from "@/services/psicologoService";
-import { createTherapyGoal, getGoalsForTherapies, updateTherapyGoalProgress } from "@/services/therapyGoalService";
+import { createTherapyGoal, getGoalsForTherapies, saveLongTermGoal, updateTherapyGoalProgress } from "@/services/therapyGoalService";
 import { isProfileReadyForRecommendations } from "@/services/matchingService";
 import { formatTherapyDate, isActiveTherapy, therapyLabel } from "@/utils/therapyContext";
 
+import { goalStatusLabel, isLongTermGoal, LONG_TERM_ADJUSTMENT_NOTICE, previousGoalVersions } from "@/utils/longTermGoals";
+
 const workspace = useTherapyWorkspace(getGoalsForTherapies);
-const { therapies, professional: isPsychologistMode, visibleItems: goals, loading: loadingGoals,
+const { therapies, professional: isPsychologistMode, visibleItems, loading: loadingGoals,
   patientFilter, therapyFilter, statusFilter, activeTherapies, selectionKey, mode, uid } = workspace;
+const goals = computed(() => visibleItems.value.filter((goal) => !isLongTermGoal(goal)));
+const longTermGoals = computed(() => visibleItems.value.filter(isLongTermGoal));
 const isPatientMode = computed(() => mode.value === "patient");
 const profile = ref(null);
 const profileError = ref("");
@@ -391,6 +470,51 @@ const selectedTherapy = computed(() => activeTherapies.value.find((t) => t.id ==
 const canCreateGoal = computed(() => Boolean(selectedTherapy.value && goalForm.title.trim() && !loadingGoals.value));
 const canOpenGoalDialog = computed(() => activeTherapies.value.length > 0 && !loadingGoals.value);
 let formTicket = "";
+let longTermTicket = "";
+const longTermEditingEnabled = import.meta.env.VITE_ENABLE_LONG_TERM_GOALS === "true";
+const longTermDialog = ref(false);
+const editingLongTerm = ref(null);
+const longTermError = ref("");
+const savingLongTerm = ref(false);
+const longTermForm = reactive({ therapyId: "", title: "", description: "", status: "active", note: "" });
+const longTermStatuses = [{ title: "En curso", value: "active" }, { title: "Lograda", value: "achieved" }];
+const canSaveLongTerm = computed(() => longTermEditingEnabled && isPsychologistMode.value && !loadingGoals.value &&
+  Boolean(longTermForm.title.trim()) && activeTherapies.value.some((t) => t.id === longTermForm.therapyId));
+
+function openLongTermDialog(goal = null) {
+  if (!longTermEditingEnabled || !isPsychologistMode.value || (goal ? !canUpdate(goal) : !canOpenGoalDialog.value)) return;
+  longTermTicket = workspace.capture();
+  editingLongTerm.value = goal;
+  longTermError.value = "";
+  Object.assign(longTermForm, {
+    therapyId: goal?.terapiaId || (activeTherapies.value.length === 1 ? activeTherapies.value[0].id : ""),
+    title: goal?.title || "", description: goal?.description || "", status: goal?.status || "active", note: "",
+  });
+  longTermDialog.value = true;
+}
+
+async function submitLongTerm() {
+  if (!canSaveLongTerm.value || savingLongTerm.value || !workspace.isCurrent(longTermTicket)) return;
+  const ticket = longTermTicket;
+  const editing = editingLongTerm.value;
+  savingLongTerm.value = true;
+  longTermError.value = "";
+  try {
+    await saveLongTermGoal({
+      action: editing ? "update" : "create", mode: "psychologist", terapiaId: longTermForm.therapyId,
+      title: longTermForm.title, description: longTermForm.description,
+      status: longTermForm.status, note: longTermForm.note,
+      ...(editing ? { goalId: editing.id, expectedVersion: editing.version } : {}),
+    });
+    if (workspace.isCurrent(ticket)) await workspace.refresh();
+  } catch (cause) {
+    if (workspace.isCurrent(ticket)) longTermError.value = cause.code === "functions/not-found"
+      ? "El guardado de metas aún no está disponible en este entorno."
+      : cause.message || "No se pudo guardar la meta.";
+  } finally {
+    if (workspace.isCurrent(ticket)) savingLongTerm.value = false;
+  }
+}
 function canUpdate(goal) {
   return !loadingGoals.value && (!isPsychologistMode.value ||
     therapies.value.some((t) => t.id === goal.terapiaId && isActiveTherapy(t)));
@@ -401,6 +525,11 @@ function openGoalDialog() {
   goalDialog.value = true;
 }
 function resetForms() {
+  longTermDialog.value = false;
+  longTermError.value = "";
+  savingLongTerm.value = false;
+  editingLongTerm.value = null;
+  Object.assign(longTermForm, { therapyId: "", title: "", description: "", status: "active", note: "" });
   goalDialog.value = false;
   goalProgressDialog.value = false;
   selectedGoal.value = null;

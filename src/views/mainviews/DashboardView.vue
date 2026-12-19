@@ -81,9 +81,20 @@
                     <p v-if="activeGoalsCount" data-testid="dashboard-active-goals">{{ activeGoalsCount }} en curso</p>
                     <p v-if="achievedGoalsCount" data-testid="dashboard-achieved-goals">{{ achievedGoalsCount }} logradas</p>
                   </template>
-                  <p v-else>Aún no hay metas registradas.</p>
+                  <p v-else-if="!longTermGoals.length">Aún no hay metas registradas.</p>
+                  <p v-else>{{ longTermGoals.length }} de largo plazo</p>
                 </v-col>
               </v-row>
+              <section v-if="longTermGoals.length" class="mt-4" aria-labelledby="dashboard-long-term">
+                <h3 id="dashboard-long-term" class="text-body-1 font-weight-medium">Metas de largo plazo</h3>
+                <ul class="pl-5 mt-2">
+                  <li v-for="goal in longTermGoals" :key="goal.id" class="mb-2" data-testid="dashboard-long-term-goal">
+                    <strong>{{ goal.title }}</strong> · {{ goalStatusLabel(goal.status) }}
+                    <div class="text-caption">Actualizada: {{ formatTherapyDate(goal.updatedAt, { dateOnly: true }) }}</div>
+                  </li>
+                </ul>
+                <p class="text-caption text-medium-emphasis">{{ LONG_TERM_ADJUSTMENT_NOTICE }}</p>
+              </section>
             </v-card-text>
             <v-card-actions class="px-0 pb-0">
               <v-btn class="pf-btn-secondary" :to="progressRoute" append-icon="mdi-arrow-right">Ver progreso</v-btn>
@@ -117,6 +128,7 @@ import { useAuthStore } from "@/store/auth";
 import { getPatientTherapyAppointments } from "@/services/citaService";
 import { getItemsForTherapies } from "@/services/followupService";
 import { getTherapiesByPatient } from "@/services/terapiaService";
+import { goalStatusLabel, isLongTermGoal, LONG_TERM_ADJUSTMENT_NOTICE } from "@/utils/longTermGoals";
 import { resolveHomeName } from "@/utils/homeName";
 import { resolveSchedule } from "@/utils/dateTime";
 import { formatTherapyDate, isActiveTherapy, itemsForContext } from "@/utils/therapyContext";
@@ -139,6 +151,7 @@ const therapyRetry = ref(0);
 const dataRetry = ref(0);
 const appointments = ref([]);
 const goals = ref([]);
+const longTermGoals = ref([]);
 const appointmentsState = ref("loading");
 const goalsState = ref("loading");
 
@@ -197,6 +210,7 @@ watch([uid, selectedTherapyId, () => selectedTherapy.value?.terapeutaId, dataRet
   ([patientUid, therapyId], _, onCleanup) => {
     appointments.value = [];
     goals.value = [];
+    longTermGoals.value = [];
     appointmentsState.value = "loading";
     goalsState.value = "loading";
     const therapy = selectedTherapy.value;
@@ -214,8 +228,9 @@ watch([uid, selectedTherapyId, () => selectedTherapy.value?.terapeutaId, dataRet
     });
     getItemsForTherapies("therapy_goals", [therapy], { fromServer: true }).then((records) => {
       if (!current) return;
-      goals.value = itemsForContext(records, [therapy], "patient", patientUid)
-        .filter((goal) => !goal.goalType);
+      const scopedGoals = itemsForContext(records, [therapy], "patient", patientUid);
+      goals.value = scopedGoals.filter((goal) => !goal.goalType);
+      longTermGoals.value = scopedGoals.filter(isLongTermGoal);
       goalsState.value = "ready";
     }).catch(() => {
       if (current) goalsState.value = "error";

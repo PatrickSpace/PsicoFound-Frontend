@@ -289,6 +289,77 @@ async function createFollowupGoal(request) {
   });
 }
 
+async function saveLongTermGoal(request) {
+  if (!request.auth) {
+    throw new HttpsError("unauthenticated", "Debes iniciar sesión.");
+  }
+  const data = request.data || {};
+  if (data.mode !== "psychologist") {
+    throw new HttpsError(
+        "permission-denied", "Solo el psicólogo puede editar este objetivo.",
+    );
+  }
+  const title = text(data.title ?? "", 160);
+  const description = text(data.description ?? "");
+  const note = text(data.note ?? "");
+  const {status, expectedVersion} = data;
+  const updating = data.goalId != null;
+  if (!title || !["active", "achieved"].includes(status) ||
+      (updating ? !Number.isSafeInteger(expectedVersion) ||
+        expectedVersion < 1 : expectedVersion != null &&
+        expectedVersion !== 0)) {
+    throw new HttpsError(
+        "invalid-argument", "Revisa el título, estado o versión del objetivo.",
+    );
+  }
+  const db = firestoreAdmin.getFirestore();
+  const goals = db.collection("therapy_goals");
+  const ref = updating ? goals.doc(id(data.goalId)) : goals.doc();
+  return db.runTransaction(async (transaction) => {
+    const ctx = await context(request, transaction, data.terapiaId);
+    requireActive(ctx);
+    const now = FieldValue.serverTimestamp();
+    let previous;
+    if (updating) {
+      previous = (await transaction.get(ref)).data();
+      if (!previous || previous.goalType !== "long_term" ||
+          previous.terapiaId !== ctx.therapy.id ||
+          previous.pacienteUid !== ctx.therapy.pacienteUid ||
+          previous.terapeutaId !== ctx.therapy.terapeutaId) {
+        throw new HttpsError(
+            "permission-denied", "Objetivo de largo plazo no disponible.",
+        );
+      }
+      if (previous.version !== expectedVersion) {
+        throw new HttpsError(
+            "aborted", "El objetivo cambió. Actualiza antes de guardar.",
+        );
+      }
+    }
+    const version = updating ? expectedVersion + 1 : 1;
+    const reformulated = previous && (previous.title !== title ||
+      previous.description !== description);
+    const kind = !updating ? "created" : reformulated ? "reformulated" :
+      previous.status === status ? "review" :
+      status === "achieved" ? "achieved" : "reopened";
+    const current = {title, description, status, lastNote: note,
+      version, updatedAt: now};
+    if (updating) {
+      transaction.update(ref, current);
+    } else {
+      transaction.create(ref, {
+        ...identity(ctx), ...current, goalType: "long_term",
+        createdAt: now, createdBy: ctx.uid, authorName: ctx.authorName,
+      });
+    }
+    transaction.create(ref.collection("progress").doc(String(version)), {
+      title, description, status, note, kind, version, createdAt: now,
+      authorUid: ctx.uid, authorName: ctx.authorName,
+    });
+    return {id: ref.id, version};
+  });
+}
+
 async function recordGoalProgress(request) {
   const data = request.data || {};
   const progress = data.progress;
@@ -312,6 +383,11 @@ async function recordGoalProgress(request) {
         goal.terapeutaId !== ctx.therapy.terapeutaId) {
       throw new HttpsError(
           "permission-denied", "El objetivo no corresponde a la terapia.",
+      );
+    }
+    if (goal.goalType === "long_term") {
+      throw new HttpsError(
+          "permission-denied", "Este objetivo no usa avances porcentuales.",
       );
     }
     // Preserve the existing personal update action, including past therapies.
@@ -508,6 +584,6 @@ async function createEmotionalCheckin(request) {
 module.exports = {
   getTherapySharedHistory, getTherapySharedSummary,
   inferInitialAppointmentId,
-  createFollowupGoal, recordGoalProgress,
+  createFollowupGoal, recordGoalProgress, saveLongTermGoal,
   assignFollowupExercise, completeFollowupExercise, createEmotionalCheckin,
 };
