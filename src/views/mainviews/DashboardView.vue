@@ -112,15 +112,24 @@ import { storeToRefs } from "pinia";
 import LayoutDefault from "@/components/Layout/Layoutmain.vue";
 import TherapySelect from "@/components/Terapias/TherapySelect.vue";
 import { useAgendaClock } from "@/composables/useAgendaClock";
+import { useAppContextStore } from "@/store/appContext";
 import { useAuthStore } from "@/store/auth";
 import { getPatientTherapyAppointments } from "@/services/citaService";
 import { getItemsForTherapies } from "@/services/followupService";
 import { getTherapiesByPatient } from "@/services/terapiaService";
+import { resolveHomeName } from "@/utils/homeName";
 import { resolveSchedule } from "@/utils/dateTime";
 import { formatTherapyDate, isActiveTherapy, itemsForContext } from "@/utils/therapyContext";
 
-const { currentUser, userName: username } = storeToRefs(useAuthStore());
+const { currentUser, userName: defaultName } = storeToRefs(useAuthStore());
+const { userProfile, loadedForUid } = storeToRefs(useAppContextStore());
 const uid = computed(() => currentUser.value?.uid || "");
+const username = computed(() => resolveHomeName({
+  uid: uid.value,
+  loadedForUid: loadedForUid.value,
+  profile: userProfile.value,
+  defaultName: defaultName.value,
+}));
 const agendaNow = useAgendaClock();
 const therapies = ref([]);
 const therapiesReady = ref(false);
