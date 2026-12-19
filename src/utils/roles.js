@@ -56,13 +56,13 @@ export function getUserRoles(user = {}, options = {}) {
     roles.push(...user.roles);
   }
 
-  if (user.rol || user.role) {
+  if (!user.independentProfiles && (user.rol || user.role)) {
     roles.push(user.rol || user.role);
   }
 
   const normalizedRoles = normalizeRoles(roles);
 
-  if (options.defaultPatient && normalizedRoles.length === 0) {
+  if (options.defaultPatient && !user.independentProfiles && normalizedRoles.length === 0) {
     normalizedRoles.unshift(APP_ROLES.PATIENT);
   }
 

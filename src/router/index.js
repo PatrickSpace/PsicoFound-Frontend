@@ -296,7 +296,7 @@ router.beforeEach(async (to) => {
   if (user && !isPublicRoute) {
     const appContext = useAppContextStore();
     await appContext.loadForUser(user.uid);
-    const [{ getAccountAccessStatus }, { getBlockingOnboardingRoute }] = await Promise.all([
+    const [{ getAccountAccessStatus }, { getBlockingOnboardingRoute, getPostAuthenticationRoute }] = await Promise.all([
       import("@/services/accountService"), import("@/services/onboardingService"),
     ]);
     if (appContext.userProfile) {
@@ -315,6 +315,23 @@ router.beforeEach(async (to) => {
       to.path !== blockingOnboardingRoute
     ) {
       return {path: blockingOnboardingRoute, query: {redirect: safeReturnPath(to.fullPath)}};
+    }
+
+    // Independent-profile accounts explicitly have no patient permissions
+    // before completing the patient enrollment. Do not infer them from the
+    // default active mode or from a direct URL.
+    const profile = appContext.userProfile;
+    if (profile?.independentProfiles === true && !appContext.hasPatientAccess) {
+      const isActivation = to.name === "patient-onboarding" &&
+        (profile.registrationIntent === "patient" ||
+          (to.query.activation === "patient" && appContext.canActivatePatientProfile));
+      const patientOnly = ["Inicioencuesta", "encuesta", "elegirterapeuta"].includes(to.name) ||
+        (Array.isArray(to.meta.modes) && to.meta.modes.length === 1 && to.meta.modes[0] === "patient");
+      if (!isActivation && (to.name === "patient-onboarding" || patientOnly ||
+          (!to.meta.onboarding && !appContext.hasPsychologistAccess && !appContext.isAdmin))) {
+        const target = getPostAuthenticationRoute(profile);
+        return target === to.path ? undefined : target;
+      }
     }
 
     if (to.name === "herramientas" && appContext.activeMode === "patient") {

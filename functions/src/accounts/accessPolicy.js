@@ -87,6 +87,7 @@ function evaluateAccess(user = {}, auth = {}, policy = legalPolicy(), eligibilit
   else if (!eligibility) reason = "eligibility_policy_unavailable";
   else if (!policy) reason = "policy_unavailable";
   else if (!hasCurrentConsent(user, policy)) reason = "consent_required";
+  else if (user.independentProfiles === true && user.registrationIntent === "psychologist" && !(Array.isArray(user.roles) && user.roles.includes("patient"))) reason = "patient_profile_required";
   else if (user.patientOnboardingStatus !== "complete") reason = "onboarding_required";
   else if (ageOnDate(user.fechaNacimiento) === null || ageOnDate(user.fechaNacimiento) < eligibility.minimumAge) reason = "eligibility_required";
   return {allowed: reason === "ready", reason, eligibility, legal: policy};
@@ -101,6 +102,12 @@ function requireVerifiedEmail(auth) {
 }
 
 function requirePatientRole(user = {}) {
+  if (user.independentProfiles === true) {
+    if (!Array.isArray(user.roles) || !user.roles.includes("patient") || user.patientOnboardingStatus !== "complete") {
+      throw new HttpsError("permission-denied", "Completa voluntariamente el alta de paciente antes de usar esta vista.");
+    }
+    return;
+  }
   const roles = [...(Array.isArray(user.roles) ? user.roles : []), user.rol, user.role];
   if (!roles.some((role) => ["patient", "paciente"].includes(role))) {
     throw new HttpsError("permission-denied", "Tu cuenta no tiene acceso a acciones de paciente.");

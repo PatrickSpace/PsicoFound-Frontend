@@ -64,7 +64,7 @@ async function handleAccessStatus(status) {
   const uid = authStore.currentUser?.uid;
   if (!uid || !status) return;
   const target = safeReturnPath(route.query.redirect);
-  if (status.allowed || ["onboarding_required", "eligibility_required"].includes(status.reason)) {
+  if (status.allowed || ["onboarding_required", "eligibility_required", "patient_profile_required"].includes(status.reason)) {
     await router.replace(target); return;
   }
   if (status.reason === "consent_required") {

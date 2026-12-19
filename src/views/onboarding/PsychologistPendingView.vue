@@ -38,6 +38,10 @@
       >
         Revisar estado
       </v-btn>
+      <v-btn v-if="appContext.canActivatePatientProfile" class="pf-btn-secondary"
+        :to="{ name: 'patient-onboarding', query: { activation: 'patient' } }">
+        Activar perfil de paciente
+      </v-btn>
       <v-btn
         v-if="hasCompletedPatientRegistration"
         class="pf-btn-primary"

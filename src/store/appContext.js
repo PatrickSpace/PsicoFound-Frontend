@@ -41,7 +41,8 @@ export const useAppContextStore = defineStore("appContext", () => {
   });
 
   const hasPatientAccess = computed(() =>
-    userRoles.value.includes(APP_ROLES.PATIENT)
+    userRoles.value.includes(APP_ROLES.PATIENT) &&
+    (!userProfile.value?.independentProfiles || userProfile.value.patientOnboardingStatus === "complete")
   );
   const hasPsychologistAccess = computed(
     () =>
@@ -80,6 +81,12 @@ export const useAppContextStore = defineStore("appContext", () => {
   });
 
   const canSwitchModes = computed(() => availableModes.value.length > 1);
+  const canActivatePatientProfile = computed(() =>
+    userProfile.value?.independentProfiles === true &&
+    userProfile.value.registrationIntent === "psychologist" &&
+    ["pending", "approved", "rejected"].includes(userProfile.value.professionalAccessStatus) &&
+    !hasPatientAccess.value
+  );
 
   let pendingLoad;
   let pendingUid = "";
@@ -188,6 +195,7 @@ export const useAppContextStore = defineStore("appContext", () => {
     userRoles,
     availableModes,
     canSwitchModes,
+    canActivatePatientProfile,
     hasPatientAccess,
     hasPsychologistAccess,
     isAdmin,

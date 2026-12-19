@@ -46,6 +46,7 @@ try {
     await run(["--test", "tests/pilot-payments.integration.test.mjs"]);
     if (!process.env.PILOT_BROWSER_ONLY) process.exit(0);
   }
+  if (process.env.INDEPENDENT_PROFILES_ONLY) await run(["--test", "tests/independent-profiles.integration.test.mjs"]);
   if (process.env.ADMIN_ONLY) {
     await run(["--test", "tests/admin-pilot.integration.test.mjs"]);
     process.exit(0);
@@ -85,7 +86,7 @@ try {
     process.exit(0);
   }
   if (process.env.LEGAL_VALIDATION) await run(["--test", "tests/legal-documents.integration.test.mjs"]);
-  if (!process.env.OPERATIONS_REVIEW && !process.env.CARE_GUIDE_REVIEW && !process.env.LEGAL_VALIDATION && !process.env.PILOT_BROWSER_ONLY && !process.env.PAYMENT_DEADLINE_ONLY && !process.env.ADMIN_BROWSER_ONLY) {
+  if (!process.env.INDEPENDENT_PROFILES_ONLY && !process.env.OPERATIONS_REVIEW && !process.env.CARE_GUIDE_REVIEW && !process.env.LEGAL_VALIDATION && !process.env.PILOT_BROWSER_ONLY && !process.env.PAYMENT_DEADLINE_ONLY && !process.env.ADMIN_BROWSER_ONLY) {
   await run(["--test", "tests/followup.integration.test.mjs"]);
   await run(["--test", "tests/appointments.integration.test.mjs"]);
   await run(["--test", "tests/professional-setup.integration.test.mjs"]);
@@ -125,7 +126,7 @@ try {
     process.exit(0);
   }
   if (process.env.AGENDA_VALIDATION && !process.env.PAYMENT_DEADLINE_ONLY && !process.env.ADMIN_BROWSER_ONLY) await run(["node_modules/@playwright/test/cli.js", "test", "--config", "playwright.lima.config.js", ...(process.env.LIMA_RETRY_FAILED ? ["--last-failed"] : [])]);
-  await run(["node_modules/@playwright/test/cli.js", "test", ...(process.env.VALIDATION_GREP ? ["--grep", process.env.VALIDATION_GREP] : []), ...(process.env.LEGAL_VALIDATION ? ["tests/browser/legal-documents.spec.mjs"] : process.env.ADMIN_BROWSER_ONLY ? ["tests/browser/admin-pilot.spec.mjs"] : process.env.PAYMENT_DEADLINE_ONLY ? ["tests/browser/payment-deadline.spec.mjs"] : [])]);
+  await run(["node_modules/@playwright/test/cli.js", "test", ...(process.env.VALIDATION_GREP ? ["--grep", process.env.VALIDATION_GREP] : []), ...(process.env.INDEPENDENT_PROFILES_ONLY ? ["tests/browser/independent-profiles.spec.mjs"] : process.env.LEGAL_VALIDATION ? ["tests/browser/legal-documents.spec.mjs"] : process.env.ADMIN_BROWSER_ONLY ? ["tests/browser/admin-pilot.spec.mjs"] : process.env.PAYMENT_DEADLINE_ONLY ? ["tests/browser/payment-deadline.spec.mjs"] : [])]);
 } finally {
   server?.kill("SIGTERM");
 }

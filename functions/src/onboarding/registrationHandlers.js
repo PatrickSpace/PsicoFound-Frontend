@@ -26,7 +26,15 @@ async function finalizeRegistration(request) {
     const snapshot = await transaction.get(userRef);
     const existing = snapshot.data() || {};
     const currentLegalPolicy = await readLegalPolicy(transaction, db);
-    const roles = normalizeRoles(existing.roles, existing.rol);
+    // The flag is server-controlled and defaults off. Mark only NEW identities;
+    // previously registered accounts retain their exact legacy access.
+    const settings = !snapshot.exists ? await transaction.get(db.doc("runtime_controls/independent_profiles")) : null;
+    const independent = existing.independentProfiles === true || settings?.data()?.enabled === true;
+    if (existing.independentProfiles === true && existing.registrationIntent === PSYCHOLOGIST_ROLE &&
+        intent === PATIENT_ROLE) {
+      throw new HttpsError("failed-precondition", "Activa tu perfil de paciente desde el proceso de alta correspondiente.");
+    }
+    const roles = registrationRoles(existing, independent);
     const now = FieldValue.serverTimestamp();
     const displayName = cleanText(
         data.displayName || token.name,
@@ -40,12 +48,13 @@ async function finalizeRegistration(request) {
       id: auth.uid,
       email: token.email || existing.email || "",
       nombre: displayName || existing.nombre || emailPrefix(token.email),
-      roles: roles.length ? roles : [PATIENT_ROLE],
-      rol: getLegacyRole(roles.length ? roles : [PATIENT_ROLE]),
+      roles,
+      rol: getLegacyRole(roles, independent),
+      ...(independent ? {independentProfiles: true} : {}),
       registrationIntent: intent,
       onboardingStatus: getInitialOnboardingStatus(existing, intent),
       patientOnboardingStatus:
-      existing.patientOnboardingStatus || "pending",
+      existing.patientOnboardingStatus || (independent && intent === PSYCHOLOGIST_ROLE ? "not_requested" : "pending"),
       professionalAccessStatus: professionalStatus,
       updatedAt: now,
     };
@@ -116,7 +125,16 @@ async function completePatientOnboarding(request) {
     if (!hasCurrentConsent(existing, currentLegalPolicy)) {
       throw new HttpsError("failed-precondition", "Acepta los documentos legales vigentes antes de continuar.");
     }
-    const roles = normalizeRoles(existing.roles, existing.rol);
+    const independent = existing.independentProfiles === true;
+    const roles = normalizeRoles(existing.roles, independent ? null : existing.rol);
+    if (independent && existing.registrationIntent === PSYCHOLOGIST_ROLE && !roles.includes(PATIENT_ROLE)) {
+      if (request.data?.activatePatientProfile !== true ||
+          !["pending", "approved", "rejected"].includes(existing.professionalAccessStatus)) {
+        throw new HttpsError("failed-precondition", "Solicita explícitamente el alta de paciente desde tu cuenta profesional.");
+      }
+    }
+    if (independent && !profile.pais) throw new HttpsError("invalid-argument", "Completa tu país.");
+    const completedRoles = [...new Set([...roles, PATIENT_ROLE])];
     const now = FieldValue.serverTimestamp();
 
     transaction.set(userRef,
@@ -128,10 +146,10 @@ async function completePatientOnboarding(request) {
           telefono: profile.telefono,
           pais: profile.pais,
           zonaHoraria: profile.zonaHoraria,
-          roles: roles.length ? roles : [PATIENT_ROLE],
-          rol: getLegacyRole(roles.length ? roles : [PATIENT_ROLE]),
+          roles: independent ? completedRoles : roles.length ? roles : [PATIENT_ROLE],
+          rol: getLegacyRole(independent ? completedRoles : roles.length ? roles : [PATIENT_ROLE], independent),
           registrationIntent: existing.registrationIntent || PATIENT_ROLE,
-          onboardingStatus: "complete",
+          onboardingStatus: independent && existing.registrationIntent === PSYCHOLOGIST_ROLE ? existing.onboardingStatus : "complete",
           patientOnboardingStatus: "complete",
           updatedAt: now,
           ...(!snapshot.exists ? {createdAt: now, lastActivityAt: now, accountStatus: "active"} : {}),
@@ -159,7 +177,15 @@ async function submitPsychologistApplication(request) {
     if (["pending", "approved"].includes(existingUser.professionalAccessStatus) || requests.docs.some((item) => ["pending", "approved"].includes(item.data().status))) {
       throw new HttpsError("failed-precondition", "Ya existe una solicitud pendiente o un perfil aprobado.");
     }
-    const roles = normalizeRoles(existingUser.roles, existingUser.rol);
+    const independent = existingUser.independentProfiles === true;
+    const settings = !userSnapshot.exists ? await transaction.get(db.doc("runtime_controls/independent_profiles")) : null;
+    if (!userSnapshot.exists && settings?.data()?.enabled === true) {
+      throw new HttpsError("failed-precondition", "Completa primero el registro de tu cuenta.");
+    }
+    if (independent && !hasCurrentConsent(existingUser, await readLegalPolicy(transaction, db))) {
+      throw new HttpsError("failed-precondition", "Acepta los documentos legales vigentes antes de continuar.");
+    }
+    const roles = registrationRoles(existingUser, independent);
     const now = FieldValue.serverTimestamp();
     transaction.create(requestRef, {
       userUid: auth.uid, userEmail: token.email || existingUser.email || "",
@@ -169,7 +195,7 @@ async function submitPsychologistApplication(request) {
     transaction.set(userRef, {
       id: auth.uid, email: token.email || existingUser.email || "",
       nombre: application.professionalName, telefono: application.phone, pais: application.country,
-      roles: roles.length ? roles : [PATIENT_ROLE], rol: getLegacyRole(roles.length ? roles : [PATIENT_ROLE]),
+      roles, rol: getLegacyRole(roles, independent),
       registrationIntent: PSYCHOLOGIST_ROLE, onboardingStatus: "complete",
       professionalOnboardingStatus: "complete", professionalAccessStatus: "pending",
       latestPsychologistRequestId: requestRef.id, updatedAt: now,
@@ -254,10 +280,10 @@ async function reviewPsychologistApplication(request) {
         return;
       }
 
-      const roles = normalizeRoles(user.roles, user.rol);
-      const approvedRoles = Array.from(
-          new Set([...roles, PATIENT_ROLE, PSYCHOLOGIST_ROLE]),
-      );
+      const roles = normalizeRoles(user.roles, user.independentProfiles ? null : user.rol);
+      const approvedRoles = Array.from(new Set([
+        ...roles, ...(user.independentProfiles === true ? [] : [PATIENT_ROLE]), PSYCHOLOGIST_ROLE,
+      ]));
 
       transaction.set(therapistRef, {
         uid: application.userUid,
@@ -286,7 +312,7 @@ async function reviewPsychologistApplication(request) {
           userRef,
           {
             roles: approvedRoles,
-            rol: getLegacyRole(approvedRoles),
+            rol: getLegacyRole(approvedRoles, user.independentProfiles === true),
             professionalAccessStatus: "approved",
             professionalProfileId: therapistRef.id,
             updatedAt: now,
@@ -427,10 +453,18 @@ function normalizeRoles(roles, legacyRole) {
   );
 }
 
-function getLegacyRole(roles) {
+function registrationRoles(existing, independent) {
+  const roles = normalizeRoles(existing.roles, independent ? null : existing.rol);
+  // A role-less professional draft is legitimate. Patient onboarding is
+  // requested separately and completed only by completePatientOnboarding.
+  if (independent) return roles;
+  return roles.length ? roles : [PATIENT_ROLE];
+}
+
+function getLegacyRole(roles, independent = false) {
   if (roles.includes("admin")) return "admin";
   if (roles.includes(PSYCHOLOGIST_ROLE)) return "psicologo";
-  return PATIENT_ROLE;
+  return independent && !roles.includes(PATIENT_ROLE) ? "pending" : PATIENT_ROLE;
 }
 
 function getInitialOnboardingStatus(existing, intent) {

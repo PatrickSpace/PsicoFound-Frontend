@@ -45,6 +45,9 @@ async function updateUserByAdmin(request) {
     if (!user) throw new HttpsError("not-found", "Usa el registro para preparar el perfil de la cuenta.");
     checkVersion(user, data.expectedVersion);
     const previousRoles = rolesOf(user);
+    if (user.independentProfiles === true && roles.includes("patient") && !previousRoles.includes("patient")) {
+      throw new HttpsError("failed-precondition", "El perfil de paciente se activa mediante el proceso voluntario de alta, no desde administración.");
+    }
     if (roles.includes("psychologist") !== previousRoles.includes("psychologist")) throw new HttpsError("failed-precondition", "La habilitación profesional requiere solicitud aprobada; usa el directorio para activar o desactivar.");
     // All administrative role edits serialize here, including legacy role-only accounts.
     const lock = db.doc("runtime_controls/admin_membership");

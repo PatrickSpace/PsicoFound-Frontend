@@ -130,6 +130,12 @@
                   />
                 </template>
               </v-select>
+              <div v-if="appContext.canActivatePatientProfile" class="mt-5">
+                <p class="text-body-2 mb-3">Si también deseas recibir terapia, puedes completar un alta de paciente independiente sin crear otra cuenta.</p>
+                <v-btn class="pf-btn-secondary" :to="{ name: 'patient-onboarding', query: { activation: 'patient' } }">
+                  Activar perfil de paciente
+                </v-btn>
+              </div>
             </v-card-text>
           </v-card>
         </v-col>

@@ -39,6 +39,7 @@ const message = computed(() => ({
   consent_required: "Antes de continuar, revisa y acepta la versión vigente de los documentos.",
   verification_required: "Verifica tu correo antes de continuar.",
   onboarding_required: "Completa los datos de tu cuenta antes de continuar.",
+  patient_profile_required: "Activa voluntariamente tu perfil de paciente antes de utilizar esta vista.",
   eligibility_required: "Revisa tu fecha de nacimiento y los requisitos de la política vigente.",
   account_restricted: "El acceso está restringido por el estado de tu cuenta. Puedes consultar soporte y tus datos.",
 })[status.value?.reason] || "Comprobando requisitos…");

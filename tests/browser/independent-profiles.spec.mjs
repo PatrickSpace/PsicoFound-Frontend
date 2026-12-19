@@ -1,0 +1,41 @@
+import {test,expect} from "@playwright/test";
+import {adminAuth,adminFirestore} from "../helpers/admin-sdk.mjs";
+import {seedPatient,httpCall} from "../helpers/patient-http.mjs";
+import {password} from "../helpers/followup-fixtures.mjs";
+const uid="profile25-browser";
+test("professional uses voluntary registration in the same account, prefills and can cancel",async({page,context})=>{
+  const app=await seedPatient();const db=adminFirestore.getFirestore(app);
+  await db.doc("runtime_controls/independent_profiles").set({enabled:true});
+  try {await adminAuth.getAuth(app).createUser({uid,email:uid+"@example.test",password,emailVerified:true});}
+  catch(e){if(e.code!=="auth/uid-already-exists")throw e;}
+  await httpCall(uid,"finalizeRegistration",{intent:"psychologist",legalAccepted:true,legalVersion:"review-2026-10-06",termsUrl:"https://example.test/terms",privacyUrl:"https://example.test/privacy"});
+  const {request}=await httpCall(uid,"submitPsychologistApplication",{professionalName:"Profesional sintético",licenseNumber:"TEST",country:"Perú",phone:"900000001",specialties:["Ansiedad"],approaches:["Humanista"],modalities:["Remoto"],professionalSummary:"Prueba"});
+  const result=await httpCall("review-admin","reviewPsychologistApplication",{requestId:request.id,action:"approve"});
+  await context.route("**/*",r=>["127.0.0.1","localhost"].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
+  await page.goto("/login");
+  await page.getByRole("textbox",{name:"Correo",exact:true}).fill(uid+"@example.test");
+  await page.getByRole("textbox",{name:"Contraseña",exact:true}).fill(password);
+  await page.getByRole("button",{name:"Iniciar Sesión",exact:true}).click();
+  await expect(page).toHaveURL(/\/psicologo\/sesiones$/);
+  await page.goto("/dashboard");
+  await expect(page).toHaveURL(/\/psicologo\/sesiones$/);
+  await page.goto("/encuesta");
+  await expect(page).toHaveURL(/\/psicologo\/sesiones$/);
+  await page.goto("/configuracion");
+  await page.getByRole("link",{name:"Activar perfil de paciente"}).click();
+  await expect(page.getByRole("textbox",{name:"Nombre completo"})).toHaveValue("Profesional sintético");
+  await expect(page.getByRole("textbox",{name:"Teléfono"})).toHaveValue("900000001");
+  await page.getByRole("link",{name:"Cancelar"}).click();
+  await expect(page).toHaveURL(/\/psicologo\/sesiones$/);
+  expect((await db.doc("users/"+uid).get()).data().roles).toEqual(["psychologist"]);
+  await page.goto("/configuracion");
+  await page.getByRole("link",{name:"Activar perfil de paciente"}).click();
+  await page.locator('input[type="date"]').fill("1990-01-01");
+  await expect(page.getByRole("button",{name:"Continuar",exact:true})).toBeDisabled();
+  await page.getByRole("checkbox",{name:"Quiero activar también mi perfil personal de paciente."}).check();
+  await page.getByRole("button",{name:"Continuar",exact:true}).click();
+  await expect(page).toHaveURL(/\/encuesta$/);
+  const profile=(await db.doc("users/"+uid).get()).data();
+  expect(profile.roles).toEqual(["psychologist","patient"]);
+  expect(profile.professionalProfileId).toEqual(result.therapistId);
+});

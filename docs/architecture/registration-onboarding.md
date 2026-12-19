@@ -74,3 +74,31 @@ vigente: las comprobaciones de acceso posteriores se describen en
 [cuenta y privacidad](../operations/pilot-privacy.md). Si una cuenta
 existente entra por el registro y elige el recorrido profesional, puede iniciar
 la solicitud sin perder sus roles actuales.
+
+## Candidato #25: alta de pacientes voluntaria e independiente
+
+En QA, habilitar exclusivamente mediante el documento protegido por servidor
+`runtime_controls/independent_profiles` con `enabled: true`. Ausente o
+deshabilitado conserva el contrato histórico. No habilitar en producción hasta
+validar las reglas y ambos recorridos. El marcador `independentProfiles: true`
+se asigna solamente a nuevas identidades y conserva su significado aunque se
+deshabilite la creación de nuevas cuentas independientes. No hay migración.
+
+El nuevo registro crea una identidad, no un rol. La solicitud profesional no
+añade paciente; la aprobación administrativa añade únicamente psicólogo. En
+Configuración > Vista y accesos (o en la espera de aprobación) se ofrece Activar
+perfil de paciente. Se reutiliza el formulario normal de paciente, con los datos
+personales precargados para confirmar/corregir y una confirmación explícita.
+Completar el alta requiere correo verificado, consentimiento vigente, fecha
+válida y elegibilidad; el servidor agrega paciente sin modificar el estado de la
+solicitud profesional. La encuesta de paciente es el siguiente paso habitual.
+Cancelar el formulario no crea ni modifica el perfil. El modo paciente se
+habilita solamente tras completar el alta; la cuenta mantiene el mismo UID.
+
+Las reglas Firestore en QA impiden crear documentos de identidad directamente y
+restringen las lecturas clínicas propias a pacientes con alta completa cuando la
+identidad tiene el nuevo marcador. El acceso profesional a terapias asignadas
+sigue separado. La administración no puede añadir el rol paciente a una
+identidad marcada por edición de roles. Se conserva el acceso de las cuentas
+preexistentes, incluidas las de doble rol; evaluar cualquier transición por
+separado antes de producción.

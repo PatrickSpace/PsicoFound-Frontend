@@ -61,8 +61,23 @@ service cloud.firestore {
       return roles is list && roles.hasOnly(["patient"]) && roles.hasAll(["patient"]);
     }
 
+    // When independent profile enrollment is enabled, identity is created
+    // exclusively by finalizeRegistration. Clients cannot grant themselves
+    // patient roles by writing an initial profile.
+    function independentProfilesEnabled() {
+      return exists(/databases/$(database)/documents/runtime_controls/independent_profiles) &&
+        get(/databases/$(database)/documents/runtime_controls/independent_profiles).data.get('enabled', false) == true;
+    }
+
+    function mayReadPersonalPatientData() {
+      return (!exists(/databases/$(database)/documents/users/$(request.auth.uid)) && !independentProfilesEnabled()) ||
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          (currentUserDoc().data.get('independentProfiles', false) != true ||
+          (userHasRole("patient") && currentUserDoc().data.get('patientOnboardingStatus', '') == 'complete')));
+    }
+
     function validSelfUserCreate(uid) {
-      return isOwner(uid) &&
+      return !independentProfilesEnabled() && isOwner(uid) &&
         request.resource.data.id == uid &&
         request.resource.data.email is string &&
         request.resource.data.nombre is string &&
@@ -80,7 +95,7 @@ service cloud.firestore {
     }
 
     function ownsExistingPatientDoc() {
-      return signedIn() && resource.data.pacienteUid == request.auth.uid;
+      return signedIn() && resource.data.pacienteUid == request.auth.uid && mayReadPersonalPatientData();
     }
 
     function assignedTherapist(therapistId) {
@@ -108,7 +123,7 @@ service cloud.firestore {
     function canReadTherapy(therapyId) {
       return signedIn() && therapyId is string && therapyId != "" &&
         exists(/databases/$(database)/documents/terapias/$(therapyId)) &&
-        (get(/databases/$(database)/documents/terapias/$(therapyId)).data.pacienteUid == request.auth.uid ||
+        ((get(/databases/$(database)/documents/terapias/$(therapyId)).data.pacienteUid == request.auth.uid && mayReadPersonalPatientData()) ||
           assignedTherapistForTherapy(therapyId));
     }
 
@@ -168,33 +183,33 @@ service cloud.firestore {
     }
 
     match /profiles/{uid} {
-      allow read: if isOwner(uid);
+      allow read: if isOwner(uid) && mayReadPersonalPatientData();
       allow write: if false;
     }
 
     match /conversations/{uid} {
-      allow read: if isOwner(uid);
+      allow read: if isOwner(uid) && mayReadPersonalPatientData();
       allow write: if false;
 
       match /messages/{messageId} {
-        allow read: if isOwner(uid);
+        allow read: if isOwner(uid) && mayReadPersonalPatientData();
         allow write: if false;
       }
 
       match /safety_events/{eventId} {
-        allow read: if isOwner(uid);
+        allow read: if isOwner(uid) && mayReadPersonalPatientData();
         allow write: if false;
       }
     }
 
     match /survey_summaries/{uid} {
-      allow read: if isOwner(uid);
+      allow read: if isOwner(uid) && mayReadPersonalPatientData();
       allow write: if false;
     }
 
     match /profile_chat_operations/{operationId} {
       allow read: if signedIn() &&
-        resource.data.uid == request.auth.uid;
+        resource.data.uid == request.auth.uid && mayReadPersonalPatientData();
       allow write: if false;
     }
 
@@ -223,7 +238,7 @@ service cloud.firestore {
 
     match /payment_operations/{operationId} {
       allow read: if isAdmin() || (
-        signedIn() && resource.data.patientUid == request.auth.uid
+        signedIn() && resource.data.patientUid == request.auth.uid && mayReadPersonalPatientData()
       );
       allow write: if false;
     }
