@@ -437,8 +437,11 @@ import { createTherapyGoal, getGoalsForTherapies, saveLongTermGoal, updateTherap
 import { isProfileReadyForRecommendations } from "@/services/matchingService";
 import { formatTherapyDate, isActiveTherapy, therapyLabel } from "@/utils/therapyContext";
 
-import { goalStatusLabel, isLongTermGoal, LONG_TERM_ADJUSTMENT_NOTICE, previousGoalVersions } from "@/utils/longTermGoals";
+import { canEditLongTermGoalsInQa, goalStatusLabel, isLongTermGoal, LONG_TERM_ADJUSTMENT_NOTICE, previousGoalVersions } from "@/utils/longTermGoals";
 
+import { useAppContextStore } from "@/store/appContext";
+
+const appContext = useAppContextStore();
 const workspace = useTherapyWorkspace(getGoalsForTherapies);
 const { therapies, professional: isPsychologistMode, visibleItems, loading: loadingGoals,
   patientFilter, therapyFilter, statusFilter, activeTherapies, selectionKey, mode, uid } = workspace;
@@ -471,18 +474,22 @@ const canCreateGoal = computed(() => Boolean(selectedTherapy.value && goalForm.t
 const canOpenGoalDialog = computed(() => activeTherapies.value.length > 0 && !loadingGoals.value);
 let formTicket = "";
 let longTermTicket = "";
-const longTermEditingEnabled = import.meta.env.VITE_ENABLE_LONG_TERM_GOALS === "true";
+const longTermEditingEnabled = computed(() => import.meta.env.VITE_ENABLE_LONG_TERM_GOALS === "true" ||
+  canEditLongTermGoalsInQa({
+    origin: globalThis.location?.origin, uid: uid.value,
+    profileUid: appContext.loadedForUid, profile: appContext.userProfile,
+  }));
 const longTermDialog = ref(false);
 const editingLongTerm = ref(null);
 const longTermError = ref("");
 const savingLongTerm = ref(false);
 const longTermForm = reactive({ therapyId: "", title: "", description: "", status: "active", note: "" });
 const longTermStatuses = [{ title: "En curso", value: "active" }, { title: "Lograda", value: "achieved" }];
-const canSaveLongTerm = computed(() => longTermEditingEnabled && isPsychologistMode.value && !loadingGoals.value &&
+const canSaveLongTerm = computed(() => longTermEditingEnabled.value && isPsychologistMode.value && !loadingGoals.value &&
   Boolean(longTermForm.title.trim()) && activeTherapies.value.some((t) => t.id === longTermForm.therapyId));
 
 function openLongTermDialog(goal = null) {
-  if (!longTermEditingEnabled || !isPsychologistMode.value || (goal ? !canUpdate(goal) : !canOpenGoalDialog.value)) return;
+  if (!longTermEditingEnabled.value || !isPsychologistMode.value || (goal ? !canUpdate(goal) : !canOpenGoalDialog.value)) return;
   longTermTicket = workspace.capture();
   editingLongTerm.value = goal;
   longTermError.value = "";

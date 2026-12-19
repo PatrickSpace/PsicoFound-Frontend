@@ -10,3 +10,8 @@ export function previousGoalVersions(goal) {
     .filter((entry) => Number.isInteger(entry.version) && entry.version < goal.version)
     .sort((first, second) => second.version - first.version);
 }
+
+export function canEditLongTermGoalsInQa({ origin, uid, profileUid, profile }) {
+  return origin === "https://psico-found-frontend.vercel.app" &&
+    Boolean(uid) && uid === profileUid && profile?.qaLongTermGoals === true;
+}
