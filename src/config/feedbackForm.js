@@ -1,5 +1,14 @@
+const QA_ORIGIN = "https://psico-found-frontend.vercel.app";
+const QA_FEEDBACK_FORM_URL = "https://forms.cloud.microsoft/r/MKi3L2rMPR";
+
+// Use the verified form on QA; production still requires its own explicit setting.
+export function resolveFeedbackFormUrl(value, origin = globalThis.location?.origin) {
+  return validateFeedbackFormUrl(value) ??
+    (origin === QA_ORIGIN ? QA_FEEDBACK_FORM_URL : undefined);
+}
+
 // Only accept Microsoft Forms reply links; keep the in-app dialog as fallback.
-export function resolveFeedbackFormUrl(value) {
+function validateFeedbackFormUrl(value) {
   if (typeof value !== "string" || !value.trim()) return undefined;
   try {
     const url = new URL(value.trim());
