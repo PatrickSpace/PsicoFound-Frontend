@@ -29,10 +29,15 @@ function fixture(modalidad = "Remoto", advance = hour) {
   }));
   const snap = (key) => ({data: () => books.get(key), exists: books.has(key), ref:{key,id:key.split("/").at(-1)},id:key.split("/").at(-1)});
   let newId=0, transactionQueue=Promise.resolve();
+  const query = (name, filters = [], max = Infinity) => ({
+    where: (field, op, wanted) => query(name, [...filters, [field, op, wanted]], max),
+    limit: (size) => query(name, filters, size),
+    get: async () => ({docs: [...books.entries()].filter(([k, v]) => k.startsWith(name+"/") &&
+      filters.every(([field,op,wanted]) => op==="==" ? v[field]===wanted : v[field]?.toMillis()<=wanted.toMillis()))
+        .slice(0, max).map(([k])=>snap(k))}),
+  });
   const db = {
-    collection: name => ({doc: key => db.doc(name+"/"+(key || `generated-${++newId}`)),
-      where:(field,op,wanted)=>({get:async()=>({docs:[...books.entries()].filter(([k,v])=>k.startsWith(name+"/") &&
-        (op==="==" ? v[field]===wanted : v[field]?.toMillis()<=wanted.toMillis())).map(([k])=>snap(k))})})}),
+    collection: (name) => ({doc: (key) => db.doc(name+"/"+(key || `generated-${++newId}`)), ...query(name)}),
     doc: (key) => ({key, id: key.split("/").at(-1), get: async () => snap(key),
       create:async data=>{if(books.has(key)) throw Object.assign(new Error("exists"),{code:6});books.set(key,data);},
       update:async data=>books.set(key,{...books.get(key),...data}),set:async data=>books.set(key,data)}),
@@ -41,7 +46,7 @@ function fixture(modalidad = "Remoto", advance = hour) {
       const writes = [];
       const add = (action, ref, data) => writes.push([action, ref, data]);
       const result = await callback({
-        get: async (ref) => {assert.equal(writes.length, 0, "Firestore reads must precede writes"); return snap(ref.key);},
+        get: async (ref) => {assert.equal(writes.length, 0, "Firestore reads must precede writes"); return ref.key ? snap(ref.key) : ref.get();},
         set: (ref, data) => add("set", ref, data),
         create: (ref, data) => add("create", ref, data),
         update: (ref, data) => add("update", ref, data),
@@ -315,7 +320,7 @@ test("scheduled demo synthetic API recovers a lost webhook and records later rev
   assert.equal(f.books.get("citas/a").availabilitySlotId,"new");
 });
 
-async function creditBookingFixture(walletMinor=500,price=6000){
+async function creditBookingFixture(walletMinor=500,price=6000,startNewTherapy=false){
   const f=fixture();
   await enableDynamic(f,price);
   f.books.set("reschedule_credit_demo_wallets/patient",{currency:"PEN",availableMinor:walletMinor,heldMinor:0,version:1});
@@ -327,8 +332,8 @@ async function creditBookingFixture(walletMinor=500,price=6000){
   const {resolveBookingQuote}=require("../payments/paymentOperationHandlers");
   const {quoteNewBookingCredit}=require("../payments/rescheduleCredit");
   const quote=quoteNewBookingCredit(await resolveBookingQuote(f.db,ref=>ref.get(),"other",f.books.get("therapists/other"),f.books.get("therapist_availability/future"),"future"),f.books.get("reschedule_credit_demo_wallets/patient"),"patient");
-  const result=await reserveAppointment({auth:{uid:"patient"},data:{mode:"patient",terapiaId:"other",terapeutaId:"other",availabilitySlotId:"future",
-    requestId:"credit-booking",quoteId:quote.quoteId,confirmCreditDemo:true,shareSurveyHistoryConsent:true}},
+  const result=await reserveAppointment({auth:{uid:"patient"},data:{mode:"patient",...(startNewTherapy ? {startNewTherapy:true} : {terapiaId:"other"}),
+    terapeutaId:"other",availabilitySlotId:"future",requestId:"credit-booking",quoteId:quote.quoteId,confirmCreditDemo:true,shareSurveyHistoryConsent:true}},
     {db:f.db,clock:f.clock,requireAccess:async()=>{}});
   return {f,result,quote};
 }
@@ -376,4 +381,58 @@ test("new booking recovered by scheduled synthetic API, reversals review only",a
   f.books.set("reschedule_credit_demo_provider_fixtures/8888",{...payment,status:"charged_back"});
   await scheduledDemoRecovery(f.db,f.clock);
   assert.equal(f.books.get(`reschedule_credit_demo_review/${id}_8888`).reason,"refund_or_chargeback");
+});
+
+
+test("a synthetic payment cannot create a fourth therapy after its initial hold", async()=>{
+  const {f,result}=await creditBookingFixture(500,6000,true);
+  assert.equal(result.startNewTherapySupported,true);
+  const id=result.bookingCreditAttemptId, attempt=f.books.get(`reschedule_credit_demo_new_bookings/${id}`);
+  assert.equal(attempt.startNewTherapy,true);
+  for (const therapyId of ["filling-first","filling-second"]) {
+    f.books.set(`terapias/${therapyId}`,{estado:"activo",pacienteUid:"patient",terapeutaId:"other",citas:[]});
+  }
+  const payment={...providerFixture("9999",id,f.clock()),transaction_amount:55};
+  const settled=await applyDemoProviderPayment(f.db,payment,demoConfig,f.clock);
+  assert.equal(settled.status,"needs_review");
+  assert.equal(f.books.get(`reschedule_credit_demo_review/${id}_9999`).reason,"active-therapy-limit");
+  assert.equal(f.books.get("therapist_availability/future").status,"available");
+  assert.equal(f.books.get("reschedule_credit_demo_wallets/patient").availableMinor,500);
+  assert.equal(f.books.has(`terapias/${attempt.appointment.terapiaId}`),false);
+  assert.equal(f.books.has(`citas/${attempt.appointment.id}`),false);
+  assert.equal(f.books.has(`payment_operations/${attempt.appointment.id}`),false);
+});
+
+test("simultaneous explicit reservations at the last active spot create only once and keep the other slot available", async()=>{
+  const {f,result}=await creditBookingFixture(18000,6000,true);
+  assert.ok(result.therapyId);
+  assert.notEqual(result.therapyId,"other");
+  const ownsActive = () => [...f.books.entries()].filter(([key,row])=>key.startsWith("terapias/") &&
+    row.pacienteUid==="patient" && row.estado==="activo");
+  assert.equal(ownsActive().length,2);
+  const {resolveBookingQuote}=require("../payments/paymentOperationHandlers");
+  const {quoteNewBookingCredit}=require("../payments/rescheduleCredit");
+  const wallet=f.books.get("reschedule_credit_demo_wallets/patient");
+  const request = async (id)=> {
+    const slot = {...f.books.get("therapist_availability/future"), status:"available", bookedBy:"", appointmentId:""};
+    f.books.set(`therapist_availability/${id}`,slot);
+    const quote=quoteNewBookingCredit(await resolveBookingQuote(f.db,ref=>ref.get(),"other",
+        f.books.get("therapists/other"),slot,id),wallet,"patient");
+    return {mode:"patient",startNewTherapy:true,terapeutaId:"other",availabilitySlotId:id,
+      requestId:id,quoteId:quote.quoteId,confirmCreditDemo:true,shareSurveyHistoryConsent:true};
+  };
+  const requests=await Promise.all([request("left-final-slot"),request("right-final-slot")]);
+  const call=(data)=>reserveAppointment({auth:{uid:"patient"},data},{db:f.db,clock:f.clock,requireAccess:async()=>{}});
+  const results=await Promise.allSettled(requests.map(call));
+  assert.equal(results.filter(({status})=>status==="fulfilled").length,1);
+  const lost=results.findIndex(({status})=>status==="rejected");
+  assert.notEqual(lost,-1);
+  assert.equal(results[lost].reason.code,"failed-precondition");
+  assert.deepEqual(results[lost].reason.details,{reason:"active-therapy-limit",limit:3});
+  assert.equal(ownsActive().length,3);
+  assert.equal(f.books.get(`therapist_availability/${requests[lost].availabilitySlotId}`).status,"available");
+  assert.equal(f.books.has(`appointment_operations/patient_${requests[lost].requestId}`),false);
+  const winner=(lost+1)%2;
+  assert.equal((await call(requests[winner])).therapyId,results[winner].value.therapyId);
+  assert.equal(ownsActive().length,3);
 });

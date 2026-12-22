@@ -34,6 +34,9 @@ import { useRoute, useRouter } from "vue-router";
 import { safeReturnPath } from "@/utils/returnPath";
 import { auth } from "@/plugins/Firebase/firebase";
 import { getUserById } from "@/services/userService";
+import { getTherapiesByPatient } from "@/services/terapiaService";
+import { useAppContextStore } from "@/store/appContext";
+import { resolveSignedInDestination } from "@/utils/patientTherapyEntry";
 import { hasPublishedLegalDocuments, legalConfig } from "@/config/legal";
 import { registrationReferral, clearRegistrationReferral } from "@/services/referralRegistration";
 import { finalizeRegistration, getPostAuthenticationRoute, REGISTRATION_INTENT_STORAGE_KEY, REGISTRATION_INTENTS } from "@/services/onboardingService";
@@ -41,6 +44,7 @@ defineProps({ previousError: { type: String, default: "" } });
 const hasRetried = ref(false);
 const router = useRouter();
 const route = useRoute();
+const appContext = useAppContextStore();
 const errorMessage = ref(""), needsConsent = ref(false), accepted = ref(false), loading = ref(false);
 let generation = 0;
 watch(() => legalConfig.version, () => { accepted.value = false; });
@@ -79,9 +83,19 @@ async function resolveOnboarding() {
       clearRegistrationReferral();
     }
     const next = getPostAuthenticationRoute(profile);
-    await router.replace(typeof route.query.redirect === "string" ?
-      (profile.onboardingStatus === "complete" ? safeReturnPath(route.query.redirect) :
-        {path: next, query: {redirect: safeReturnPath(route.query.redirect)}}) : next);
+    if (typeof route.query.redirect === "string") {
+      await router.replace(profile.onboardingStatus === "complete"
+        ? safeReturnPath(route.query.redirect)
+        : { path: next, query: { redirect: safeReturnPath(route.query.redirect) } });
+      return;
+    }
+    const destination = await resolveSignedInDestination({
+      defaultRoute: next,
+      isPatient: profile.accountStatus !== "suspended" &&
+        !appContext.isAdmin && appContext.hasPatientAccess && appContext.activeMode === "patient",
+      readTherapies: () => getTherapiesByPatient(uid, { fromServer: true }),
+    });
+    if (active()) await router.replace(destination);
   } catch (error) {
     if (!active()) return;
     console.error("Onboarding resolution error:", error);

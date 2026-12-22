@@ -52,8 +52,11 @@ export async function getPaymentRateHistory(rateId, cursor = null) {
   return {items: snapshot.docs.map((item) => ({ id: item.id, ...item.data() })), cursor: snapshot.docs.at(-1), hasMore: snapshot.size === 20};
 }
 
-export async function getBookingQuote(therapistId, availabilitySlotId = "", therapyId = "") {
-  const response = await quoteCallable({ therapistId, availabilitySlotId, ...(therapyId ? {therapyId} : {}) });
+export async function getBookingQuote(therapistId, availabilitySlotId = "", therapyId = "", { startNewTherapy = false } = {}) {
+  const response = await quoteCallable({
+    therapistId, availabilitySlotId,
+    ...(therapyId ? { therapyId } : startNewTherapy ? { startNewTherapy: true } : {}),
+  });
   return response.data;
 }
 

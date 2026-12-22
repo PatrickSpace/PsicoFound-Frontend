@@ -5,6 +5,15 @@
         <div class="page-header__copy">
           <p class="page-header__eyebrow text-overline text-secondary mb-1">Inicio</p>
           <h1 class="text-h4 font-weight-bold">Bienvenido, {{ username }}</h1>
+          <v-btn
+            v-if="therapiesReady && !therapyError && selectedTherapy"
+            class="mt-3"
+            color="secondary"
+            variant="tonal"
+            :to="{ name: 'encuesta' }"
+          >
+            Buscar otro terapeuta
+          </v-btn>
         </div>
         <v-divider class="page-header-divider" />
       </div>
@@ -16,103 +25,120 @@
         <v-btn variant="text" @click="therapyRetry++">Reintentar</v-btn>
       </v-alert>
 
-      <template v-else-if="selectedTherapy">
-        <TherapySelect
-          v-if="therapies.length > 1"
-          v-model="selectedTherapyId"
-          :items="therapyOptions"
-          class="mb-3"
-          label="Terapia"
-          variant="outlined"
-          density="comfortable"
-          hide-details
-        />
-        <p v-else class="text-body-2 text-medium-emphasis mb-3">
-          {{ therapistLabel(selectedTherapy) }}
-        </p>
-
-        <section data-care-guide="summary">
-          <v-card data-testid="dashboard-next-session" class="pa-4 mb-4 card-backgoundcustom" elevation="2" variant="text">
-            <v-card-title tag="h2" class="d-flex align-center ga-2 text-h6 font-weight-bold px-0 pt-0">
-              <v-icon color="secondary" size="small">mdi-calendar-clock-outline</v-icon>
-              Tu próxima sesión
-            </v-card-title>
-            <v-card-text class="px-0">
-              <v-skeleton-loader v-if="appointmentsState === 'loading'" type="heading, text" />
-              <p v-else-if="appointmentsState === 'error'">No pudimos cargar el horario de tus sesiones.</p>
-              <template v-else-if="nextAppointment">
-                <p class="text-h5 font-weight-bold mb-2" data-testid="dashboard-next-date">{{ nextAppointment.label }}</p>
-                <v-chip :color="nextAppointment.confirmed ? 'success' : 'warning'" size="small" variant="tonal">
-                  {{ nextAppointment.confirmed ? "Confirmada" : "Pendiente de confirmación" }}
-                </v-chip>
-              </template>
-              <p v-else>Sin próxima sesión agendada</p>
-            </v-card-text>
-            <v-card-actions class="px-0 pb-0">
-              <v-btn class="pf-btn-secondary" color="secondary" variant="flat" :to="sessionsRoute" append-icon="mdi-arrow-right">
-                Ir a Mis sesiones
-              </v-btn>
-              <v-btn v-if="appointmentsState === 'error'" variant="text" @click="dataRetry++">Reintentar</v-btn>
-            </v-card-actions>
-          </v-card>
-
-          <v-card class="pa-4 card-backgoundcustom" elevation="2" variant="text" data-testid="dashboard-progress">
-            <v-card-title tag="h2" class="d-flex align-center ga-2 text-h6 font-weight-bold px-0 pt-0">
-              <v-icon color="secondary" size="small">mdi-chart-line</v-icon>
-              Tu progreso
-            </v-card-title>
-            <v-card-text class="px-0">
-              <v-row>
-                <v-col cols="12" sm="6">
-                  <h3 class="text-body-1 font-weight-medium">Sesiones realizadas</h3>
-                  <v-skeleton-loader v-if="appointmentsState === 'loading'" type="text" />
-                  <p v-else-if="appointmentsState === 'error'">No pudimos verificar el recuento.</p>
-                  <p v-else-if="completedSessionsCount" class="text-h5 font-weight-bold" data-testid="dashboard-completed-sessions">
-                    {{ completedSessionsCount }}
-                  </p>
-                  <p v-else>Aún no hay sesiones realizadas registradas.</p>
-                </v-col>
-                <v-col cols="12" sm="6">
-                  <h3 class="text-body-1 font-weight-medium">Metas registradas</h3>
-                  <v-skeleton-loader v-if="goalsState === 'loading'" type="text" />
-                  <p v-else-if="goalsState === 'error'">No pudimos cargar tus metas.</p>
-                  <template v-else-if="goals.length">
-                    <p class="text-h5 font-weight-bold" data-testid="dashboard-registered-goals">{{ goals.length }}</p>
-                    <p v-if="activeGoalsCount" data-testid="dashboard-active-goals">{{ activeGoalsCount }} en curso</p>
-                    <p v-if="achievedGoalsCount" data-testid="dashboard-achieved-goals">{{ achievedGoalsCount }} logradas</p>
-                  </template>
-                  <p v-else-if="!longTermGoals.length">Aún no hay metas registradas.</p>
-                  <p v-else>{{ longTermGoals.length }} de largo plazo</p>
-                </v-col>
-              </v-row>
-              <section v-if="longTermGoals.length" class="mt-4" aria-labelledby="dashboard-long-term">
-                <h3 id="dashboard-long-term" class="text-body-1 font-weight-medium">Metas de largo plazo</h3>
-                <ul class="pl-5 mt-2">
-                  <li v-for="goal in longTermGoals" :key="goal.id" class="mb-2" data-testid="dashboard-long-term-goal">
-                    <strong>{{ goal.title }}</strong> · {{ goalStatusLabel(goal.status) }}
-                    <div class="text-caption">Actualizada: {{ formatTherapyDate(goal.updatedAt, { dateOnly: true }) }}</div>
-                  </li>
-                </ul>
-                <p class="text-caption text-medium-emphasis">{{ LONG_TERM_ADJUSTMENT_NOTICE }}</p>
-              </section>
-            </v-card-text>
-            <v-card-actions class="px-0 pb-0">
-              <v-btn class="pf-btn-secondary" :to="progressRoute" append-icon="mdi-arrow-right">Ver progreso</v-btn>
-              <v-btn v-if="goalsState === 'error'" variant="text" @click="dataRetry++">Reintentar metas</v-btn>
-            </v-card-actions>
-          </v-card>
+      <template v-else>
+        <section v-if="route.query.view === 'terapias-activas'" class="mb-4" aria-labelledby="active-therapies-title">
+          <h2 id="active-therapies-title" class="text-h6 mb-2">Mis terapias activas</h2>
+          <v-list v-if="activeTherapies.length" class="card-backgoundcustom" data-testid="active-therapy-list">
+            <v-list-item
+              v-for="therapy in activeTherapies"
+              :key="therapy.id"
+              :title="therapy.terapeutaNombre || 'Terapia activa'"
+              :subtitle="'Inicio: ' + formatTherapyDate(therapy.fechaCreacion, { dateOnly: true })"
+              :to="{ name: 'terapiadetail', query: { id: therapy.id, contextMode: 'patient' } }"
+              append-icon="mdi-chevron-right"
+            />
+          </v-list>
+          <p v-else class="text-body-2">Ya no tienes terapias activas.</p>
         </section>
-      </template>
 
-      <v-card v-else class="pa-5 card-backgoundcustom" elevation="2" variant="text">
-        <v-card-title tag="h2" class="px-0">Aún no tienes una terapia</v-card-title>
-        <v-card-text class="px-0">
-          Encuentra un profesional con quien iniciar tu proceso.
-        </v-card-text>
-        <v-card-actions class="px-0">
-          <v-btn color="secondary" class="pf-btn-secondary" to="/encuesta">Encontrar terapeuta</v-btn>
-        </v-card-actions>
-      </v-card>
+        <template v-if="selectedTherapy">
+          <TherapySelect
+            v-if="therapies.length > 1"
+            v-model="selectedTherapyId"
+            :items="therapyOptions"
+            class="mb-3"
+            label="Terapia"
+            variant="outlined"
+            density="comfortable"
+            hide-details
+          />
+          <p v-else class="text-body-2 text-medium-emphasis mb-3">
+            {{ therapistLabel(selectedTherapy) }}
+          </p>
+
+          <section data-care-guide="summary">
+            <v-card data-testid="dashboard-next-session" class="pa-4 mb-4 card-backgoundcustom" elevation="2" variant="text">
+              <v-card-title tag="h2" class="d-flex align-center ga-2 text-h6 font-weight-bold px-0 pt-0">
+                <v-icon color="secondary" size="small">mdi-calendar-clock-outline</v-icon>
+                Tu próxima sesión
+              </v-card-title>
+              <v-card-text class="px-0">
+                <v-skeleton-loader v-if="appointmentsState === 'loading'" type="heading, text" />
+                <p v-else-if="appointmentsState === 'error'">No pudimos cargar el horario de tus sesiones.</p>
+                <template v-else-if="nextAppointment">
+                  <p class="text-h5 font-weight-bold mb-2" data-testid="dashboard-next-date">{{ nextAppointment.label }}</p>
+                  <v-chip :color="nextAppointment.confirmed ? 'success' : 'warning'" size="small" variant="tonal">
+                    {{ nextAppointment.confirmed ? "Confirmada" : "Pendiente de confirmación" }}
+                  </v-chip>
+                </template>
+                <p v-else>Sin próxima sesión agendada</p>
+              </v-card-text>
+              <v-card-actions class="px-0 pb-0">
+                <v-btn class="pf-btn-secondary" color="secondary" variant="flat" :to="sessionsRoute" append-icon="mdi-arrow-right">
+                  Ir a Mis sesiones
+                </v-btn>
+                <v-btn v-if="appointmentsState === 'error'" variant="text" @click="dataRetry++">Reintentar</v-btn>
+              </v-card-actions>
+            </v-card>
+
+            <v-card class="pa-4 card-backgoundcustom" elevation="2" variant="text" data-testid="dashboard-progress">
+              <v-card-title tag="h2" class="d-flex align-center ga-2 text-h6 font-weight-bold px-0 pt-0">
+                <v-icon color="secondary" size="small">mdi-chart-line</v-icon>
+                Tu progreso
+              </v-card-title>
+              <v-card-text class="px-0">
+                <v-row>
+                  <v-col cols="12" sm="6">
+                    <h3 class="text-body-1 font-weight-medium">Sesiones realizadas</h3>
+                    <v-skeleton-loader v-if="appointmentsState === 'loading'" type="text" />
+                    <p v-else-if="appointmentsState === 'error'">No pudimos verificar el recuento.</p>
+                    <p v-else-if="completedSessionsCount" class="text-h5 font-weight-bold" data-testid="dashboard-completed-sessions">
+                      {{ completedSessionsCount }}
+                    </p>
+                    <p v-else>Aún no hay sesiones realizadas registradas.</p>
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <h3 class="text-body-1 font-weight-medium">Metas registradas</h3>
+                    <v-skeleton-loader v-if="goalsState === 'loading'" type="text" />
+                    <p v-else-if="goalsState === 'error'">No pudimos cargar tus metas.</p>
+                    <template v-else-if="goals.length">
+                      <p class="text-h5 font-weight-bold" data-testid="dashboard-registered-goals">{{ goals.length }}</p>
+                      <p v-if="activeGoalsCount" data-testid="dashboard-active-goals">{{ activeGoalsCount }} en curso</p>
+                      <p v-if="achievedGoalsCount" data-testid="dashboard-achieved-goals">{{ achievedGoalsCount }} logradas</p>
+                    </template>
+                    <p v-else-if="!longTermGoals.length">Aún no hay metas registradas.</p>
+                    <p v-else>{{ longTermGoals.length }} de largo plazo</p>
+                  </v-col>
+                </v-row>
+                <section v-if="longTermGoals.length" class="mt-4" aria-labelledby="dashboard-long-term">
+                  <h3 id="dashboard-long-term" class="text-body-1 font-weight-medium">Metas de largo plazo</h3>
+                  <ul class="pl-5 mt-2">
+                    <li v-for="goal in longTermGoals" :key="goal.id" class="mb-2" data-testid="dashboard-long-term-goal">
+                      <strong>{{ goal.title }}</strong> · {{ goalStatusLabel(goal.status) }}
+                      <div class="text-caption">Actualizada: {{ formatTherapyDate(goal.updatedAt, { dateOnly: true }) }}</div>
+                    </li>
+                  </ul>
+                  <p class="text-caption text-medium-emphasis">{{ LONG_TERM_ADJUSTMENT_NOTICE }}</p>
+                </section>
+              </v-card-text>
+              <v-card-actions class="px-0 pb-0">
+                <v-btn class="pf-btn-secondary" :to="progressRoute" append-icon="mdi-arrow-right">Ver progreso</v-btn>
+                <v-btn v-if="goalsState === 'error'" variant="text" @click="dataRetry++">Reintentar metas</v-btn>
+              </v-card-actions>
+            </v-card>
+          </section>
+        </template>
+
+        <v-card v-else class="pa-5 card-backgoundcustom" elevation="2" variant="text">
+          <v-card-title tag="h2" class="px-0">Aún no tienes una terapia</v-card-title>
+          <v-card-text class="px-0">
+            Encuentra un profesional con quien iniciar tu proceso.
+          </v-card-text>
+          <v-card-actions class="px-0">
+            <v-btn color="secondary" class="pf-btn-secondary" to="/encuesta">Encontrar terapeuta</v-btn>
+          </v-card-actions>
+        </v-card>
+      </template>
     </div>
   </LayoutDefault>
 </template>
@@ -120,6 +146,7 @@
 <script setup>
 import { computed, ref, watch } from "vue";
 import { storeToRefs } from "pinia";
+import { useRoute } from "vue-router";
 import LayoutDefault from "@/components/Layout/Layoutmain.vue";
 import TherapySelect from "@/components/Terapias/TherapySelect.vue";
 import { useAgendaClock } from "@/composables/useAgendaClock";
@@ -133,6 +160,7 @@ import { resolveHomeName } from "@/utils/homeName";
 import { resolveSchedule } from "@/utils/dateTime";
 import { formatTherapyDate, isActiveTherapy, itemsForContext } from "@/utils/therapyContext";
 
+const route = useRoute();
 const { currentUser, userName: defaultName } = storeToRefs(useAuthStore());
 const { userProfile, loadedForUid } = storeToRefs(useAppContextStore());
 const uid = computed(() => currentUser.value?.uid || "");
@@ -144,6 +172,7 @@ const username = computed(() => resolveHomeName({
 }));
 const agendaNow = useAgendaClock();
 const therapies = ref([]);
+const activeTherapies = computed(() => therapies.value.filter(isActiveTherapy));
 const therapiesReady = ref(false);
 const therapyError = ref(false);
 const selectedTherapyId = ref("");

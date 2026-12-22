@@ -105,6 +105,7 @@ try {
     await run(["--test", "tests/pilot-survey.integration.test.mjs"]);
   }
   if (process.env.PATIENT_VALIDATION) await run(["--test", "tests/patient.integration.test.mjs"]);
+  if (process.env.PATIENT_VALIDATION) await run(["--test", "tests/therapy-capacity.integration.test.mjs"]);
   if (process.env.AGENDA_VALIDATION) await run(["--test", "tests/agenda.integration.test.mjs"]);
   }
   if (process.env.PILOT_INTEGRATION_ONLY) process.exit(0);

@@ -20,6 +20,8 @@ const {settleNewBookingCredit,collection:NEW_DEMO_BOOKINGS}=require("../payments
 const {attendanceChange, attendanceSnapshot} = require("./attendancePolicy");
 const {EXPLORATION, REGULAR, explorationEnabled, assertCanStartRegular} = require("../therapy/explorationStage");
 const {resolveBookingQuote, quoteStageContext} = require("../payments/paymentOperationHandlers");
+const {readStartNewTherapyIntent, activeTherapiesQuery, assertActiveTherapyCapacity,
+  readActiveTherapyGuard, markActiveTherapyAddition} = require("../therapy/activeTherapyLimit");
 
 const {bookingOffersRef, resolveOffer, assertCompatibleBooking} = require("../payments/bookingOffers");
 const {normalizeModality, modalityMatches} = require("../matching/modality");
@@ -266,7 +268,11 @@ async function reserveAppointment(request, deps = {}) {
   const db = deps.db || firestoreAdmin.getFirestore();
   const opRef = operationRef(db, auth.uid, data.requestId);
   const appointmentRef = db.collection(COLLECTIONS.appointments).doc();
-  const requestedTherapyId = cleanText(data.terapiaId || "", 160);
+  const requestedTherapyId = cleanText(data.terapiaId || data.therapyId || "", 160);
+  if (data.terapiaId && data.therapyId && data.terapiaId !== data.therapyId) {
+    throw new HttpsError("invalid-argument", "Selecciona una única terapia para la reserva.");
+  }
+  const startNewTherapy = readStartNewTherapyIntent(data.startNewTherapy, requestedTherapyId, mode);
   const therapistId = cleanId(data.terapeutaId, "profesional");
   const slotId = cleanText(data.availabilitySlotId || "", 160);
 
@@ -283,17 +289,26 @@ async function reserveAppointment(request, deps = {}) {
       let therapySnapshot = requestedTherapyId ?
         await transaction.get(db.doc(`${COLLECTIONS.therapies}/${cleanId(requestedTherapyId, "terapia")}`)) : null;
       let therapy = therapySnapshot && therapySnapshot.data();
+      if (requestedTherapyId && !therapy) {
+        throw new HttpsError("not-found", "La terapia no existe.");
+      }
       if (!therapy && mode !== "patient") {
         throw new HttpsError("failed-precondition", "Selecciona una terapia existente.");
       }
+
+      let capacityGuard;
       if (!therapy) {
-        const activeSnapshot = await transaction.get(db.collection(COLLECTIONS.therapies)
-            .where("pacienteUid", "==", auth.uid).where("estado", "==", "activo").limit(2));
-        if (activeSnapshot.size > 1) {
-          throw new HttpsError("failed-precondition", "Hay más de una terapia activa; solicita soporte antes de reservar.");
+        capacityGuard = await readActiveTherapyGuard(transaction, db, auth.uid);
+        const activeSnapshot = await transaction.get(activeTherapiesQuery(db, auth.uid));
+        if (startNewTherapy) {
+          assertActiveTherapyCapacity(activeSnapshot);
+        } else {
+          if (activeSnapshot.docs.length > 1) {
+            throw new HttpsError("failed-precondition", "Selecciona la terapia para la que quieres reservar.");
+          }
+          therapySnapshot = activeSnapshot.docs[0] || null;
+          therapy = therapySnapshot?.data();
         }
-        therapySnapshot = activeSnapshot.empty ? null : activeSnapshot.docs[0];
-        therapy = therapySnapshot && therapySnapshot.data();
       }
 
       let actor;
@@ -448,12 +463,14 @@ async function reserveAppointment(request, deps = {}) {
           expirationPolicyConfigured:true,expiresAt};
         transaction.create(db.doc(`${NEW_DEMO_BOOKINGS}/${attemptId}`),{id:attemptId,uid:patientUid,status:"awaiting_payment",
           quote:paymentQuote,appointment,therapyBase:base,existingTherapy:Boolean(therapy),firstAppointmentId,
+          startNewTherapy,
           summary:appointmentSummary(appointment),operation,expiresAt,
           demoCheckout:buildCheckoutPreference(attemptId,{currency:"PEN",amountMinor:paymentQuote.creditDemo.dueMinor,expiresAt},
             {publicOrigin:"https://demo.invalid",notificationUrl:"https://demo.invalid/webhook"},clock())});
         transaction.set(demoWalletRef,holdNewBookingCredit(demoWallet,paymentQuote));
         transaction.update(slotSnapshot.ref,{status:"reschedule_qa_hold",rescheduleQaAttemptId:attemptId,updatedAt:now});
-        const result={bookingCreditAttemptId:attemptId,status:"awaiting_payment",expiresAtMs,creditDemo:paymentQuote.creditDemo};
+        const result={bookingCreditAttemptId:attemptId,status:"awaiting_payment",expiresAtMs,creditDemo:paymentQuote.creditDemo,
+          ...(startNewTherapy ? {startNewTherapySupported: true} : {})};
         transaction.create(opRef,{fingerprint:fingerprint({action:"reserveAppointment",data}),type:"reserve",actorUid:auth.uid,result,createdAt:now});
         return result;
       }
@@ -470,6 +487,7 @@ async function reserveAppointment(request, deps = {}) {
         });
 
       }
+      if (!therapy) markActiveTherapyAddition(transaction, capacityGuard);
       transaction.set(appointmentRef, {...appointment, createdAt: now, updatedAt: now});
       if (paymentQuote) {
         transaction.create(db.doc(`payment_operations/${appointmentRef.id}`), {
@@ -515,7 +533,8 @@ async function reserveAppointment(request, deps = {}) {
         message: "",
         requestId: data.requestId,
       });
-      const result = {appointmentId: appointment.id, therapyId: therapyRef.id, appointment};
+      const result = {appointmentId: appointment.id, therapyId: therapyRef.id, appointment,
+        ...(startNewTherapy ? {startNewTherapySupported: true} : {})};
       transaction.create(opRef, {fingerprint: fingerprint({action: "reserveAppointment", data}), type: "reserve", actorUid: auth.uid, result, createdAt: now});
       return result;
     });
@@ -1255,12 +1274,11 @@ async function changeTherapyStatus(request) {
           "Primero reprograma o cancela la cita abierta. El cambio de terapia no cancela citas silenciosamente.",
       );
     }
-    if (status === "activo") {
-      const activeSnapshot = await transaction.get(db.collection(COLLECTIONS.therapies)
-          .where("pacienteUid", "==", therapy.pacienteUid).where("estado", "==", "activo").limit(2));
-      if (activeSnapshot.docs.some((item) => item.id !== therapyId)) {
-        throw new HttpsError("already-exists", "Ya existe otra terapia activa.");
-      }
+    if (status === "activo" && therapy.estado !== "activo") {
+      const capacityGuard = await readActiveTherapyGuard(transaction, db, therapy.pacienteUid);
+      const activeSnapshot = await transaction.get(activeTherapiesQuery(db, therapy.pacienteUid));
+      assertActiveTherapyCapacity(activeSnapshot);
+      markActiveTherapyAddition(transaction, capacityGuard);
     }
     const now = FieldValue.serverTimestamp();
     transaction.update(therapyRef, {estado: status, updatedAt: now});

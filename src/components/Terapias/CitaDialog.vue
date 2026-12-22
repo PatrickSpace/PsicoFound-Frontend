@@ -32,6 +32,12 @@
       <v-card-text class="appointment-body">
         <v-container class="pa-0">
           <p class="text-caption mb-3">{{ AGENDA_NOTICE }}</p>
+          <v-alert v-if="bookingError" type="warning" variant="tonal" class="mb-4" role="alert">
+            {{ bookingError }}
+            <RouterLink :to="activeTherapyListRoute" class="font-weight-medium ml-1">
+              Ver mis terapias
+            </RouterLink>
+          </v-alert>
           <v-alert v-if="showAvailabilityPicker && !bookingQuote && exploratorySessionsEnabled &&
             (!terapiaId || therapy?.etapaTerapeutica === 'exploracion')" type="info" variant="tonal" class="mb-4">
             Si estás empezando la terapia, tu primera sesión será exploratoria. El psicólogo te ayudará a definir qué tipo de terapia necesitas.
@@ -415,13 +421,18 @@ import {
 } from "@/services/citaService";
 import { getAvailableSlotsByTherapist } from "@/services/availabilityService";
 import { getTherapistById } from "@/services/psicologoService";
-import { getTherapyById } from "@/services/terapiaService";
+import { getTherapiesByPatient, getTherapyById } from "@/services/terapiaService";
+import {
+  ACTIVE_THERAPY_LIMIT_MESSAGE, activeTherapyListRoute,
+  canUseNewTherapyQuote, isActiveTherapyLimitError,
+} from "@/utils/patientTherapyEntry";
 import { exploratorySessionsEnabled, getBookingQuote } from "@/services/paymentService";
 import { formatPaymentAmount } from "@/utils/paymentRates";
 import { useEmulators } from "@/plugins/Firebase/firebase";
 
 const props = defineProps({
   allowedSlotIds: { type: Array, default: null },
+  startNewTherapy: { type: Boolean, default: false },
   modelValue: {
     type: Boolean,
     default: false,
@@ -482,6 +493,21 @@ const availabilitySlots = ref([]);
 const selectedSlotId = ref("");
 const operationRequestId = ref("");
 const bookingQuote = ref(null);
+const bookingError = ref("");
+const startNewTherapy = computed(() => props.startNewTherapy &&
+  appContext.activeMode === "patient" && !props.citaId && !props.terapiaId);
+const unavailableNewTherapyMessage =
+  "No pudimos confirmar que esté disponible la reserva de otra terapia. Tus terapias actuales no cambian.";
+
+function verifyNewTherapyQuote(quote, uid) {
+  return canUseNewTherapyQuote({
+    quote,
+    readTherapies: () => {
+      if (!uid) throw new Error("Patient session ended");
+      return getTherapiesByPatient(uid, { fromServer: true });
+    },
+  });
+}
 const reschedulePreview = ref(null);
 const rescheduleAttempt = ref(null);
 const bookingDemoAttempt = ref(null);
@@ -680,8 +706,10 @@ const meetingUrlForSave = computed(() => {
     : props.initialAppointment?.meetingUrl || "";
 });
 
-watch([() => props.modelValue, () => props.citaId, selectedSlotId], () => {
+watch([() => props.modelValue, () => props.citaId, () => props.terapeutaId, selectedSlotId], () => {
   previewGeneration++;
+  bookingError.value = "";
+  bookingQuote.value = null;
   reschedulePreview.value = null;
   rescheduleAttempt.value = null;
 }, { flush: "sync" });
@@ -1040,10 +1068,30 @@ async function handlePrimaryAction() {
 
 async function loadBookingQuote() {
   if (!selectedSlotId.value || loadingQuote.value) return;
+  const generation = previewGeneration;
+  const uid = currentUser.value?.uid;
+  const isCurrent = () => props.modelValue && generation === previewGeneration && currentUser.value?.uid === uid;
+  const explicitNewTherapy = startNewTherapy.value;
   loadingQuote.value = true;
+  bookingError.value = "";
   try {
-    bookingQuote.value = await getBookingQuote(props.terapeutaId, selectedSlotId.value, props.terapiaId || "");
+    const quote = await getBookingQuote(props.terapeutaId, selectedSlotId.value, props.terapiaId || "", {
+      startNewTherapy: explicitNewTherapy,
+    });
+    if (!isCurrent()) return;
+    const mayReserve = !explicitNewTherapy || await verifyNewTherapyQuote(quote, uid);
+    if (!isCurrent()) return;
+    if (!mayReserve) {
+      bookingError.value = unavailableNewTherapyMessage;
+      return;
+    }
+    bookingQuote.value = quote;
   } catch (error) {
+    if (!isCurrent()) return;
+    if (isActiveTherapyLimitError(error)) {
+      bookingError.value = ACTIVE_THERAPY_LIMIT_MESSAGE;
+      return;
+    }
     window.dispatchEvent(new CustomEvent("api-error", {
       detail: {
         message: error?.message || "No pudimos preparar la cotización.",
@@ -1117,8 +1165,23 @@ async function submitAppointment() {
       });
     } else {
       const appointmentPatientUid = props.pacienteUid || currentUser.value.uid;
+      if (startNewTherapy.value) {
+        const generation = previewGeneration;
+        const uid = currentUser.value.uid;
+        const quote = bookingQuote.value;
+        // A quote from the new backend authorizes this intent; legacy first bookings
+        // still work if this is a fresh read with no existing active therapy.
+        const mayReserve = quote && await verifyNewTherapyQuote(quote, uid);
+        if (!props.modelValue || generation !== previewGeneration || currentUser.value?.uid !== uid) return;
+        if (!mayReserve) {
+          bookingError.value = unavailableNewTherapyMessage;
+          bookingQuote.value = null;
+          return;
+        }
+      }
       savedAppointment = await createAppointment({
         terapiaId: props.terapiaId || "",
+        ...(startNewTherapy.value ? { startNewTherapy: true } : {}),
         usuarioId: appointmentPatientUid,
         terapeutaId: props.terapeutaId,
         terapeutaNombre: props.terapeutaNombre,
@@ -1165,6 +1228,11 @@ async function submitAppointment() {
       router.push("/sesiones");
     }
   } catch (error) {
+    if (isActiveTherapyLimitError(error)) {
+      bookingQuote.value = null;
+      bookingError.value = ACTIVE_THERAPY_LIMIT_MESSAGE;
+      return;
+    }
     console.error("Error registrando cita:", error);
     window.dispatchEvent(
       new CustomEvent("api-error", {

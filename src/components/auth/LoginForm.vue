@@ -154,6 +154,8 @@ import { loginErrorMessage } from "@/utils/loginErrorMessage";
 import { safeReturnPath } from "@/utils/returnPath";
 import { useAppContextStore } from "@/store/appContext";
 import { getUserById } from "@/services/userService";
+import { getTherapiesByPatient } from "@/services/terapiaService";
+import { resolveSignedInDestination } from "@/utils/patientTherapyEntry";
 import {
   getPostAuthenticationRoute,
 } from "@/services/onboardingService";
@@ -247,10 +249,14 @@ async function routeAfterLogin(user) {
   await appContext.loadForUser(user.uid, { force: true });
   const onboardingRoute = getPostAuthenticationRoute(profile);
   const requestedRoute = router.currentRoute.value.query.redirect;
-  const target =
-    onboardingRoute === "/dashboard" && typeof requestedRoute === "string"
-      ? requestedRoute
-      : onboardingRoute;
+  const target = await resolveSignedInDestination({
+    defaultRoute: onboardingRoute,
+    requestedRoute,
+    isPatient: profile.accountStatus !== "suspended" &&
+      !appContext.isAdmin && appContext.hasPatientAccess && appContext.activeMode === "patient",
+    readTherapies: () => getTherapiesByPatient(user.uid, { fromServer: true }),
+  });
+  if (auth.currentUser?.uid !== user.uid) return;
 
   if (
     target.startsWith("/psicologo/") &&

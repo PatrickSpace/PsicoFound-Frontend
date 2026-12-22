@@ -201,6 +201,7 @@
     :terapeuta-id="selectedTherapist?.id"
     :terapeuta-nombre="selectedTherapist?.nombre"
     :allowed-slot-ids="selectedTherapist?.bookingSlotIds ?? null"
+    start-new-therapy
   />
 
   <v-dialog v-model="profileDialog" max-width="680">

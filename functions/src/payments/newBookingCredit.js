@@ -2,6 +2,8 @@
 const {FieldValue}=require("firebase-admin/firestore");
 const {rescheduleCreditEnabled,settleNewBookingWallet,classifyCreditDifference}=require("./rescheduleCredit");
 const {replaceAppointmentSummary,isOpenAppointment}=require("../appointments/appointmentDomain");
+const {MAX_ACTIVE_THERAPIES, activeTherapiesQuery, readActiveTherapyGuard,
+  markActiveTherapyAddition} = require("../therapy/activeTherapyLimit");
 const {reschedulePreviewEnabled}=require("./reschedulePenalty");
 
 const collection="reschedule_credit_demo_new_bookings";
@@ -40,13 +42,15 @@ async function settleNewBookingCredit(db,{id,uid,action,payment,config,now=Date.
     const therapy=(await tx.get(therapyRef)).data();
     const therapist=(await tx.get(db.doc(`therapists/${appointment.terapeutaId}`))).data();
     const owner=therapist?.setupVersion===1 && therapist.uid ? (await tx.get(db.doc(`users/${therapist.uid}`))).data():null;
-    const competingTherapies=!attempt.existingTherapy ? await tx.get(db.collection("terapias").where("pacienteUid","==",uid)) : null;
+    const capacityGuard = !attempt.existingTherapy ? await readActiveTherapyGuard(tx, db, uid) : null;
+    const competingTherapies = capacityGuard ? await tx.get(activeTherapiesQuery(db, uid)) : null;
+    const wouldExceedTherapyCapacity = (competingTherapies?.docs.length || 0) >= MAX_ACTIVE_THERAPIES;
     const existingAppointment=(await tx.get(appointmentRef)).data();
     const existingPayment=(await tx.get(paymentRef)).data();
     const ownsHold=slot?.status==="reschedule_qa_hold" && slot.rescheduleQaAttemptId===id;
     const validTherapy=attempt.existingTherapy ? Boolean(therapy && therapy.pacienteUid===uid && therapy.terapeutaId===appointment.terapeutaId &&
       therapy.estado==="activo" && !(therapy.citas || []).some(cita=>isOpenAppointment(cita.estado))) :
-      !therapy && !competingTherapies.docs.some(doc=>doc.data().estado==="activo");
+      !therapy && (attempt.startNewTherapy ? !wouldExceedTherapyCapacity : !competingTherapies.docs.length);
     const professionalReady=therapist && therapist.activo!==false &&
       (therapist.setupVersion!==1 || (owner && owner.accountStatus!=="suspended"));
     const stamp=FieldValue.serverTimestamp();
@@ -54,13 +58,14 @@ async function settleNewBookingCredit(db,{id,uid,action,payment,config,now=Date.
       professionalReady && !existingAppointment && !existingPayment;
     const reviewed=outcome.action==="confirm" && !confirm;
     if(reviewed) tx.set(db.doc(`reschedule_credit_demo_review/${id}_${payment.id}`),
-      {attemptId:id,paymentId:String(payment.id),reason:"reservation_inconsistent"});
+      {attemptId:id,paymentId:String(payment.id),reason:wouldExceedTherapyCapacity ? "active-therapy-limit" : "reservation_inconsistent"});
     tx.set(walletRef,settleNewBookingWallet(wallet,quote,confirm));
     if(ownsHold)tx.update(slotRef,{status:confirm?"booked":"available",rescheduleQaAttemptId:"",
       bookedBy:confirm?uid:"",appointmentId:confirm?appointment.id:"",updatedAt:stamp});
     const status=confirm?"confirmed":reviewed?"needs_review":action==="expire"?"expired":"released";
     tx.update(ref,{status,completedAt:stamp,...(confirm?{paymentId:outcome.paymentId}:{})});
     if(confirm){
+      markActiveTherapyAddition(tx, capacityGuard);
       tx.create(receiptRef,{operationId:id,synthetic:true,appointmentId:appointment.id});
       tx.create(appointmentRef,{...appointment,paymentStatus:"confirmed",createdAt:stamp,updatedAt:stamp});
       tx.set(therapyRef,{...(therapy || {...therapyBase,createdAt:stamp}),initialAppointmentId:therapy?.initialAppointmentId || attempt.firstAppointmentId,

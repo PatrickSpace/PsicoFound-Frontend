@@ -9,6 +9,7 @@ const {isOpenAppointment, replaceAppointmentSummary} = require("../appointments/
 const {FieldValue} = require("firebase-admin/firestore");
 const {HttpsError} = require("firebase-functions/v2/https");
 const {requireDocumentId} = require("./paymentRates");
+const {readStartNewTherapyIntent, activeTherapiesQuery} = require("../therapy/activeTherapyLimit");
 const {EXPLORATION, explorationEnabled, bookingStage} = require("../therapy/explorationStage");
 const {bookingOffersRef, offerForSlot} = require("./bookingOffers");
 const {automationConfig} = require("./mercadoPago");
@@ -187,6 +188,7 @@ async function getBookingQuote(request) {
     }
   }
   const therapyId = request.data.therapyId ? requireDocumentId(request.data.therapyId) : "";
+  const startNewTherapy = readStartNewTherapyIntent(request.data.startNewTherapy, therapyId);
   let therapySnapshot;
   if (therapyId) {
     therapySnapshot = await db.doc(`terapias/${therapyId}`).get();
@@ -195,10 +197,9 @@ async function getBookingQuote(request) {
         therapy.terapeutaId !== therapistId || therapy.estado !== "activo") {
       throw new HttpsError("permission-denied", "Esta terapia no está disponible para tu reserva.");
     }
-  } else if (explorationEnabled()) {
-    const active = await db.collection("terapias").where("pacienteUid", "==", request.auth.uid)
-        .where("estado", "==", "activo").limit(2).get();
-    if (active.size > 1) throw new HttpsError("failed-precondition", "Hay más de una terapia activa; solicita soporte.");
+  } else if (!startNewTherapy && explorationEnabled()) {
+    const active = await activeTherapiesQuery(db, request.auth.uid, 2).get();
+    if (active.docs.length > 1) throw new HttpsError("failed-precondition", "Selecciona la terapia para la que quieres reservar.");
     therapySnapshot = active.docs[0];
     if (therapySnapshot && therapySnapshot.data().terapeutaId !== therapistId) {
       throw new HttpsError("failed-precondition", "El profesional no corresponde a tu terapia activa.");
@@ -211,6 +212,7 @@ async function getBookingQuote(request) {
     quote = quoteNewBookingCredit(quote,wallet,request.auth.uid);
   }
   if (schedule) quote.schedule = schedule;
+  if (startNewTherapy) quote.startNewTherapySupported = true;
   return quote;
 }
 

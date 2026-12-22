@@ -21,6 +21,19 @@
     <v-main>
       <v-container class="survey-container" fluid>
         <ProductGuide />
+        <v-alert
+          v-if="therapyNotice"
+          class="survey-therapy-notice mb-3"
+          type="info"
+          variant="tonal"
+          role="status"
+          data-testid="survey-active-therapies"
+        >
+          {{ therapyNotice.message }}
+          <RouterLink :to="therapyNotice.to" class="font-weight-medium ml-1">
+            {{ therapyNotice.label }}
+          </RouterLink>
+        </v-alert>
         <ConversationalSurvey />
       </v-container>
     </v-main>
@@ -28,9 +41,37 @@
 </template>
 
 <script setup>
+import { computed, shallowRef, watch } from "vue";
+import { RouterLink } from "vue-router";
+import { useAuthStore } from "@/store/auth";
+import { useAppContextStore } from "@/store/appContext";
+import { getTherapiesByPatient } from "@/services/terapiaService";
+import { surveyTherapyNotice } from "@/utils/patientTherapyEntry";
 import ProductGuide from "@/components/onboarding/ProductGuide.vue";
 import MainLogo from "@/components/Common/MainLogo.vue";
 import ConversationalSurvey from "@/components/encuesta/ConversationalSurvey.vue";
+
+const authStore = useAuthStore();
+const appContext = useAppContextStore();
+const therapies = shallowRef([]);
+const therapyNotice = computed(() => surveyTherapyNotice(therapies.value));
+const patientUid = computed(() => {
+  const uid = authStore.currentUser?.uid;
+  return appContext.loadedForUid === uid && appContext.hasPatientAccess &&
+    appContext.activeMode === "patient" ? uid : "";
+});
+watch(patientUid, async (uid, _oldUid, onCleanup) => {
+  let current = true;
+  onCleanup(() => { current = false; });
+  therapies.value = [];
+  if (!uid) return;
+  try {
+    const results = await getTherapiesByPatient(uid, { fromServer: true });
+    if (current) therapies.value = results;
+  } catch {
+    // The notice is informational: a failed read should not prevent the survey.
+  }
+}, { immediate: true });
 </script>
 
 <style scoped>
@@ -42,6 +83,8 @@ import ConversationalSurvey from "@/components/encuesta/ConversationalSurvey.vue
   padding-top: 16px;
   padding-bottom: 16px;
 }
+
+.survey-therapy-notice { flex: none; }
 
 .survey-page {
   background: transparent !important;
