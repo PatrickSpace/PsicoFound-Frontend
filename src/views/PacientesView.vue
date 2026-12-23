@@ -183,9 +183,8 @@ import LayoutDefault from "@/components/Layout/Layoutmain.vue";
 import { useAuthStore } from "@/store/auth";
 import { useAppContextStore } from "@/store/appContext";
 import { getTherapistByUserUid } from "@/services/psicologoService";
-import { getPatientUsers, getProfileByUserId } from "@/services/userService";
+import { getProfileByUserId } from "@/services/userService";
 import {
-  getTherapiesByPatient,
   getTherapiesByTherapist,
 } from "@/services/terapiaService";
 import { getTherapySharedSummary } from "@/services/followupService";
@@ -253,7 +252,6 @@ watch(
 
 async function loadPatients() {
   const ticket = gate.next();
-  const selectedMode = appContext.activeMode;
   patients.value = [];
   if (!currentUser.value?.uid) {
     patients.value = [];
@@ -264,9 +262,7 @@ async function loadPatients() {
   errorMessage.value = "";
 
   try {
-    const loaded = selectedMode === "admin"
-      ? await loadAdminPatients()
-      : await loadTherapistPatients(currentUser.value.uid);
+    const loaded = await loadTherapistPatients(currentUser.value.uid);
     if (gate.isCurrent(ticket)) patients.value = loaded;
   } catch (error) {
     if (!gate.isCurrent(ticket)) return;
@@ -277,11 +273,6 @@ async function loadPatients() {
   } finally {
     if (gate.isCurrent(ticket)) loading.value = false;
   }
-}
-
-async function loadAdminPatients() {
-  const users = await getPatientUsers();
-  return Promise.all(users.map(buildPatientRow));
 }
 
 async function loadTherapistPatients(uid) {
@@ -337,34 +328,6 @@ async function loadTherapistPatients(uid) {
     }
     return patient;
   }));
-}
-
-async function buildPatientRow(user) {
-  const uid = user.id || user.uid;
-  const [profile, therapies] = await Promise.all([
-    getProfileByUserId(uid),
-    getTherapiesByPatient(uid),
-  ]);
-  const activeTherapy =
-    therapies.find(
-      (therapy) =>
-        (therapy.estado || "").toString().trim().toLowerCase() === "activo"
-    ) || null;
-
-  return {
-    uid,
-    nombre: user.nombre || user.displayName || user.email || "Paciente",
-    email: user.email || "",
-    profile,
-    topics: Array.isArray(profile?.temas) ? profile.temas : [],
-    therapies,
-    activeTherapy,
-    appointmentsCount: therapies.reduce(
-      (count, therapy) =>
-        count + (Array.isArray(therapy.citas) ? therapy.citas.length : 0),
-      0
-    ),
-  };
 }
 
 function openTherapy(item) {

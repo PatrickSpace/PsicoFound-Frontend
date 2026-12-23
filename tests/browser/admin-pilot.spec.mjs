@@ -2,13 +2,16 @@ import {test,expect} from '@playwright/test';
 import {adminAuth,adminFirestore} from '../helpers/admin-sdk.mjs';
 import {seedPatient,seedSlots,reserve,httpCall} from '../helpers/patient-http.mjs';
 import {password} from '../helpers/followup-fixtures.mjs';
+import {adminQaOrigin,adminQaUrl,adminLogin,adminSwitch} from '../helpers/admin-qa-origin.mjs';
 let db,app;
+test.skip(!adminQaOrigin,'Requires independent Lurems Admin running locally with the shared demo emulators. Set LUREMS_ADMIN_QA_ORIGIN.');
 test.use({timezoneId:'Asia/Tokyo'});
 test.beforeEach(async({context})=>{
  app=await seedPatient();db=adminFirestore.getFirestore(app);
  await context.route('**/*',route=>['127.0.0.1','localhost'].includes(new URL(route.request().url()).hostname)?route.continue():route.abort());
 });
 async function login(page,uid='review-admin',path='/admin/usuarios'){
+ if(path.startsWith('/admin/')||path==='/psicologos')return adminLogin(page,uid,password,path);
  await page.goto('/login');await page.getByRole('textbox',{name:'Correo',exact:true}).fill(`${uid}@example.test`);await page.getByRole('textbox',{name:'Contraseña',exact:true}).fill(password);await page.getByRole('button',{name:'Iniciar Sesión',exact:true}).click();await expect(page).not.toHaveURL(/\/login/);await page.goto(path);
 }
 async function choice(page,label,title){await page.getByRole('combobox',{name:label,exact:true}).locator('..').click();await page.getByRole('option',{name:title,exact:true}).click();}
@@ -21,17 +24,17 @@ async function retrySave(page,callable,button,dialog=page.getByRole('dialog')){
  await page.route(pattern,route=>route.abort());await button.click();await expect(dialog.locator('.v-alert.bg-error, .v-alert.text-error').first()).toBeVisible();
  await page.unroute(pattern);await button.evaluate(element=>{element.click();element.click();});
 }
-async function changeAccount(page,uid){await page.evaluate(async({uid,password})=>{const {auth}=await import(['/src/plugins/Firebase/firebase.js'][0]);const {signOut,signInWithEmailAndPassword}=await import(['/node_modules/.vite/deps/firebase_auth.js'][0]);await signOut(auth);await signInWithEmailAndPassword(auth,`${uid}@example.test`,password);},{uid,password});}
+async function changeAccount(page,uid){await adminSwitch(page,uid,password);}
 async function applicant(){return (await httpCall('C','submitPsychologistApplication',{professionalName:'Profesional C sintético',licenseNumber:'DECLARADA-C',country:'Perú',professionalSummary:'Solicitud ficticia para prueba de acceso',specialties:['Ansiedad'],approaches:['Humanista'],modalities:['Remoto']})).request.id;}
 async function freshPage(browser,uid,path){const context=await browser.newContext();await context.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());const page=await context.newPage();await login(page,uid,path);return {context,page};}
 
 test('admin permissions: direct routes denied; account and view changes clear open forms',async({page})=>{
- await login(page,'patient-b','/admin/usuarios');await expect(page).not.toHaveURL(/\/admin\//);await expect(page.getByRole('heading',{name:'Usuarios y permisos'})).toHaveCount(0);
- await changeAccount(page,'professional-a');await page.goto('/admin/conciliacion');await expect(page).not.toHaveURL(/\/admin\//);
- await changeAccount(page,'review-admin');await page.goto('/admin/usuarios');await page.getByRole('row').filter({hasText:'patient-b'}).getByRole('button',{name:'Editar usuario'}).click();await expect(page.getByRole('dialog')).toContainText('patient-b');
+ await login(page,'patient-b','/admin/usuarios');await expect(page.locator('.admin-error')).toBeVisible();await expect(page.getByRole('heading',{name:'Usuarios y permisos'})).toHaveCount(0);
+ await changeAccount(page,'professional-a');await page.goto(adminQaUrl('/admin/conciliacion'));await expect(page.locator('.admin-error')).toBeVisible();
+ await changeAccount(page,'review-admin');await page.goto(adminQaUrl('/admin/usuarios'));await page.getByRole('row').filter({hasText:'patient-b'}).getByRole('button',{name:'Editar usuario'}).click();await expect(page.getByRole('dialog')).toContainText('patient-b');
  await changeAccount(page,'patient-c');await expect(page.getByRole('dialog')).toHaveCount(0);await expect(page.locator('main')).not.toContainText('patient-b');
- await db.doc('users/review-admin').update({roles:['admin','patient']});await changeAccount(page,'review-admin');await page.goto('/admin/usuarios');await page.getByRole('row').filter({hasText:'patient-b'}).getByRole('button',{name:'Editar usuario'}).click();
- await page.evaluate(async()=>{const {useAppContextStore}=await import(['/src/store/appContext.js'][0]);useAppContextStore().setActiveMode('patient');});
+ await db.doc('users/review-admin').update({roles:['admin','patient']});await changeAccount(page,'review-admin');await page.goto(adminQaUrl('/admin/usuarios'));await page.getByRole('row').filter({hasText:'patient-b'}).getByRole('button',{name:'Editar usuario'}).click();
+ await db.doc('users/review-admin').update({roles:['patient'],rol:'patient'});
  await expect(page.getByRole('dialog')).toHaveCount(0);await expect(page.locator('main')).not.toContainText('patient-b');
 });
 
@@ -92,7 +95,7 @@ test('admin edits professional directory and deactivates access; role revocation
  await login(page,'review-admin','/psicologos');await page.getByRole('row').filter({hasText:'professional-a'}).getByRole('button',{name:'Editar profesional'}).click();const dialog=page.getByRole('dialog');await dialog.getByRole('textbox',{name:'Nombre profesional'}).fill('Profesional actualizado');await dialog.getByRole('combobox',{name:'Enfoques',exact:true}).fill('Humanista');await dialog.getByRole('combobox',{name:'Enfoques',exact:true}).press('Enter');await dialog.getByRole('checkbox',{name:'Confirmo la edición y el estado profesional'}).check();await retrySave(page,'updateProfessionalByAdmin',dialog.getByRole('button',{name:'Guardar profesional'}));await expect(dialog).toHaveCount(0);
  const other=await freshPage(browser,'professional-a','/configuracion');await expect(other.page.locator('main')).toContainText('Profesional actualizado');
  await page.getByRole('row').filter({hasText:'professional-a'}).getByRole('button',{name:'Editar profesional'}).click();await dialog.getByRole('checkbox',{name:'Perfil activo'}).uncheck();await dialog.getByRole('checkbox',{name:'Confirmo la edición y el estado profesional'}).check();await dialog.getByRole('button',{name:'Guardar profesional'}).click();await expect(dialog).toHaveCount(0);await other.page.goto('/psicologo/sesiones');await expect(other.page).not.toHaveURL(/\/psicologo\/sesiones/);await other.context.close();
- await page.goto('/admin/usuarios');await page.getByRole('row').filter({hasText:'patient-b'}).getByRole('button',{name:'Editar usuario'}).click();await db.doc('users/review-admin').update({roles:['patient'],rol:'patient'});await expect(dialog).toHaveCount(0);await expect(page.locator('main')).not.toContainText('patient-b');
+ await page.goto(adminQaUrl('/admin/usuarios'));await page.getByRole('row').filter({hasText:'patient-b'}).getByRole('button',{name:'Editar usuario'}).click();await db.doc('users/review-admin').update({roles:['patient'],rol:'patient'});await expect(dialog).toHaveCount(0);await expect(page.locator('main')).not.toContainText('patient-b');
 });
 
 test('admin delayed account-request response is discarded after changing the signed-in account',async({page})=>{
@@ -108,10 +111,10 @@ test('admin queues provide empty search/filter results and can reload without st
  await login(page);
  const queues=[['/admin/usuarios','Buscar por nombre, correo, UID o rol','No hay cuentas para estos filtros.'],['/psicologos','Buscar profesional, UID o especialidad','No hay profesionales para estos filtros.'],['/admin/solicitudes-psicologos','Buscar solicitante, correo o colegiatura','No hay solicitudes para estos filtros.'],['/admin/conciliacion','Buscar referencia, operación, paciente o profesional','No hay operaciones para estos filtros.'],['/admin/soporte','Buscar usuario, mensaje o referencia de pago','No hay solicitudes para estos filtros.']];
  for(const [path,label,message] of queues){
-  await page.goto(path);await page.getByRole('textbox',{name:label,exact:true}).fill('NO-MATCH-SYNTHETIC');await expect(page.locator('main')).toContainText(message);
+  await page.goto(adminQaUrl(path));await page.getByRole('textbox',{name:label,exact:true}).fill('NO-MATCH-SYNTHETIC');await expect(page.locator('main')).toContainText(message);
   await page.getByRole('button',{name:'Actualizar',exact:true}).click();await expect(page.getByRole('textbox',{name:label,exact:true})).toHaveValue('');await expect(page.getByRole('dialog')).toHaveCount(0);
  }
- await page.goto('/admin/cobros');await choice(page,'Estado','Inactivas');await expect(page.locator('main')).toContainText('No hay tarifas en este estado');await choice(page,'Estado','Activas');await expect(page.locator('.rate-card').first()).toBeVisible();await page.getByRole('button',{name:'Actualizar',exact:true}).click();await expect(page.locator('.rate-card').first()).toBeVisible();
+ await page.goto(adminQaUrl('/admin/cobros'));await choice(page,'Estado','Inactivas');await expect(page.locator('main')).toContainText('No hay tarifas en este estado');await choice(page,'Estado','Activas');await expect(page.locator('.rate-card').first()).toBeVisible();await page.getByRole('button',{name:'Actualizar',exact:true}).click();await expect(page.locator('.rate-card').first()).toBeVisible();
 });
 
 test('admin payment context has a retry and completed appointments never offer release actions',async({page})=>{

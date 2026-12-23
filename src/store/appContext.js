@@ -69,13 +69,6 @@ export const useAppContextStore = defineStore("appContext", () => {
       });
     }
 
-    if (isAdmin.value) {
-      modes.push({
-        value: "admin",
-        label: "Admin",
-        icon: "mdi-shield-account-outline",
-      });
-    }
 
     return modes;
   });
@@ -155,7 +148,7 @@ export const useAppContextStore = defineStore("appContext", () => {
   function setActiveMode(mode) {
     const nextMode = availableModes.value.some((item) => item.value === mode)
       ? mode
-      : availableModes.value[0]?.value || "patient";
+      : availableModes.value[0]?.value || (isAdmin.value ? "" : "patient");
 
     activeMode.value = nextMode;
     localStorage.setItem(MODE_STORAGE_KEY, nextMode);
@@ -171,7 +164,7 @@ export const useAppContextStore = defineStore("appContext", () => {
     setActiveMode(
       hasPsychologistAccess.value && !hasPatientAccess.value
         ? "psychologist"
-        : modes[0] || "patient"
+        : modes[0] || (isAdmin.value ? "" : "patient")
     );
   }
 

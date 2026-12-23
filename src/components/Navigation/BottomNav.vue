@@ -53,18 +53,6 @@ const appContext = useAppContextStore();
 const route = useRoute();
 const isOverflowOpen = ref(false);
 
-const adminRequestsItem = {
-  name: "Solic.",
-  icon: "mdi-account-clock-outline",
-  link: "/admin/solicitudes-psicologos",
-};
-
-const adminUsersItem = {
-  name: "Usuarios",
-  icon: "mdi-account-cog-outline",
-  link: "/admin/usuarios",
-};
-
 const navigationByMode = {
   patient: [
     { name: "Inicio", icon: "mdi-view-dashboard-outline", link: "/dashboard" },
@@ -97,21 +85,10 @@ const navigationByMode = {
     },
     { name: "Herram.", icon: "mdi-tools", link: "/herramientas" },
   ],
-  admin: [
-    { name: "Operaciones", icon: "mdi-view-dashboard-outline", link: "/admin/operaciones" },
-    adminRequestsItem,
-    adminUsersItem,
-    { name: "Documentos legales", icon: "mdi-file-document-edit-outline", link: "/admin/documentos-legales" },
-    { name: "Cobros", icon: "mdi-cash-multiple", link: "/admin/cobros" },
-    { name: "Conciliación", icon: "mdi-receipt-text-check", link: "/admin/conciliacion" },
-    { name: "Alertas", icon: "mdi-alert-circle-outline", link: "/admin/alertas" },
-    { name: "Soporte", icon: "mdi-message-alert-outline", link: "/admin/soporte" },
-    { name: "Psicólogos", icon: "mdi-account-heart", link: "/psicologos" },
-  ],
 };
 
 const items = computed(
-  () => navigationByMode[appContext.activeMode] || navigationByMode.patient
+  () => navigationByMode[appContext.activeMode] || []
 );
 
 const primaryItems = computed(() => items.value.slice(0, 3));

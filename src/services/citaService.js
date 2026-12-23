@@ -11,7 +11,7 @@ const functions = getFunctions(
 
 function currentMode() {
   const mode = useAppContextStore().activeMode;
-  return ["patient", "psychologist", "admin"].includes(mode)
+  return ["patient", "psychologist"].includes(mode)
     ? mode
     : "patient";
 }

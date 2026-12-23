@@ -73,12 +73,9 @@ test("REV-PAC-04B: full Lima cycle, all roles and preserved legacy slot", async 
   await logout(page);
   await login(page, "review-admin", "/terapiadetail?id=b-active");
   await expect(page).not.toHaveURL(/terapiadetail/);
-  await page.goto("/admin/conciliacion");
-  await page.getByRole("button", {name: "Revisar operación"}).click();
-  await expect(page.getByRole("dialog")).toContainText("2099-01-15 · 23:30 · hora de Lima · Perú");
-  await expect(page.getByRole("dialog")).not.toContainText("Resumen compartido");
-  await page.getByRole("dialog").getByRole("button", {name: "Cerrar", exact: true}).click();
-  await logout(page);
+  await expect(page).toHaveURL(/administracion/);
+  await expect(page.getByRole("link", {name: "Ir a Lurems Admin"})).toHaveAttribute("href", "https://lurems-admin.web.app");
+  await page.getByRole("button", {name: "Volver al ingreso"}).click();
   await login(page);
   await page.getByRole("button", {name: "Notificaciones", exact: true}).click();
   await expect(page.getByText(/Cita confirmada · 2099-01-15 · 23:30 · hora de Lima/)).toBeVisible();

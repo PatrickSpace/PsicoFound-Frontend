@@ -563,7 +563,7 @@ function validateMeetingUrl(value) {
 
 const isRemote = computed(() => normalizeModalidad(form.modalidad) === "remoto");
 const canEditMeetingLink = computed(() =>
-  ["psychologist", "admin"].includes(appContext.activeMode)
+  appContext.activeMode === "psychologist"
 );
 const showAvailabilityPicker = computed(() => !canEditMeetingLink.value);
 const appointmentDialogTitle = computed(() => {

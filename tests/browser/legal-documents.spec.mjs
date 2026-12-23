@@ -2,12 +2,14 @@ import {test,expect} from '@playwright/test';
 import {adminFirestore} from '../helpers/admin-sdk.mjs';
 import {seedPatient,httpCall} from '../helpers/patient-http.mjs';
 import {password} from '../helpers/followup-fixtures.mjs';
+import {adminQaOrigin,adminLogin,adminSwitch,adminQaUrl} from '../helpers/admin-qa-origin.mjs';
 let db;
 test.beforeEach(async({context})=>{
  db=adminFirestore.getFirestore(await seedPatient());
  await context.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
 });
 async function login(page,uid='review-admin',path='/admin/documentos-legales'){
+ if(path.startsWith('/admin/'))return adminLogin(page,uid,password,path);
  await page.goto('/login');await page.getByRole('textbox',{name:'Correo',exact:true}).fill(`${uid}@example.test`);await page.getByRole('textbox',{name:'Contraseña',exact:true}).fill(password);await page.getByRole('button',{name:'Iniciar Sesión',exact:true}).click();await expect(page).not.toHaveURL(/\/login/);await page.goto(path);
 }
 async function publish(page,version,terms,privacy){
@@ -21,6 +23,7 @@ async function publish(page,version,terms,privacy){
  await dialog.getByRole('checkbox').check();await dialog.getByRole('button',{name:'Confirmar publicación',exact:true}).click();await expect(dialog).toBeHidden();await expect(page.getByText(`Versión ${version} publicada. Las versiones anteriores se conservan.`)).toBeVisible();
 }
 test('legal admin publishes both documents, creates a new version, and public history preserves original text',async({page},info)=>{
+ test.skip(!adminQaOrigin,'Requires separate Admin QA origin.');
  await login(page);
  await publish(page,'browser-legal-v1','Términos versión original\nTexto de prueba <script>alert(1)</script>','Privacidad versión original');
  await page.getByRole('button',{name:'Crear nueva versión',exact:true}).last().click();
@@ -39,12 +42,12 @@ test('legal admin publishes both documents, creates a new version, and public hi
  expect((await db.collection('legal_releases').get()).size).toBe(2);
 });
 test('legal admin draft is private, recoverable after reload, and unavailable to patients',async({page})=>{
+ test.skip(!adminQaOrigin,'Requires separate Admin QA origin.');
  await login(page);await page.getByRole('button',{name:'Nuevo borrador',exact:true}).click();
  await page.getByRole('textbox',{name:'Identificador de versión'}).fill('incomplete');await page.getByRole('tab',{name:'Privacidad',exact:true}).click();await page.getByRole('textbox',{name:'Contenido de política de privacidad'}).fill('');await page.getByRole('button',{name:'Guardar borrador',exact:true}).click();await expect(page.getByText('Borrador guardado. Todavía no es público.')).toBeVisible();await expect(page.getByRole('button',{name:'Publicar versión',exact:true})).toBeDisabled();
  await page.reload();await page.getByRole('button',{name:'Editar borrador'}).click();await expect(page.getByRole('textbox',{name:'Identificador de versión'})).toHaveValue('incomplete');
  await page.goto('/terminos?version=incomplete');await expect(page.getByRole('alert')).toContainText('No pudimos cargar esta versión');
- await page.goto('/');await page.evaluate(async()=>{const {auth}=await import(['/src/plugins/Firebase/firebase.js'][0]);const {signOut}=await import(['/node_modules/.vite/deps/firebase_auth.js'][0]);await signOut(auth);});
- await login(page,'patient-b');await expect(page.getByRole('heading',{name:'Documentos legales',exact:true})).toHaveCount(0);await expect(page).not.toHaveURL(/\/admin\/documentos-legales/);
+ await page.goto(adminQaUrl('/admin/documentos-legales'));await adminSwitch(page,'patient-b',password);await expect(page.getByRole('heading',{name:'Documentos legales',exact:true})).toHaveCount(0);await expect(page.locator('.admin-error')).toBeVisible();
 });
 test('published legal documents are accessible before login and linked to registration',async({page})=>{
  await httpCall('review-admin','saveLegalDraft',{id:'public-one',version:'public-v1',termsText:'Términos públicos',privacyText:'Privacidad pública',expectedRevision:0});

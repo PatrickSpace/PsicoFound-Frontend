@@ -5,7 +5,6 @@ import { installChunkRecovery } from "@/utils/chunkRecovery";
 import { installNavigationFeedback } from "@/composables/useNavigationFeedback";
 const InicioencuestaView = () => import("@/views/encuesta/InicioEncuestaView.vue");
 const EncuestaView = () => import("@/views/encuesta/EncuestaView.vue");
-const PsicologosView = () => import("@/views/PsicologosView.vue");
 const PacientesView = () => import("@/views/PacientesView.vue");
 const HomeView = () => import("@/views/Auth/HomeView.vue");
 const DasboardView = () => import("@/views/mainviews/DashboardView.vue");
@@ -21,21 +20,19 @@ const HerramientasView = () => import("@/views/mainviews/HerramientasView.vue");
 const ConfiguracionView = () => import("@/views/mainviews/ConfiguracionView.vue");
 const TerapiaDetailView = () => import("@/views/terapias/TerapiaDetailView.vue");
 const PsicologoSesionesView = () => import("@/views/psicologo/PsicologoSesionesView.vue");
-const PsychologistRequestsView = () => import("@/views/admin/PsychologistRequestsView.vue");
-const UsersAdminView = () => import("@/views/admin/UsersAdminView.vue");
-const PaymentRatesView = () => import("@/views/admin/PaymentRatesView.vue");
-const SupportRequestsView = () => import("@/views/admin/SupportRequestsView.vue");
-const PaymentOperationsView = () => import("@/views/admin/PaymentOperationsView.vue");
-const OperationalAlertsView = () => import("@/views/admin/OperationalAlertsView.vue");
 const OnboardingEntryView = () => import("@/views/onboarding/OnboardingEntryView.vue");
 const PatientOnboardingView = () => import("@/views/onboarding/PatientOnboardingView.vue");
 const PsychologistOnboardingView = () => import("@/views/onboarding/PsychologistOnboardingView.vue");
 const PsychologistPendingView = () => import("@/views/onboarding/PsychologistPendingView.vue");
 import { useAppContextStore } from "@/store/appContext";
+import { shouldRouteToAdmin, ADMIN_MOVED_PATH } from "@/utils/adminPortal";
 
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes: [
+    { path: ADMIN_MOVED_PATH, name: "admin-moved", component: () => import("@/views/Auth/AdminMovedView.vue"), meta: { public: true } },
+    { path: "/admin/:pathMatch(.*)*", redirect: ADMIN_MOVED_PATH },
+    { path: "/psicologos", redirect: ADMIN_MOVED_PATH },
     {
       path: "/cuenta-suspendida", name: "suspended-account",
       component: () => import("@/views/Auth/SuspendedAccountView.vue"),
@@ -45,12 +42,6 @@ const router = createRouter({
       name: "privacy",
       component: () => import("@/views/legal/PublicLegalView.vue"),
       meta: { public: true, legalDocument: true, legalKind: "privacy" },
-    },
-    {
-      path: "/admin/documentos-legales",
-      name: "admin-legal-documents",
-      component: () => import("@/views/admin/LegalDocumentsView.vue"),
-      meta: { modes: ["admin"] },
     },
 
     {
@@ -80,12 +71,6 @@ const router = createRouter({
       path: "/encuesta",
       name: "encuesta",
       component: EncuestaView,
-    },
-    {
-      path: "/psicologos",
-      name: "psicologos",
-      component: PsicologosView,
-      meta: { modes: ["admin"] },
     },
     {
       path: "/pacientes",
@@ -175,7 +160,7 @@ const router = createRouter({
       path: "/configuracion",
       name: "configuracion",
       component: ConfiguracionView,
-      meta: { modes: ["patient", "psychologist", "admin"] },
+      meta: { modes: ["patient", "psychologist"] },
     },
     {
       path: "/terapiadetail",
@@ -188,48 +173,6 @@ const router = createRouter({
       name: "psicologo-sesiones",
       component: PsicologoSesionesView,
       meta: { modes: ["psychologist"] },
-    },
-    {
-      path: "/admin/operaciones",
-      name: "admin-operations-center",
-      component: () => import("@/views/admin/OperationsCenterView.vue"),
-      meta: { modes: ["admin"] },
-    },
-    {
-      path: "/admin/solicitudes-psicologos",
-      name: "admin-psychologist-requests",
-      component: PsychologistRequestsView,
-      meta: { modes: ["admin"] },
-    },
-    {
-      path: "/admin/usuarios",
-      name: "admin-users",
-      component: UsersAdminView,
-      meta: { modes: ["admin"] },
-    },
-    {
-      path: "/admin/cobros",
-      name: "admin-payment-rates",
-      component: PaymentRatesView,
-      meta: { modes: ["admin"] },
-    },
-    {
-      path: "/admin/soporte",
-      name: "admin-support-requests",
-      component: SupportRequestsView,
-      meta: { modes: ["admin"] },
-    },
-    {
-      path: "/admin/conciliacion",
-      name: "admin-payment-operations",
-      component: PaymentOperationsView,
-      meta: { modes: ["admin"] },
-    },
-    {
-      path: "/admin/alertas",
-      name: "admin-operational-alerts",
-      component: OperationalAlertsView,
-      meta: { modes: ["admin"] },
     },
  
 ]});
@@ -244,7 +187,7 @@ router.beforeEach(async (to) => {
   // Legal documents must remain readable before login or email verification.
   if (to.meta.legalDocument) return;
   // The landing page needs neither identity nor protected resources.
-  if (to.name === "home") return;
+  if (to.name === "home" || to.name === "admin-moved") return;
   const authStore = useAuthStore();
   await authStore.initAuth();
   const user = authStore.currentUser;
@@ -266,6 +209,7 @@ router.beforeEach(async (to) => {
       if (to.name === "suspended-account") return;
       return "/cuenta-suspendida";
     }
+    if (shouldRouteToAdmin(profile) && !to.meta.emailVerification) return ADMIN_MOVED_PATH;
     if (to.name === "suspended-account") return "/configuracion";
   }
 
@@ -367,9 +311,7 @@ function defaultRouteForMode(mode) {
     return "/psicologo/sesiones";
   }
 
-  if (mode === "admin") {
-    return "/admin/operaciones";
-  }
+  if (!mode) return ADMIN_MOVED_PATH;
 
   return "/dashboard";
 }

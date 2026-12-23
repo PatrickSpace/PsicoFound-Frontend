@@ -115,18 +115,6 @@ watch(isCollapsed, (value) => {
   window.localStorage.setItem(DRAWER_STORAGE_KEY, String(value));
 });
 
-const adminRequestsItem = {
-  name: "Solicitudes",
-  icon: "mdi-account-clock-outline",
-  link: "/admin/solicitudes-psicologos",
-};
-
-const adminUsersItem = {
-  name: "Usuarios",
-  icon: "mdi-account-cog-outline",
-  link: "/admin/usuarios",
-};
-
 const navigationByMode = {
   patient: [
     { name: "Home", icon: "mdi-view-dashboard-outline", link: "/dashboard" },
@@ -163,21 +151,10 @@ const navigationByMode = {
       link: "/herramientas",
     },
   ],
-  admin: [
-    { name: "Operaciones", icon: "mdi-view-dashboard-outline", link: "/admin/operaciones" },
-    adminRequestsItem,
-    adminUsersItem,
-    { name: "Documentos legales", icon: "mdi-file-document-edit-outline", link: "/admin/documentos-legales" },
-    { name: "Cobros y tarifas", icon: "mdi-cash-multiple", link: "/admin/cobros" },
-    { name: "Conciliación", icon: "mdi-receipt-text-check", link: "/admin/conciliacion" },
-    { name: "Alertas", icon: "mdi-alert-circle-outline", link: "/admin/alertas" },
-    { name: "Soporte", icon: "mdi-message-alert-outline", link: "/admin/soporte" },
-    { name: "Psicólogos", icon: "mdi-account-heart", link: "/psicologos" },
-  ],
 };
 
 const items = computed(
-  () => navigationByMode[appContext.activeMode] || navigationByMode.patient
+  () => navigationByMode[appContext.activeMode] || []
 );
 </script>
 

@@ -73,7 +73,7 @@
             </v-card-title>
             <v-card-text>
               <v-divider class="mb-4"></v-divider>
-              <div v-if="!isAdminMode" class="d-flex flex-column ga-3 mb-4">
+              <div class="d-flex flex-column ga-3 mb-4">
                 <v-btn class="pf-btn-secondary" :to="followupRoute('/progreso')">Objetivos de esta terapia</v-btn>
                 <v-btn v-if="isPsychologistMode" class="pf-btn-secondary" :to="followupRoute('/herramientas')">Ejercicios de esta terapia</v-btn>
                 <v-btn class="pf-btn-secondary" :to="followupRoute('/historial')">Historial terapéutico</v-btn>
@@ -258,7 +258,6 @@ const normalizedTherapyStatus = computed(() => therapyStatus.value.code);
 
 const isPatientMode = computed(() => appContext.activeMode === "patient");
 const isPsychologistMode = computed(() => appContext.activeMode === "psychologist");
-const isAdminMode = computed(() => appContext.activeMode === "admin");
 const canCreateAppointment = computed(
   () => isPatientMode.value && normalizedTherapyStatus.value === "activo"
 );
@@ -361,10 +360,6 @@ async function loadTherapyForActiveMode(therapyId, uid, selectedMode) {
 
   if (!selectedTherapy) {
     return null;
-  }
-
-  if (selectedMode === "admin") {
-    return selectedTherapy;
   }
 
   if (selectedMode === "psychologist") {

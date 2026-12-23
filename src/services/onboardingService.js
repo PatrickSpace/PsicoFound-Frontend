@@ -1,5 +1,6 @@
 import { getFunctions, httpsCallable } from "firebase/functions";
 import { app } from "@/plugins/Firebase/firebase";
+import { shouldRouteToAdmin, ADMIN_MOVED_PATH } from "@/utils/adminPortal";
 
 const FUNCTIONS_REGION = "southamerica-east1";
 const functions = getFunctions(app, FUNCTIONS_REGION);
@@ -60,6 +61,7 @@ export function getBlockingOnboardingRoute(profile = {}) {
 }
 
 export function getPostAuthenticationRoute(profile = {}) {
+  if (shouldRouteToAdmin(profile)) return ADMIN_MOVED_PATH;
   const blockingRoute = getBlockingOnboardingRoute(profile);
 
   if (blockingRoute) {

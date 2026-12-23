@@ -58,7 +58,7 @@ const appContext = useAppContextStore();
 const router = useRouter();
 const route = useRoute();
 const authStore = useAuthStore();
-watch(() => Boolean(authStore.currentUser) || ["/registro", "/onboarding", "/configuracion", "/admin/documentos-legales", "/terminos", "/privacidad"].includes(route.path), needed => {
+watch(() => Boolean(authStore.currentUser) || ["/registro", "/onboarding", "/configuracion", "/terminos", "/privacidad"].includes(route.path), needed => {
   stopLegalDocuments?.();
   stopLegalDocuments = needed ? watchPublishedLegalDocuments() : null;
 }, { immediate: true });
@@ -70,7 +70,7 @@ watch(() => [legalConfig.version, legalConfig.termsUrl, legalConfig.privacyUrl],
   if (!previous?.[0] || current.every((value, index) => value === previous[index])) return;
   if (!authStore.currentUser || !hasPublishedLegalDocuments.value ||
       !appContext.userProfile || route.meta.public || route.meta.emailVerification ||
-      route.path.startsWith("/admin") || appContext.userProfile.accountStatus === "suspended") return;
+      route.name === "admin-moved" || appContext.userProfile.accountStatus === "suspended") return;
   const accepted = appContext.userProfile.legalAcceptance;
   if (!accepted?.acceptedAt || ["version", "termsUrl", "privacyUrl"].some(key => accepted[key] !== legalConfig[key])) {
     router.replace({path: "/registro", query: {redirect: route.fullPath}});
