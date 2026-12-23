@@ -1,0 +1,7 @@
+# Lurems Admin
+Frontend administrativo independiente; utiliza los servicios administrativos autorizados existentes de PsicoFound. No contiene rutas públicas de pacientes ni psicólogos, ni registro de perfiles. Antes de montar módulos verifica usuario con correo confirmado y perfil admin vigente leído del servidor. Firebase mantiene la autorización servidor-side; no se otorgan roles por estar en este sitio. Las restricciones y App Check existentes deben mantenerse.
+
+- Desarrollo: npm run build:admin (usa la configuración Firebase pública habitual).
+- Hosting: configuración exclusiva firebase.admin.json, sitio lurems-admin, proyecto psicosaas-3c819. Desplegar solo este Hosting: firebase deploy --only hosting:lurems-admin --config firebase.admin.json --project psicosaas-3c819. No ejecutar un despliegue general.
+- Módulos actuales: operaciones, usuarios y permisos, directorio/solicitudes de psicólogos, soporte y solicitudes de privacidad, conciliación y devoluciones, cobros, alertas y documentos legales.
+- #17: esta separación de interfaz no activa la eliminación real ni la nueva política de cancelación/reembolso; el flujo específico requiere implementación y QA separado. Baja temporal: usuario elige conservar saldo o devolverlo; eliminación definitiva: devolución del saldo tras penalidades. Online <24h 30%; presencial <48h 100%; en ambos casos antes o al límite no hay penalidad. El psicólogo recibe penalidad menos comisión de pasarela. No se ejecutan operaciones reales en pruebas.

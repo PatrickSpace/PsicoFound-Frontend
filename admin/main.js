@@ -1,0 +1,12 @@
+import { createApp } from "vue";
+import { createPinia } from "pinia";
+import Root from "../src/admin/AdminRoot.vue";
+import router from "../src/admin/router";
+import vuetify, { applyDesignTokenCssVars } from "../src/plugins/vuetify";
+import "../src/assets/main.css";
+import "../src/assets/cards.css";
+import "../src/assets/buttons.css";
+import "../src/assets/forms.css";
+import "../src/assets/overlays.css";
+applyDesignTokenCssVars();
+createApp(Root).use(createPinia()).use(router).use(vuetify).mount("#app");

@@ -47,3 +47,5 @@ skills-lock.json
 /output/
 /.playwright-cli/
 /playwright-report/
+
+/dist-admin/
