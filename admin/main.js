@@ -1,5 +1,6 @@
 import { createApp } from "vue";
 import { createPinia } from "pinia";
+import { es } from "vuetify/locale";
 import Root from "../src/admin/AdminRoot.vue";
 import router from "../src/admin/router";
 import vuetify, { applyDesignTokenCssVars } from "../src/plugins/vuetify";
@@ -8,5 +9,8 @@ import "../src/assets/cards.css";
 import "../src/assets/buttons.css";
 import "../src/assets/forms.css";
 import "../src/assets/overlays.css";
+import "../src/admin/crm-theme.css";
 applyDesignTokenCssVars();
+vuetify.locale.messages.value={...vuetify.locale.messages.value,es};
+vuetify.locale.current.value="es";
 createApp(Root).use(createPinia()).use(router).use(vuetify).mount("#app");

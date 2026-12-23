@@ -9,6 +9,8 @@ export default defineConfig({
   plugins: [vue()],
   resolve: { alias: [
     { find: "@/components/Layout/Layoutmain.vue", replacement: local("./src/admin/AdminLayout.vue") },
+    { find: /^@\/services\/adminService(?:\.js)?$/, replacement: local("./src/admin/adminService.js") },
+    { find: /^@\/services\/paymentService(?:\.js)?$/, replacement: local("./src/admin/paymentService.js") },
     { find: "@", replacement: local("./src") }
   ] },
   build: {outDir: local("./dist-admin"), emptyOutDir:true, sourcemap:false}
