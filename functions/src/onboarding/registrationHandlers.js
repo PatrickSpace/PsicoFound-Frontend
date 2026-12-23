@@ -1,7 +1,6 @@
 /* eslint-disable max-len */
 const firestoreAdmin = require("firebase-admin/firestore");
 const {FieldValue} = require("firebase-admin/firestore");
-const {requireAdmin: requireAdminTransaction, audit} = require("../accounts/adminHandlers");
 const logger = require("firebase-functions/logger");
 const {HttpsError} = require("firebase-functions/v2/https");
 const {assertEligible, hasCurrentConsent, legalPolicy, readLegalPolicy, requireVerifiedEmail} = require("../accounts/accessPolicy");
@@ -12,8 +11,6 @@ const PATIENT_ROLE = "patient";
 const PSYCHOLOGIST_ROLE = "psychologist";
 const ADMIN_ROLES = ["admin", "psicofound-admin"];
 const REGISTRATION_INTENTS = ["patient", "psychologist"];
-const DEFAULT_THERAPIST_GRADIENT =
-  "linear-gradient(to bottom right, #45A99A, #72CBBF)";
 
 async function finalizeRegistration(request) {
   const auth = requireAuth(request);
@@ -212,151 +209,6 @@ async function submitPsychologistApplication(request) {
     },
     nextRoute: "/onboarding/psicologo/pendiente",
   };
-}
-
-async function reviewPsychologistApplication(request) {
-  const auth = requireAuth(request);
-  const data = request.data || {};
-  const requestId = cleanText(data.requestId, 160);
-  const action = cleanText(data.action, 20).toLowerCase();
-  const rejectionReason = cleanText(data.rejectionReason, 800);
-
-  if (!requestId || requestId.includes("/") || !["approve", "reject"].includes(action) || action === "reject" && !rejectionReason) {
-    throw new HttpsError(
-        "invalid-argument",
-        "La solicitud o la accion no son validas.",
-    );
-  }
-
-  const db = firestoreAdmin.getFirestore();
-  const applicationRef = db.collection("psychologist_requests").doc(requestId);
-  const therapistRef = db.collection("therapists").doc();
-  let result = null;
-
-  await db.runTransaction(async (transaction) => {
-    await requireAdminTransaction(transaction, db, auth);
-    const applicationSnapshot = await transaction.get(applicationRef);
-
-    if (!applicationSnapshot.exists) {
-      throw new HttpsError("not-found", "La solicitud no existe.");
-    }
-
-    const application = applicationSnapshot.data();
-
-    if (!application.userUid) {
-      throw new HttpsError(
-          "failed-precondition",
-          "La solicitud no tiene un usuario asociado.",
-      );
-    }
-
-    const status = normalizeProfessionalStatus(application.status);
-    const userRef = db.collection("users").doc(application.userUid);
-    const userSnapshot = await transaction.get(userRef);
-    const user = userSnapshot.data() || {};
-    const now = FieldValue.serverTimestamp();
-
-    if (!userSnapshot.exists || user.latestPsychologistRequestId && user.latestPsychologistRequestId !== requestId) {
-      throw new HttpsError("failed-precondition", "La solicitud no corresponde al proceso vigente del usuario.");
-    }
-    const desired = action === "approve" ? "approved" : "rejected";
-    if (status !== "pending") {
-      if (status === desired && (desired === "approved" || application.rejectionReason === rejectionReason)) {
-        return result = {status, ...(application.therapistId ? {therapistId: application.therapistId} : {})};
-      }
-      throw new HttpsError("failed-precondition", "La solicitud ya fue decidida. Actualiza la lista.");
-    }
-    const profiles = await transaction.get(db.collection("therapists").where("uid", "==", application.userUid));
-    if (action === "approve" && (!profiles.empty || user.professionalProfileId)) {
-      throw new HttpsError("failed-precondition", "Ya existe un perfil profesional; revisa su consistencia sin duplicarlo.");
-    }
-    audit(transaction, db, auth.uid, application.userUid, "professional_application_reviewed", {requestId, status: desired});
-    if (action === "approve") {
-      if (status === "approved" && application.therapistId) {
-        result = {
-          status: "approved",
-          therapistId: application.therapistId,
-        };
-        return;
-      }
-
-      const roles = normalizeRoles(user.roles, user.independentProfiles ? null : user.rol);
-      const approvedRoles = Array.from(new Set([
-        ...roles, ...(user.independentProfiles === true ? [] : [PATIENT_ROLE]), PSYCHOLOGIST_ROLE,
-      ]));
-
-      transaction.set(therapistRef, {
-        uid: application.userUid,
-        nombre: application.professionalName || application.userName || "",
-        avatar: "",
-        description: application.professionalSummary || "",
-        mensaje: application.motivation || "",
-        direccion: application.practiceLocation || "",
-        especialidades: application.specialties || [],
-        enfoques: application.approaches || [],
-        genero: application.gender || "",
-        edad: null,
-        modalidades: application.modalities || [],
-        licenseNumber: application.licenseNumber || "",
-        country: application.country || "",
-        yearsExperience: application.yearsExperience || 0,
-        gradient: DEFAULT_THERAPIST_GRADIENT,
-        activo: true,
-        setupVersion: 1,
-        acceptingBookings: false,
-        bookingSettingsVersion: 0,
-        createdAt: now,
-        updatedAt: now,
-      });
-      transaction.set(
-          userRef,
-          {
-            roles: approvedRoles,
-            rol: getLegacyRole(approvedRoles, user.independentProfiles === true),
-            professionalAccessStatus: "approved",
-            professionalProfileId: therapistRef.id,
-            updatedAt: now,
-          },
-          {merge: true},
-      );
-      transaction.update(applicationRef, {
-        status: "approved",
-        therapistId: therapistRef.id,
-        reviewedBy: auth.uid,
-        reviewedAt: now,
-        updatedAt: now,
-      });
-      result = {status: "approved", therapistId: therapistRef.id};
-      return;
-    }
-
-    if (status === "approved") {
-      throw new HttpsError(
-          "failed-precondition",
-          "Una solicitud aprobada no puede rechazarse.",
-      );
-    }
-
-    transaction.set(
-        userRef,
-        {
-          professionalAccessStatus: "rejected",
-          updatedAt: now,
-        },
-        {merge: true},
-    );
-    transaction.update(applicationRef, {
-      status: "rejected",
-      rejectionReason,
-      reviewedBy: auth.uid,
-      reviewedAt: now,
-      updatedAt: now,
-    });
-    result = {status: "rejected"};
-  });
-
-  logger.info("Psychologist application reviewed", {action});
-  return result;
 }
 
 function requireAuth(request) {
@@ -586,10 +438,6 @@ module.exports = {
         "Intenta continuar nuevamente.",
   ),
   normalizeRegistrationIntent,
-  reviewPsychologistApplication: safeCallable(
-      reviewPsychologistApplication,
-      "No pudimos actualizar la solicitud profesional. Intenta nuevamente.",
-  ),
   sanitizePatientProfile,
   sanitizeProfessionalApplication,
   sanitizeLegalAcceptance,

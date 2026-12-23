@@ -4,7 +4,7 @@ import {adminFirestore} from './admin-sdk.mjs';
 const require = createRequire(import.meta.url);
 const {expireOperation} = require('../../functions/src/payments/paymentOperationHandlers');
 const {applyProviderPayment} = require('../../functions/src/payments/paymentAutomation');
-const {ensureChecklist, syncSource} = require('../../functions/src/operations/adminTasks');
+const {ensureChecklist, syncSource} = require('../../functions/src/operations/taskProjection');
 export async function seedOperationsReview() {
   const app = await seedPatient(); const db = adminFirestore.getFirestore(app); await seedSlots(db);
   const expired = (await reserve('review-ten', 'ops-review-expired')).appointmentId;

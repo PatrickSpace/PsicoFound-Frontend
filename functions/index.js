@@ -34,7 +34,6 @@ const {
 } = require("./src/accounts/accountHandlers");
 const {
   createSupportRequest,
-  respondSupportRequest,
 } = require("./src/support/supportHandlers");
 const {setGlobalOptions} = require("firebase-functions/v2");
 const {onCall} = require("./src/operations/callable");
@@ -43,9 +42,7 @@ const {flushAffiliateRegistrations} = require("./src/onboarding/affiliateRegistr
 const AFFILIATE_BRIDGE_SECRET = defineSecret("AFFILIATE_BRIDGE_SECRET");
 const {onSchedule} = require("firebase-functions/v2/scheduler");
 const {suspendInactiveAccounts} = require("./src/accounts/accountLifecycle");
-const {
-  diagnoseAccountDeletion, authorizeAccountDeletion, executeAccountDeletion,
-} = require("./src/accounts/privacyHandlers");
+
 const {
   resetProfileChatConversation,
   confirmProfileSummary,
@@ -58,7 +55,6 @@ const {
   getRecommendedTherapists,
 } = require("./src/matching/recommendTherapists");
 const {
-  savePaymentRate,
   setPsychologistPaymentRate,
   managePsychologistBookingOffers,
 } = require("./src/payments/paymentRateHandlers");
@@ -66,18 +62,12 @@ const {
   getBookingQuote,
   markPaymentSubmitted,
   requestPaymentRefundReview,
-  reviewPaymentOperation,
-  expirePaymentReservation, recordProfessionalTransfer,
 } = require("./src/payments/paymentOperationHandlers");
 const {
   completePatientOnboarding,
   finalizeRegistration,
-  reviewPsychologistApplication,
   submitPsychologistApplication,
 } = require("./src/onboarding/registrationHandlers");
-const {
-  acknowledgeOperationalAlert,
-} = require("./src/operations/operationalAlerts");
 
 admin.initializeApp();
 
@@ -165,19 +155,6 @@ exports.submitPsychologistApplication = onCall(
     submitPsychologistApplication,
 );
 
-exports.reviewPsychologistApplication = onCall(
-    {
-      minInstances: 0,
-      timeoutSeconds: 30,
-    },
-    reviewPsychologistApplication,
-);
-
-exports.savePaymentRate = onCall(
-    {minInstances: 0, timeoutSeconds: 20},
-    savePaymentRate,
-);
-
 exports.setPsychologistPaymentRate = onCall(
     {minInstances: 0, timeoutSeconds: 20},
     setPsychologistPaymentRate,
@@ -194,14 +171,6 @@ exports.markPaymentSubmitted = onCall(
 exports.requestPaymentRefundReview = onCall(
     {minInstances: 0, timeoutSeconds: 20},
     requestPaymentRefundReview,
-);
-exports.reviewPaymentOperation = onCall(
-    {minInstances: 0, timeoutSeconds: 20},
-    reviewPaymentOperation,
-);
-exports.acknowledgeOperationalAlert = onCall(
-    {minInstances: 0, timeoutSeconds: 20},
-    acknowledgeOperationalAlert,
 );
 
 exports.manageAvailability = onCall(manageAvailability);
@@ -265,48 +234,15 @@ exports.createSupportRequest = onCall(
     {minInstances: 0, timeoutSeconds: 20},
     createSupportRequest,
 );
-exports.respondSupportRequest = onCall(
-    {minInstances: 0, timeoutSeconds: 20},
-    respondSupportRequest,
-);
-
-exports.diagnoseAccountDeletion = onCall(diagnoseAccountDeletion);
-exports.authorizeAccountDeletion = onCall(authorizeAccountDeletion);
-exports.executeAccountDeletion = onCall(
-    {timeoutSeconds: 120}, executeAccountDeletion,
-);
-
-exports.expirePaymentReservation = onCall(expirePaymentReservation);
-exports.recordProfessionalTransfer = onCall(recordProfessionalTransfer);
-
-const {
-  updateUserByAdmin, updateProfessionalByAdmin,
-  getAdministrativeAccountRequests, getPaymentOperationContext,
-} = require("./src/accounts/adminHandlers");
-exports.updateUserByAdmin = onCall(updateUserByAdmin);
-exports.updateProfessionalByAdmin = onCall(updateProfessionalByAdmin);
-exports.getAdministrativeAccountRequests =
-  onCall(getAdministrativeAccountRequests);
-exports.getPaymentOperationContext = onCall(getPaymentOperationContext);
-
-const {
-  saveLegalDraft, publishLegalDraft,
-} = require("./src/accounts/legalHandlers");
-exports.saveLegalDraft = onCall(
-    {minInstances: 0, timeoutSeconds: 30}, saveLegalDraft,
-);
-exports.publishLegalDraft = onCall(
-    {minInstances: 0, timeoutSeconds: 30}, publishLegalDraft,
-);
 
 exports.getPatientCareGuide = onCall({minInstances: 0}, getPatientCareGuide);
 exports.savePatientCareGuide = onCall({minInstances: 0}, savePatientCareGuide);
 
 // Production operates without a payment-provider connection. Expiry and admin tasks are autonomous.
 const {getFirestore: operationalDb} = require("firebase-admin/firestore");
-const {onDocumentWritten} = require("firebase-functions/v2/firestore");
+
 const {runPaymentMaintenance} = require("./src/payments/paymentAutomation");
-const {getAdminOperationsOverview, updateAdminTask, getAdminTaskHistory, getAdminAffectedAppointments, syncSource} = require("./src/operations/adminTasks");
+
 exports.maintainPaymentReservations = onSchedule({schedule: "every 1 minutes", timeZone: "America/Lima", minInstances: 0, maxInstances: 1, concurrency: 1, timeoutSeconds: 540}, async () => {
   // Demo-only extension; the established production maintenance path remains identical.
   if (require("./src/payments/rescheduleCredit").rescheduleCreditEnabled() &&
@@ -315,26 +251,5 @@ exports.maintainPaymentReservations = onSchedule({schedule: "every 1 minutes", t
   }
   return runPaymentMaintenance(operationalDb(), null, null);
 });
-exports.getAdminOperationsOverview = onCall({minInstances: 0, timeoutSeconds: 30}, getAdminOperationsOverview);
-exports.updateAdminTask = onCall({minInstances: 0, timeoutSeconds: 20}, updateAdminTask);
-exports.getAdminTaskHistory = onCall({minInstances: 0, timeoutSeconds: 20}, getAdminTaskHistory);
-exports.getAdminAffectedAppointments = onCall({minInstances: 0, timeoutSeconds: 20}, getAdminAffectedAppointments);
-for (const collection of ["payment_operations", "professional_obligations", "support_requests", "operational_alerts", "therapists", "account_requests", "psychologist_requests"]) {
-  const name = `syncTasks_${collection}`;
-  exports[name] = onDocumentWritten({document: `${collection}/{id}`, minInstances: 0, maxInstances: 3, concurrency: 5, retry: true}, (event) => syncSource(operationalDb(), collection, event.params.id));
-}
-exports.syncTasks_professionalAccount = onDocumentWritten({document: "users/{uid}", minInstances: 0, maxInstances: 3, concurrency: 5, retry: true}, async (event) => {
-  const before = event.data.before.data() || {}; const after = event.data.after.data() || {};
-  if (before.accountStatus === after.accountStatus && event.data.before.exists === event.data.after.exists) return;
-  const profiles = await operationalDb().collection("therapists").where("uid", "==", event.params.uid).get();
-  for (const doc of profiles.docs) await syncSource(operationalDb(), "therapists", doc.id);
-});
-exports.syncTasks_appointment = onDocumentWritten({document: "citas/{id}", minInstances: 0, maxInstances: 3, concurrency: 5, retry: true}, async (event) => {
-  const ids = new Set([event.data.before.data()?.terapeutaId, event.data.after.data()?.terapeutaId].filter(Boolean));
-  for (const id of ids) await syncSource(operationalDb(), "therapists", id);
-});
-exports.recordProfessionalRecovery = onCall({minInstances: 0, timeoutSeconds: 20}, require("./src/payments/paymentOperationHandlers").recordProfessionalRecovery);
-
-exports.cancelAdminReservation = onCall({minInstances: 0, timeoutSeconds: 30}, require("./src/appointments/appointmentHandlers").cancelAdminReservation);
 
 exports.refreshOwnPaymentReservation = onCall({minInstances: 0, timeoutSeconds: 20}, require("./src/payments/paymentAutomation").refreshOwnPaymentReservation);

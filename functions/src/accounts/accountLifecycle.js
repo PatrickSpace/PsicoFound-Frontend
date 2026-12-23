@@ -7,7 +7,7 @@ const INACTIVITY_PAGE_SIZE = 200;
 const authAdmin = require("firebase-admin/auth");
 const {HttpsError} = require("firebase-functions/v2/https");
 const logger = require("firebase-functions/logger");
-const {rolesOf} = require("./adminHandlers");
+const {rolesOf} = require("./rolesOf");
 
 function millis(value) {
   if (value == null) return 0;

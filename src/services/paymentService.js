@@ -1,6 +1,6 @@
 import { watchPagedQuery } from "./pagedQuery";
 import {
-  collection, doc, getDocs, limit, onSnapshot, orderBy, query, where, startAfter,
+  collection, doc, onSnapshot, orderBy, query, where,
 } from "firebase/firestore";
 import { getFunctions, httpsCallable } from "firebase/functions";
 import { app } from "@/plugins/Firebase/firebase";
@@ -9,15 +9,12 @@ import { db } from "@/plugins/Firebase/firestore";
 const functions = getFunctions(
   app, import.meta.env.VITE_FIREBASE_FUNCTIONS_REGION || "southamerica-east1"
 );
-const saveRateCallable = httpsCallable(functions, "savePaymentRate");
 const selectRateCallable = httpsCallable(functions, "setPsychologistPaymentRate");
 const quoteCallable = httpsCallable(functions, "getBookingQuote");
 const submittedCallable = httpsCallable(functions, "markPaymentSubmitted");
 const refundCallable = httpsCallable(functions, "requestPaymentRefundReview");
 
-export function newPaymentRateId() {
-  return doc(collection(db, "payment_rates")).id;
-}
+
 
 export function watchPaymentRates(onData, onError) {
   return onSnapshot(collection(db, "payment_rates"), (snapshot) => {
@@ -32,25 +29,14 @@ export function watchTherapistRate(therapistId, onData, onError) {
   }, onError);
 }
 
-export async function savePaymentRate(data) {
-  const result = await saveRateCallable(data);
-  return result.data;
-}
+
 
 export async function setPsychologistPaymentRate(data) {
   const result = await selectRateCallable(data);
   return result.data;
 }
 
-export async function getPaymentRateHistory(rateId, cursor = null) {
-  const snapshot = await getDocs(query(
-    collection(db, "payment_rates", rateId, "versions"),
-    orderBy("version", "desc"),
-    ...(cursor ? [startAfter(cursor)] : []),
-    limit(20)
-  ));
-  return {items: snapshot.docs.map((item) => ({ id: item.id, ...item.data() })), cursor: snapshot.docs.at(-1), hasMore: snapshot.size === 20};
-}
+
 
 export async function getBookingQuote(therapistId, availabilitySlotId = "", therapyId = "", { startNewTherapy = false } = {}) {
   const response = await quoteCallable({

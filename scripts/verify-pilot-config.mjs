@@ -4,7 +4,7 @@ import {createRequire} from 'node:module';
 import {createHash} from 'node:crypto';
 const require = createRequire(import.meta.url);
 const {eligibilityPolicy, legalPolicy} = require('../functions/src/accounts/accessPolicy');
-const {privacyPolicy} = require('../functions/src/accounts/privacyHandlers');
+const {privacyPolicy} = require('../functions/src/accounts/privacyPolicy');
 const {commercialPolicy} = require('../functions/src/payments/commercialPolicy');
 const {assertProviderApproved} = require('../functions/src/ai/providerPolicy');
 const {appCheckOptions} = require('../functions/src/operations/appCheckPolicy');

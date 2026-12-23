@@ -8,7 +8,7 @@ const {automationConfig, providerClient, checkoutUrl, verifySignature, validateP
 const {loadAppointmentContext, syncAppointmentPaymentStatus, releaseContext, releaseReservation, receiptRef, paymentEvent, expireOperation} = require("./paymentOperationHandlers");
 const {buildCheckoutPreference} = require("./checkoutPreference");
 const {isOpenAppointment, replaceAppointmentSummary} = require("../appointments/appointmentDomain");
-const {operationalException, bootstrapTasks, ensureChecklist, reopenDueChecklist} = require("../operations/adminTasks");
+const {operationalException, bootstrapTasks, ensureChecklist, reopenDueChecklist} = require("../operations/taskProjection");
 
 async function createCheckout(db, uid, operationId, config, client, clock = Date.now) {
   const ref = db.doc(`payment_operations/${operationId}`);

@@ -1,0 +1,3 @@
+# Separación de Lurems Admin
+
+Los endpoints exclusivos (31) se mantienen en [LuremsAdmin](https://github.com/PatrickSpace/LuremsAdmin). El registro, reservas, pagos de pacientes, controles de roles y proyecciones compartidas siguen aquí. No cambiar nombres, región ni eventos. Para QA aislada, instalar dependencias de ambos repositorios y ejecutar `LUREMS_ADMIN_FUNCTIONS_DIR=/ruta/LuremsAdmin/functions npm run test:admin`. No se copian archivos de entorno. La publicación default en producción queda bloqueada hasta verificar que las 31 funciones pertenezcan al codebase `lurems-admin`. La migración de Firebase necesita autorización y verificación independientes; no borrar endpoints.

@@ -4,9 +4,6 @@ const {FieldValue} = require("firebase-admin/firestore");
 const {HttpsError} = require("firebase-functions/v2/https");
 
 const CATEGORIES = new Set(["error", "sugerencia", "comentario"]);
-const {requireAdmin} = require("../accounts/adminHandlers");
-const {createHash} = require("node:crypto");
-const STATUSES = new Set(["open", "in_progress", "resolved"]);
 
 function cleanText(value, max, required = false) {
   const result = typeof value === "string" ? value.trim() : "";
@@ -76,49 +73,6 @@ async function createSupportRequest(request) {
   });
 }
 
-async function respondSupportRequest(request) {
-  const data = request.data || {};
-  const supportRequestId = cleanText(data.supportRequestId, 220, true);
-  const status = cleanText(data.status, 30, true).toLowerCase();
-  const response = cleanText(data.response, 1200, status === "resolved");
-  if (!STATUSES.has(status)) {
-    throw new HttpsError("invalid-argument", "Selecciona un estado válido.");
-  }
-  if (supportRequestId.includes("/")) throw new HttpsError("invalid-argument", "Solicitud inválida.");
-  const db = firestoreAdmin.getFirestore();
-  const ref = db.doc(`support_requests/${supportRequestId}`);
-  const actionId = requestId(data.requestId);
-  const hash = createHash("sha256").update(JSON.stringify({status, response, version: data.expectedVersion})).digest("hex");
-  return db.runTransaction(async (transaction) => {
-    await requireAdmin(transaction, db, request.auth);
-    const current = (await transaction.get(ref)).data();
-    if (!current) throw new HttpsError("not-found", "La solicitud no existe.");
-    const previous = (current.responses || []).find((entry) => entry.requestId === actionId);
-    if (previous) {
-      if (previous.hash !== hash || previous.authorUid !== request.auth.uid) throw new HttpsError("already-exists", "Reintento con datos diferentes.");
-      return {id: supportRequestId, status: current.status};
-    }
-    if (!Number.isSafeInteger(data.expectedVersion) || data.expectedVersion !== (current.version || 0)) throw new HttpsError("aborted", "Otra persona actualizó la solicitud. Cierra y vuelve a revisar.");
-    const transitions = {open: ["in_progress", "resolved"], in_progress: ["in_progress", "resolved"], resolved: ["in_progress"]};
-    if (!(transitions[current.status] || []).includes(status) || !response) throw new HttpsError("failed-precondition", "Escribe una respuesta y selecciona una transición válida; una resuelta puede reabrirse.");
-    const version = (current.version || 0) + 1;
-    const now = FieldValue.serverTimestamp();
-    transaction.update(ref, {
-      status, version,
-      responses: [...(current.responses || []), {message: response, authorUid: request.auth.uid, createdAt: new Date().toISOString(), status, requestId: actionId, hash}],
-      updatedBy: request.auth.uid, updatedAt: now,
-    });
-    transaction.create(db.doc(`notifications/support_${supportRequestId}_${version}`), {
-      recipientUid: current.requesterUid, actorUid: request.auth.uid,
-      type: "support_updated", title: "Tu solicitud de soporte fue actualizada",
-      message: response, route: "/configuracion?support=1", readAt: null,
-      metadata: {supportRequestId, status}, createdAt: now,
-    });
-    return {id: supportRequestId, status, version};
-  });
-}
-
 module.exports = {
   createSupportRequest,
-  respondSupportRequest,
 };

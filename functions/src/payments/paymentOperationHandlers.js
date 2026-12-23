@@ -4,7 +4,7 @@ const {assertReceptionAllowed, commercialRateReady, usableSlots} = require("../o
 const {assertFutureSlot} = require("../appointments/appointmentDomain");
 const {wallParts, DEFAULT_TIME_ZONE} = require("../appointments/schedulePolicy.mjs");
 const firestoreAdmin = require("firebase-admin/firestore");
-const {commercialPolicy, snapshotPolicy, fingerprint, obligationAmounts} = require("./commercialPolicy");
+const {commercialPolicy, snapshotPolicy, fingerprint} = require("./commercialPolicy");
 const {isOpenAppointment, replaceAppointmentSummary} = require("../appointments/appointmentDomain");
 const {FieldValue} = require("firebase-admin/firestore");
 const {HttpsError} = require("firebase-functions/v2/https");
@@ -331,80 +331,6 @@ function releaseReservation(transaction, context, slot, status, now) {
     transaction.update(slot.ref, {status: "available", bookedBy: "", appointmentId: "", updatedAt: now});
   }
 }
-async function reviewPaymentOperation(request) {
-  const auth = requireAuth(request);
-  const data = request.data || {};
-  const operationId = requireDocumentId(data.operationId);
-  const nextStatus = cleanText(data.status, 40, true);
-  const providerReference = cleanText(data.providerReference, 180);
-  const note = cleanText(data.note, 600);
-  const db = firestoreAdmin.getFirestore();
-  const ref = db.doc(`payment_operations/${operationId}`);
-  return db.runTransaction(async (transaction) => {
-    await requireOperator(db, auth, transaction);
-    const operation = (await transaction.get(ref)).data();
-    if (!operation) throw new HttpsError("not-found", "La operación no existe.");
-    if (operation.status === nextStatus && operation.providerReference === providerReference) return {operationId, status: nextStatus};
-    assertPaymentTransition(operation.status, nextStatus);
-    const policy = snapshotPolicy(operation.rateSnapshot?.commercialPolicy);
-    const financial = ["confirmed", "refunded"].includes(nextStatus);
-    if (financial && !providerReference) throw new HttpsError("invalid-argument", "Registra la referencia verificable del proveedor.");
-    const receipt = financial ? receiptRef(db, policy, nextStatus === "confirmed" ? "payment" : "refund", providerReference) : null;
-    const existingReceipt = receipt ? (await transaction.get(receipt)).data() : null;
-    if (existingReceipt && existingReceipt.operationId !== operationId) {
-      throw new HttpsError("already-exists", "Esta referencia del proveedor ya acredita otra operación.");
-    }
-    // A reviewed refund cannot replace the original payment receipt with a different payment.
-    if (nextStatus === "confirmed" && operation.paymentReference && operation.paymentReference !== providerReference) {
-      throw new HttpsError("failed-precondition", "Conserva la referencia del pago original.");
-    }
-    const context = await loadAppointmentContext(transaction, db, operation);
-    if (!context?.therapy) throw new HttpsError("failed-precondition", "La reserva requiere revisión de consistencia.");
-    if (nextStatus === "confirmed" && context.appointment.estado === "cancelada") {
-      throw new HttpsError("failed-precondition", "No se puede acreditar una reserva cerrada.");
-    }
-    const release = nextStatus === "rejected" || nextStatus === "refunded" && isOpenAppointment(context.appointment.estado);
-    const slot = release ? await releaseContext(transaction, db, context) : null;
-    const obligationRef = db.doc(`professional_obligations/${operationId}`);
-    const obligation = (await transaction.get(obligationRef)).data();
-    const patient = await transaction.get(db.doc(`users/${operation.patientUid}`));
-    const now = FieldValue.serverTimestamp();
-    if (patient.exists) transaction.update(patient.ref, {lastActivityAt: now});
-    if (receipt && !existingReceipt) transaction.create(receipt, {operationId, kind: nextStatus, createdAt: now});
-    transaction.create(db.collection("payment_audit").doc(), {operationId, actorUid: auth.uid, previousStatus: operation.status, status: nextStatus, providerReference, note, createdAt: now});
-    transaction.update(ref, {
-      status: nextStatus, providerReference, ...(nextStatus === "confirmed" ? {paymentReference: providerReference} : {}),
-      reconciliationNote: note, reconciledBy: auth.uid, reconciledAt: now, updatedAt: now,
-    });
-    if (release) releaseReservation(transaction, context, slot, nextStatus, now);
-    else syncAppointmentPaymentStatus(transaction, context, nextStatus, now);
-    if (nextStatus === "confirmed") {
-      const amounts = obligationAmounts(operation);
-      transaction.set(obligationRef, {
-        operationId, therapistId: operation.therapistId, patientUid: operation.patientUid,
-        currency: operation.currency, ...amounts, paidMinor: obligation?.paidMinor || 0,
-        pendingMinor: Math.max(0, amounts.calculatedMinor - (obligation?.paidMinor || 0)),
-        status: (obligation?.paidMinor || 0) >= amounts.calculatedMinor ? "settled" : "pending",
-        policy, createdAt: obligation?.createdAt || now, updatedAt: now,
-      });
-    } else if (nextStatus === "refunded" && obligation) {
-      transaction.update(obligationRef, {pendingMinor: 0,
-        status: obligation.paidMinor > 0 ? "recovery_review" : "void",
-        recoveryReviewMinor: obligation.paidMinor || 0, updatedAt: now});
-    }
-    paymentEvent(transaction, db, operationId, operation, nextStatus, auth.uid, now);
-    return {operationId, status: nextStatus};
-  });
-}
-
-async function expirePaymentReservation(request) {
-  const auth = requireAuth(request);
-  const db = firestoreAdmin.getFirestore();
-  await requireOperator(db, auth);
-  const result = await expireOperation(db, requireDocumentId(request.data?.operationId), auth.uid, cleanText(request.data?.note, 600));
-  if (result.skipped) throw new HttpsError("failed-precondition", "La operación no tiene un plazo vencido o ya no admite vencimiento.");
-  return result;
-}
 
 // Shared transaction for the scheduler and the explicit administrator command.
 async function expireOperation(db, operationId, actorUid = "system:expiry", note = "Vencimiento automático") {
@@ -430,78 +356,21 @@ async function expireOperation(db, operationId, actorUid = "system:expiry", note
     return {operationId, status: "expired"};
   });
 }
-async function recordProfessionalTransfer(request) {
-  const auth = requireAuth(request);
-  const operationId = requireDocumentId(request.data?.operationId);
-  const reference = cleanText(request.data?.transferReference, 180, true);
-  const amountMinor = request.data?.amountMinor;
-  const currency = cleanText(request.data?.currency, 3, true);
-  if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0) throw new HttpsError("invalid-argument", "Importe de transferencia inválido.");
-  const db = firestoreAdmin.getFirestore();
-  return db.runTransaction(async (transaction) => {
-    await requireOperator(db, auth, transaction);
-    const ref = db.doc(`professional_obligations/${operationId}`);
-    const obligation = (await transaction.get(ref)).data();
-    if (!obligation) throw new HttpsError("failed-precondition", "No existe obligación conciliada.");
-    const policy = snapshotPolicy(obligation.policy);
-    const transferRef = db.doc(`professional_transfers/${fingerprint({merchant: policy.merchantAccount, reference})}`);
-    const previous = (await transaction.get(transferRef)).data();
-    if (previous) {
-      if (previous.operationId !== operationId || previous.amountMinor !== amountMinor || previous.currency !== currency) {
-        throw new HttpsError("already-exists", "La referencia de transferencia ya fue registrada con otros datos.");
-      }
-      return {transferId: transferRef.id, recorded: true};
-    }
-    // Reading the payment serializes transfers against refund and cancellation.
-    const payment = (await transaction.get(db.doc(`payment_operations/${operationId}`))).data();
-    if (payment?.status !== "confirmed" || obligation.status !== "pending" ||
-        amountMinor > obligation.pendingMinor || currency !== obligation.currency) {
-      throw new HttpsError("failed-precondition", "La obligación no admite esta transferencia.");
-    }
-    const professional = (await transaction.get(db.doc(`therapists/${obligation.therapistId}`))).data();
-    const owner = professional?.uid ? await transaction.get(db.doc(`users/${professional.uid}`)) : null;
-    const now = FieldValue.serverTimestamp();
-    if (owner?.exists) transaction.update(owner.ref, {lastActivityAt: now});
-    transaction.create(transferRef, {operationId, therapistId: obligation.therapistId, amountMinor, currency,
-      transferReference: reference, recordedBy: auth.uid, createdAt: now});
-    transaction.update(ref, {paidMinor: obligation.paidMinor + amountMinor, pendingMinor: obligation.pendingMinor - amountMinor,
-      status: obligation.pendingMinor === amountMinor ? "settled" : "pending", updatedAt: now});
-    return {transferId: transferRef.id, recorded: true};
-  });
-}
-module.exports = {assertPaymentTransition, getBookingQuote, markPaymentSubmitted, quoteFromRate, resolveBookingQuote, quoteStageContext,
-  requestPaymentRefundReview, reviewPaymentOperation, expirePaymentReservation, recordProfessionalTransfer,
-  expireOperation, requireOperator, loadAppointmentContext, syncAppointmentPaymentStatus, releaseContext, releaseReservation, receiptRef, paymentEvent};
 
-// Records an externally verified recovery after a refund; never initiates a transfer.
-async function recordProfessionalRecovery(request) {
-  const auth = requireAuth(request);
-  const operationId = requireDocumentId(request.data?.operationId);
-  const reference = cleanText(request.data?.transferReference, 180, true);
-  const amountMinor = request.data?.amountMinor;
-  const currency = cleanText(request.data?.currency, 3, true);
-  if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0) throw new HttpsError("invalid-argument", "Importe de recuperación inválido.");
-  const db = firestoreAdmin.getFirestore();
-  return db.runTransaction(async (tx) => {
-    await requireOperator(db, auth, tx);
-    const ref = db.doc(`professional_obligations/${operationId}`);
-    const obligation = (await tx.get(ref)).data();
-    const payment = (await tx.get(db.doc(`payment_operations/${operationId}`))).data();
-    if (!obligation) throw new HttpsError("not-found", "No existe la obligación.");
-    const policy = snapshotPolicy(obligation.policy);
-    const recoveryRef = receiptRef(db, policy, "professional_recovery", reference);
-    const previous = (await tx.get(recoveryRef)).data();
-    if (previous) {
-      if (previous.operationId !== operationId || previous.amountMinor !== amountMinor || previous.currency !== currency) throw new HttpsError("already-exists", "La referencia ya se registró con otros datos.");
-      return {recorded: true};
-    }
-    if (payment?.status !== "refunded" || obligation.status !== "recovery_review" || amountMinor > obligation.recoveryReviewMinor || currency !== obligation.currency) throw new HttpsError("failed-precondition", "La obligación no admite esta recuperación.");
-    const now = FieldValue.serverTimestamp();
-    tx.create(recoveryRef, {operationId, kind: "professional_recovery", amountMinor, currency, reference, createdAt: now});
-    tx.update(ref, {recoveredMinor: (obligation.recoveredMinor || 0) + amountMinor, recoveryReviewMinor: obligation.recoveryReviewMinor - amountMinor,
-      status: obligation.recoveryReviewMinor === amountMinor ? "recovered" : "recovery_review", updatedAt: now});
-    tx.create(db.collection("payment_audit").doc(), {operationId, actorUid: auth.uid, status: "professional_recovery", providerReference: reference, note: `Recuperación externa registrada: ${amountMinor} ${currency}`, createdAt: now});
-    return {recorded: true};
-  });
-}
-module.exports.recordProfessionalRecovery = recordProfessionalRecovery;
+module.exports = {
+  assertPaymentTransition,
+  getBookingQuote,
+  markPaymentSubmitted,
+  quoteFromRate,
+  resolveBookingQuote,
+  quoteStageContext,
+  requestPaymentRefundReview,
+  expireOperation,
+  requireOperator,
+  loadAppointmentContext,
+  syncAppointmentPaymentStatus,
+  releaseContext,
+  releaseReservation,
+  receiptRef,
+  paymentEvent,
+};

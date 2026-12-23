@@ -1,10 +1,6 @@
 /* eslint-disable max-len */
-const {getFirestore, FieldValue, FieldPath, Timestamp} = require("firebase-admin/firestore");
-const {HttpsError} = require("firebase-functions/v2/https");
-const {requireAdmin} = require("../accounts/adminHandlers");
-const {requireDocumentId} = require("../payments/paymentRates");
+const {FieldValue, FieldPath, Timestamp} = require("firebase-admin/firestore");
 const {fingerprint} = require("../payments/commercialPolicy");
-const {automationConfig} = require("../payments/mercadoPago");
 
 const CHECKLIST = [
   ["payment_setup", "Revisar cobros y conciliación", "Verificar tarifas, cuenta de destino, enlaces de pago y comprobantes. Registrar la revisión de pagos y devoluciones con evidencia.", "/admin/conciliacion", 30],
@@ -123,74 +119,6 @@ async function bootstrapTasks(db) {
   return SOURCES.every((source) => state[`${source}Done`]);
 }
 
-async function getAdminOperationsOverview(request) {
-  const db = getFirestore();
-  await db.runTransaction((tx) => requireAdmin(tx, db, request.auth));
-  await ensureChecklist(db);
-  const health = (await db.doc("operations_health/payments").get()).data() || {};
-  const backfill = (await db.doc("operations_health/task_backfill").get()).data() || {};
-  let config; let configurationError = false;
-  try {
-    config = automationConfig();
-  } catch {
-    configurationError = true;
-  }
-  return {automationEnabled: Boolean(config), mode: config?.mode || "disabled", configurationError,
-    lastRun: health.lastRun?.toDate?.().toISOString() || null, expiredLastRun: health.expiredLastRun || 0,
-    lastProviderSuccess: health.lastProviderSuccess?.toDate?.().toISOString() || null,
-    backfillComplete: SOURCES.every((source) => backfill[`${source}Done`])};
-}
-async function updateAdminTask(request) {
-  const db = getFirestore(); const data = request.data || {};
-  const id = requireDocumentId(data.taskId);
-  const note = typeof data.note === "string" ? data.note.trim() : "";
-  if (!note || note.length > 1200 || !["open", "in_progress", "blocked", "resolved"].includes(data.status)) throw new HttpsError("invalid-argument", "Escribe una nota y un estado válido.");
-  const ref = db.doc(`admin_tasks/${id}`);
-  return db.runTransaction(async (tx) => {
-    await requireAdmin(tx, db, request.auth);
-    const task = (await tx.get(ref)).data();
-    if (!task) throw new HttpsError("not-found", "La tarea no existe.");
-    if (task.status === "resolved" && !["checklist", "exception"].includes(task.kind)) throw new HttpsError("failed-precondition", "El caso ya se resolvió. Reábrelo desde su pantalla de origen si corresponde.");
-    if (data.expectedVersion !== task.version) throw new HttpsError("aborted", "La tarea cambió. Revisa la versión actual.");
-    if (data.status === "resolved" && !["checklist", "exception"].includes(task.kind)) throw new HttpsError("failed-precondition", "Resuelve el caso desde su pantalla de origen. La tarea se cerrará automáticamente.");
-    if (data.status === "resolved" && task.kind === "exception" && note.length < 20) throw new HttpsError("invalid-argument", "Registra la decisión y la referencia verificable de su resolución.");
-    const now = FieldValue.serverTimestamp();
-    const version = task.version + 1;
-    tx.update(ref, {status: data.status, assignedTo: data.assignToMe ? request.auth.uid : task.assignedTo || "", lastNote: note,
-      version, updatedAt: now, updatedBy: request.auth.uid, resolvedAt: data.status === "resolved" ? now : null,
-      ...(task.kind === "checklist" && data.status === "resolved" ? {reviewAt: Timestamp.fromMillis(Date.now() + task.reviewDays * 86400000)} : {})});
-    tx.create(ref.collection("history").doc(), {actorUid: request.auth.uid, action: data.status, note, version, createdAt: now});
-    return {taskId: id, version};
-  });
-}
-async function getAdminTaskHistory(request) {
-  const db = getFirestore();
-  await db.runTransaction((tx) => requireAdmin(tx, db, request.auth));
-  const ref = db.collection(`admin_tasks/${requireDocumentId(request.data?.taskId)}/history`);
-  let query = ref.orderBy("createdAt", "desc").orderBy(FieldPath.documentId(), "desc").limit(20);
-  if (request.data?.cursor) {
-    const cursor = await ref.doc(requireDocumentId(request.data.cursor)).get();
-    if (cursor.exists) query = query.startAfter(cursor);
-  }
-  const page = await query.get();
-  return {items: page.docs.map((doc) => ({id: doc.id, ...doc.data(), createdAt: doc.data().createdAt?.toDate?.().toISOString() || null})), cursor: page.docs.at(-1)?.id || null, hasMore: page.size === 20};
-}
-async function getAdminAffectedAppointments(request) {
-  const db = getFirestore();
-  await db.runTransaction((tx) => requireAdmin(tx, db, request.auth));
-  const therapistId = requireDocumentId(request.data?.therapistId);
-  let query = db.collection("citas").where("terapeutaId", "==", therapistId).where("estado", "in", ["pendiente", "confirmada"])
-      .where("startAt", ">", Timestamp.now()).orderBy("startAt").orderBy(FieldPath.documentId()).limit(20);
-  if (request.data?.cursor) {
-    const cursor = await db.doc(`citas/${requireDocumentId(request.data.cursor)}`).get();
-    if (cursor.exists) query = query.startAfter(cursor);
-  }
-  const page = await query.get();
-  return {items: page.docs.map((doc) => {
-    const a = doc.data(); return {id: doc.id, patientUid: a.pacienteUid, version: a.version, status: a.estado,
-      startAtIso: a.startAt.toDate().toISOString(), paymentStatus: a.paymentStatus};
-  }), cursor: page.docs.at(-1)?.id || null, hasMore: page.size === 20};
-}
 async function reopenDueChecklist(db) {
   const due = await db.collection("admin_tasks").where("kind", "==", "checklist").where("status", "==", "resolved").where("reviewAt", "<=", Timestamp.now()).limit(20).get();
   for (const doc of due.docs) {
@@ -202,5 +130,12 @@ async function reopenDueChecklist(db) {
     });
   }
 }
-module.exports = {taskId, putTask, operationalException, syncSource, bootstrapTasks, ensureChecklist, reopenDueChecklist,
-  getAdminOperationsOverview, updateAdminTask, getAdminTaskHistory, getAdminAffectedAppointments};
+module.exports = {
+  taskId,
+  putTask,
+  operationalException,
+  syncSource,
+  bootstrapTasks,
+  ensureChecklist,
+  reopenDueChecklist,
+};

@@ -7,7 +7,7 @@ const {
   splitPaymentAmount,
 } = require("./paymentRates");
 const {
-  savePaymentRate, setPsychologistPaymentRate, managePsychologistBookingOffers,
+  setPsychologistPaymentRate, managePsychologistBookingOffers,
 } = require("./paymentRateHandlers");
 
 const validRate = {
@@ -15,7 +15,6 @@ const validRate = {
   amountMinor: 11000, paymentUrl: "https://mpago.la/test-link",
   active: true, isTest: false,
 };
-const adminRequest = (data) => ({auth: {uid: "admin"}, data});
 const selection = (data = {}) => ({
   auth: {uid: "psychologist"},
   data: {
@@ -71,6 +70,16 @@ function setup() {
   return documents;
 }
 
+// Administrative catalog writes are tested in LuremsAdmin. Seed the shared
+// catalog contract here, so the professional tests cannot depend on Admin code.
+function seedRate(documents, data) {
+  const path = `payment_rates/${data.rateId}`;
+  const version = (documents.get(path)?.version || 0) + 1;
+  const rate = {...normalizePaymentRate(data), version};
+  documents.set(path, rate);
+  documents.set(`${path}/versions/${version}`, rate);
+}
+
 test("splits 110, 120 and 1.10 PEN and preserves every cent", () => {
   for (const [total, psychologist, platform] of [
     [11000, 7700, 3300], [12000, 8400, 3600], [110, 77, 33],
@@ -116,54 +125,10 @@ test("server fixes currency and split regardless of client values", () => {
   assert.equal(rate.platformPercent, 30);
 });
 
-test("requires authentication and admin role for catalog changes", async () => {
-  const documents = setup();
-  await assert.rejects(savePaymentRate({data: validRate}),
-      errorCode("unauthenticated"));
-  for (const uid of ["patient", "psychologist", "unknown"]) {
-    await assert.rejects(savePaymentRate({auth: {uid}, data: validRate}),
-        errorCode("permission-denied"));
-  }
-  assert.equal(documents.has("payment_rates/standard"), false);
-});
-
-test("saves immutable versions and idempotently retries a create", async () => {
-  const documents = setup();
-  await savePaymentRate(adminRequest(validRate));
-  await savePaymentRate(adminRequest(validRate));
-  assert.equal(documents.get("payment_rates/standard").version, 1);
-  await savePaymentRate(adminRequest({
-    ...validRate, expectedVersion: 1,
-    paymentUrl: "https://mpago.la/updated-link", active: false,
-  }));
-  const previous = documents.get("payment_rates/standard/versions/1");
-  assert.equal(previous.paymentUrl, validRate.paymentUrl);
-  assert.equal(previous.active, true);
-  const current = documents.get("payment_rates/standard");
-  assert.equal(current.active, false);
-  assert.equal(current.version, 2);
-  assert.equal(current.createdBy, "admin");
-  assert.equal(documents.get("payment_rates/standard/versions/2").changedBy,
-      "admin");
-});
-
-test("rejects amount edits and stale admin writes atomically", async () => {
-  const documents = setup();
-  await savePaymentRate(adminRequest(validRate));
-  await assert.rejects(savePaymentRate(adminRequest({
-    ...validRate, expectedVersion: 1, amountMinor: 12000,
-  })), errorCode("failed-precondition"));
-  await assert.rejects(savePaymentRate(adminRequest({
-    ...validRate, expectedVersion: 0, name: "Stale change",
-  })), errorCode("aborted"));
-  assert.equal(documents.get("payment_rates/standard").version, 1);
-  assert.equal(documents.has("payment_rates/standard/versions/2"), false);
-});
-
 test("chooses own tariff, logs it once and leaves existing appointments intact",
     async () => {
       const documents = setup();
-      await savePaymentRate(adminRequest(validRate));
+      seedRate(documents, validRate);
       await setPsychologistPaymentRate(selection());
       await setPsychologistPaymentRate(selection());
       const therapist = documents.get("therapists/therapist");
@@ -179,7 +144,7 @@ test("chooses own tariff, logs it once and leaves existing appointments intact",
 test("denies selecting rates for another professional or as a patient",
     async () => {
       const documents = setup();
-      await savePaymentRate(adminRequest(validRate));
+      seedRate(documents, validRate);
       documents.set("therapists/other", {uid: "other", activo: true});
       await assert.rejects(setPsychologistPaymentRate(selection({
         therapistId: "other",
@@ -194,16 +159,16 @@ test("denies selecting rates for another professional or as a patient",
 test("rejects inactive or changed tariffs and stale professional selections",
     async () => {
       const documents = setup();
-      await savePaymentRate(adminRequest(validRate));
+      seedRate(documents, validRate);
       await assert.rejects(setPsychologistPaymentRate(selection({
         expectedRateVersion: 0,
       })), errorCode("aborted"));
       await assert.rejects(setPsychologistPaymentRate(selection({
         expectedSelectionVersion: 5,
       })), errorCode("aborted"));
-      await savePaymentRate(adminRequest({
+      seedRate(documents, {
         ...validRate, expectedVersion: 1, active: false,
-      }));
+      });
       await assert.rejects(setPsychologistPaymentRate(selection({
         expectedRateVersion: 2,
       })), errorCode("failed-precondition"));
@@ -213,10 +178,10 @@ test("rejects inactive or changed tariffs and stale professional selections",
 
 test("changing tariff retains historical choices", async () => {
   const documents = setup();
-  await savePaymentRate(adminRequest(validRate));
-  await savePaymentRate(adminRequest({
+  seedRate(documents, validRate);
+  seedRate(documents, {
     ...validRate, rateId: "premium", amountMinor: 12000,
-  }));
+  });
   await setPsychologistPaymentRate(selection());
   await setPsychologistPaymentRate(selection({
     rateId: "premium", expectedSelectionVersion: 1,

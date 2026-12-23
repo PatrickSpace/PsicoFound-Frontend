@@ -9,7 +9,7 @@ import {getFirestore, connectFirestoreEmulator, doc, getDoc, setDoc, terminate, 
 const require = createRequire(import.meta.url);
 const {applyProviderPayment, createCheckout, processInbox, runPaymentMaintenance, ingestPaymentNotification} = require('../functions/src/payments/paymentAutomation');
 const {expireOperation} = require('../functions/src/payments/paymentOperationHandlers');
-const {syncSource, taskId, ensureChecklist, reopenDueChecklist, bootstrapTasks} = require('../functions/src/operations/adminTasks');
+const {syncSource, taskId, ensureChecklist, reopenDueChecklist, bootstrapTasks} = require('../functions/src/operations/taskProjection');
 const config = {collectorId: '123', mode: 'test', publicOrigin: 'https://example.test', notificationUrl: 'https://example.test/webhook'};
 let app, db;
 beforeEach(async () => {app = await seedPatient(); db = adminFirestore.getFirestore(app); await seedSlots(db);});
@@ -211,7 +211,7 @@ test('administrative cancellation rejects patients, stale versions and attempts 
   assert.deepEqual(result, {appointmentId: id, status: 'cancelada'});
 });
 test('delayed source snapshots cannot reopen a task already resolved by a newer source snapshot', async () => {
-  const {putTask} = require('../functions/src/operations/adminTasks');
+  const {putTask} = require('../functions/src/operations/taskProjection');
   const at = value => adminFirestore.Timestamp.fromMillis(value);
   const spec = {kind:'payment', title:'Revisar pago sintético', description:'Fuente sintética', sourceId:'ordered-source', sourceRoute:'/admin/conciliacion', priority:'high'};
   await putTask(db, 'ordered-source', {...spec, sourceReadAt:at(2000)}, true);

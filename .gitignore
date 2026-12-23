@@ -49,3 +49,6 @@ skills-lock.json
 /playwright-report/
 
 /dist-admin/
+
+.admin-qa-*
+.firebase-followup-*.json

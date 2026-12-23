@@ -2,7 +2,7 @@
 const {test} = require("node:test");
 const assert = require("node:assert/strict");
 const firestore = require("firebase-admin/firestore");
-const {finalizeRegistration, submitPsychologistApplication, reviewPsychologistApplication,
+const {finalizeRegistration, submitPsychologistApplication,
   completePatientOnboarding} = require("./registrationHandlers");
 const {requirePatientRole, requirePatientAccess} = require("../accounts/accessPolicy");
 
@@ -12,7 +12,6 @@ const profile = {nombre: "Usuario sintético", fechaNacimiento: "1990-01-01", pa
 const application = {professionalName: "Profesional sintético", licenseNumber: "TEST", country: "Perú", phone: "900000001",
   specialties: ["Ansiedad"], approaches: ["Humanista"], modalities: ["Remoto"], professionalSummary: "Prueba"};
 const auth = {uid: "professional", token: {email: "professional@example.test", email_verified: true}};
-const admin = {uid: "admin"};
 function setup(t, enabled = true) {
   const original = Object.fromEntries(["ELIGIBILITY_POLICY_JSON", "FUNCTIONS_EMULATOR", "GCLOUD_PROJECT"].map((k)=>[k, process.env[k]]));
   Object.assign(process.env, {FUNCTIONS_EMULATOR: "true", GCLOUD_PROJECT: "demo-unit",
@@ -55,6 +54,19 @@ function setup(t, enabled = true) {
   return {records, user: ()=>records.get("users/professional")};
 }
 
+// Approval is now owned by LuremsAdmin. Its original tests verify the
+// transition and authorization; these tests exercise onboarding against that contract.
+function seedApproval(records, request) {
+  const user = records.get("users/professional");
+  const therapistId = "approved-therapist";
+  const roles = [...new Set([...user.roles, ...(user.independentProfiles === true ? [] : ["patient"]), "psychologist"])];
+  records.set("users/professional", {...user, roles, rol: "psychologist", professionalAccessStatus: "approved", professionalProfileId: therapistId});
+  records.set("therapists/"+therapistId, {uid: "professional", activo: true});
+  const path = "psychologist_requests/"+request.id;
+  records.set(path, {...records.get(path), status: "approved", therapistId});
+  return {therapistId};
+}
+
 async function registerProfessional() {
   const result=await finalizeRegistration({auth, data: {...consent, intent: "psychologist", displayName: "Profesional sintético"}});
   assert.equal(result.nextRoute, "/onboarding/psicologo");
@@ -72,8 +84,7 @@ test("independent psychologist has no patient role during draft, pending or appr
   await assert.rejects(completePatientOnboarding({auth, data: {...profile, activatePatientProfile: true}}), {code: "failed-precondition"});
   const {request} = await submitPsychologistApplication({auth, data: application});
   assert.deepEqual(user().roles, []);
-  await assert.rejects(reviewPsychologistApplication({auth, data: {requestId: request.id, action: "approve"}}), {code: "permission-denied"});
-  const result=await reviewPsychologistApplication({auth: admin, data: {requestId: request.id, action: "approve"}});
+  const result=seedApproval(records, request);
   assert.deepEqual(user().roles, ["psychologist"]);
   assert.equal(user().professionalProfileId, result.therapistId);
   assert.equal(user().patientOnboardingStatus, "not_requested");
@@ -103,12 +114,12 @@ test("independent psychologist has no patient role during draft, pending or appr
 });
 
 test("profile activation while professional request is pending preserves later approval", async (t)=>{
-  const {user}=setup(t);
+  const {records, user}=setup(t);
   const {request}=await registerProfessional();
   await completePatientOnboarding({auth, data: {...profile, activatePatientProfile: true}});
   assert.deepEqual(user().roles, ["patient"]);
   assert.equal(user().professionalAccessStatus, "pending");
-  await reviewPsychologistApplication({auth: admin, data: {requestId: request.id, action: "approve"}});
+  seedApproval(records, request);
   assert.deepEqual(user().roles, ["patient", "psychologist"]);
   assert.equal(user().professionalAccessStatus, "approved");
 });
@@ -116,7 +127,7 @@ test("profile activation while professional request is pending preserves later a
 test("feature flag absent preserves legacy behavior; existing accounts are not migrated", async (t)=>{
   const {records, user}=setup(t, false);
   const {request}=await registerProfessional();
-  await reviewPsychologistApplication({auth: admin, data: {requestId: request.id, action: "approve"}});
+  seedApproval(records, request);
   assert.deepEqual(user().roles, ["patient", "psychologist"]);
   assert.equal(user().independentProfiles, undefined);
   records.set("runtime_controls/independent_profiles", {enabled: true});
