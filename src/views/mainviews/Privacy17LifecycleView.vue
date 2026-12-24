@@ -51,7 +51,9 @@
         <v-list v-if="profile.refunds.length">
           <h3 class="text-subtitle-2 pa-3">Devoluciones simuladas</h3>
           <v-list-item v-for="refund in profile.refunds" :key="refund.caseCode"
-            :title="refund.amountMinor === null ? 'Importe en revisión' : money(refund.amountMinor)" :subtitle="refund.status === 'payment_unverifiable' ? 'Saldo retenido para verificar el pago de origen' : 'En revisión'" />
+            :title="refund.amountMinor === null ? 'Importe en revisión' : money(refund.amountMinor)" :subtitle="refund.status === 'reviewed_unverifiable'
+              ? 'Revisión manual registrada. El origen sigue sin verificar y el saldo sigue retenido.'
+              : 'Saldo retenido para verificar el pago de origen'" />
         </v-list>
       </template>
       <form class="mt-6" @submit.prevent="sendSupport">

@@ -1,4 +1,5 @@
-const {FieldPath, FieldValue, getFirestore} = require("firebase-admin/firestore");
+const {FieldPath, FieldValue, getFirestore} =
+  require("firebase-admin/firestore");
 const {HttpsError} = require("firebase-functions/v2/https");
 const {context} = require("./followupHandlers");
 
@@ -33,33 +34,39 @@ async function manageTherapyDiarySharing(request) {
         {...request, data: {mode: "patient"}}, tx, data.therapyId,
     );
     if (therapy.estado !== "activo") {
-      throw new HttpsError("failed-precondition", "La terapia no está activa.");
+      throw new HttpsError("failed-precondition", "Activa la terapia primero.");
     }
     const consent = await readConsent(db, tx, therapy);
-    if (data.action === "status") return {shared: consent.shared, revision: consent.revision};
+    if (data.action === "status") {
+      return {shared: consent.shared, revision: consent.revision};
+    }
     if (!["withdraw", "share"].includes(data.action) ||
       !Number.isSafeInteger(data.revision) ||
       (data.action === "share" && data.confirmShare !== true)) {
-      throw new HttpsError("invalid-argument", "Confirma cómo deseas compartir tu diario.");
+      throw new HttpsError("invalid-argument", "Confirma el permiso.");
     }
     if (data.revision !== consent.revision) {
-      throw new HttpsError("aborted", "La configuración cambió. Vuelve a cargarla.");
+      throw new HttpsError("aborted", "Vuelve a cargar la configuración.");
     }
     const shared = data.action === "share";
     if (shared === consent.shared) return {shared, revision: consent.revision};
     const revision = consent.revision + 1;
     const now = FieldValue.serverTimestamp();
     tx.set(consent.ref, {
-      patientUid: uid, therapistId: therapy.terapeutaId, shared, revision, updatedAt: now,
+      patientUid: uid, therapistId: therapy.terapeutaId,
+      shared, revision, updatedAt: now,
     });
     tx.create(consent.ref.collection("revisions").doc(String(revision)), {
-      patientUid: uid, therapistId: therapy.terapeutaId, shared, revision, updatedAt: now,
+      patientUid: uid, therapistId: therapy.terapeutaId,
+      shared, revision, updatedAt: now,
     });
     return {shared, revision};
   });
 }
 
-const NON_DIARY_SOURCES = new Set(["appointment", "therapy", "therapy_goal", "exercise", "payment"]);
+const NON_DIARY_SOURCES = new Set([
+  "appointment", "therapy", "therapy_goal", "exercise", "payment",
+]);
 function canReturnHistory(doc, therapy, shared) {
   const event = doc.data();
   if (event.pacienteUid !== therapy.pacienteUid) return false;
@@ -74,7 +81,8 @@ async function readPrivacyProtectedTherapyPage(request) {
   const data = request.data || {};
   if (!["diary", "history"].includes(data.kind) ||
     [data.cursor, data.sourceId].some((value) => value !== undefined &&
-      (typeof value !== "string" || value.length > 1500 || value.includes("/")))) {
+      (typeof value !== "string" || value.length > 1500 ||
+        value.includes("/")))) {
     throw new HttpsError("invalid-argument", "Página inválida.");
   }
   const db = getFirestore();
@@ -88,17 +96,22 @@ async function readPrivacyProtectedTherapyPage(request) {
     );
     const user = userSnap.data() || {};
     const active = professionalSnap.data()?.activo;
-    if (!((Array.isArray(user.roles) && user.roles.includes("psychologist")) || user.rol === "psicologo") ||
+    const hasRole = (Array.isArray(user.roles) &&
+      user.roles.includes("psychologist")) || user.rol === "psicologo";
+    if (!hasRole ||
       (active !== undefined && active !== true)) {
-      throw new HttpsError("permission-denied", "No tienes acceso a esta terapia.");
+      throw new HttpsError("permission-denied", "Terapia no autorizada.");
     }
     const {shared} = await readConsent(db, tx, therapy);
     const diary = data.kind === "diary";
     if (diary && !shared) return {items: [], hasMore: false};
     const pageSize = 50;
-    let query = db.collection(diary ? "emotional_checkins" : "longitudinal_history")
+    const collection = diary ? "emotional_checkins" : "longitudinal_history";
+    let query = db.collection(collection)
         .where("terapiaId", "==", therapy.id);
-    if (!diary && data.sourceId) query = query.where("sourceId", "==", data.sourceId);
+    if (!diary && data.sourceId) {
+      query = query.where("sourceId", "==", data.sourceId);
+    }
     query = query.orderBy(FieldPath.documentId()).limit(pageSize + 1);
     if (data.cursor) query = query.startAfter(data.cursor);
     const snapshot = await tx.get(query);
@@ -107,7 +120,8 @@ async function readPrivacyProtectedTherapyPage(request) {
       items: documents.filter((doc) => {
         if (!diary) return canReturnHistory(doc, therapy, shared);
         const item = doc.data();
-        return item.pacienteUid === therapy.pacienteUid && item.terapeutaId === therapy.terapeutaId;
+        return item.pacienteUid === therapy.pacienteUid &&
+          item.terapeutaId === therapy.terapeutaId;
       }).map((doc) => serializable(doc.data(), doc.id)),
       hasMore: snapshot.size > pageSize,
       cursor: documents.at(-1)?.id || "",
@@ -149,7 +163,9 @@ async function getPrivacy17ContinuityLink(request) {
     const ownedClosedTherapy = previous?.pacienteUid === uid &&
       previous.terapeutaId && previous.terapeutaId !== therapy.terapeutaId &&
       ["finalizado", "cancelado"].includes(previous.estado);
-    return {previousTherapyId: ownedClosedTherapy ? pointer.previousTherapyId : ""};
+    const previousTherapyId = ownedClosedTherapy ?
+      pointer.previousTherapyId : "";
+    return {previousTherapyId};
   });
 }
 

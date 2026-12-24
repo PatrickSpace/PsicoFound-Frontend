@@ -12,11 +12,18 @@ async function login(page, who, mode) {
 }
 
 test("privacy settings withdraw and restore the diary from the latest active therapy", async ({page, browser}, testInfo) => {
-  await seedPrivacy17();
+  const app = await seedPrivacy17();
+  const { adminFirestore } = await import("../helpers/admin-sdk.mjs");
+  const db = adminFirestore.getFirestore(app);
+  await db.doc(`privacy_17_patients/${accounts.B.uid}/affected/b-other`).set({
+    status: "eligible_for_matching",
+  });
   await login(page, "B", "patient");
   await page.goto("/configuracion");
   await page.getByRole("button", { name: "Privacidad de mi última terapia activa" }).click();
   await expect(page).toHaveURL(/id=b-active/);
+  await expect(page.getByText(/Documentos del paciente: categoría no disponible/)).toBeVisible();
+  await expect(page.getByRole("checkbox", { name: /Documentos del paciente/ })).toHaveCount(0);
   const panel = page.getByRole("region", { name: "Privacidad de esta terapia" });
   const professional = await browser.newPage();
   try {

@@ -307,6 +307,10 @@ service cloud.firestore {
       return exists(path) && get(path).data.get('enabled', false) == true;
     }
 
+    match /privacy_17_wallet_reviews/{path=**} {
+      allow read, write: if false;
+    }
+
     match /privacy_17_continuity/{therapyId} {
       allow read, write: if false;
     }

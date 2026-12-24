@@ -130,6 +130,18 @@ async function managePrivacy17Profile(request) {
         tx.get(db.collection("privacy_17_demo_cases")
             .where("patientUid", "==", uid)),
       ]);
+      const identifiable = refunds.docs.filter((doc) =>
+        /^QA-[A-F0-9]{12}$/.test(doc.data().caseCode || ""));
+      const queue = identifiable.length ? await tx.getAll(
+          ...identifiable.map((doc) => db.doc(
+              `privacy_17_wallet_reviews/${doc.data().caseCode}`,
+          )),
+      ) : [];
+      const reviewed = new Set(queue.filter((doc) => {
+        const review = doc.data();
+        return review?.synthetic === true && review.ownerUid === uid &&
+          review.status === "reviewed_unverifiable";
+      }).map((doc) => doc.id));
       return {
         status, receipt, recommendationAvailable: !affected.empty,
         eligibleCases: cases.docs.filter((doc) => {
@@ -140,7 +152,10 @@ async function managePrivacy17Profile(request) {
         })),
         refunds: refunds.docs.map((doc) => {
           const {amountMinor, status, caseCode} = doc.data();
-          return {amountMinor, status, caseCode};
+          return {
+            amountMinor, caseCode,
+            status: reviewed.has(caseCode) ? "reviewed_unverifiable" : status,
+          };
         }),
         blocked: blocked.docs.filter((doc) => doc.data().blocked === true)
             .map((doc) => ({id: doc.id, name: doc.data().name})),
@@ -293,7 +308,8 @@ async function managePrivacy17Profile(request) {
         };
         tx.create(profile.collection("refunds").doc(requestId), review);
         tx.create(db.doc(`privacy_17_wallet_reviews/${code}`), {
-          ...review, synthetic: true, currency: "PEN",
+          ...review, synthetic: true, currency: "PEN", version: 0,
+          ownerUid: uid,
         });
       }
     }

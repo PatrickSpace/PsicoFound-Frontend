@@ -8,6 +8,7 @@
         :disabled="working" />
       <v-checkbox v-for="[key, label] in Object.entries(labels)" :key="key"
         v-model="sections" :value="key" :label="label" :disabled="working || !origin" hide-details />
+      <p class="text-body-2 mt-3">Documentos del paciente: categoría no disponible. La aplicación aún no puede comprobar su titularidad y autorización para compartirlos.</p>
       <div class="d-flex flex-wrap ga-2 mt-3">
         <v-btn variant="tonal" :disabled="!origin" :loading="working" @click="confirm = true">Revisar permiso</v-btn>
         <v-btn v-if="saved.length" variant="text" :disabled="working" @click="revoke">Retirar acceso</v-btn>
