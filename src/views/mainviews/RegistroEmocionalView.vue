@@ -40,6 +40,9 @@
         {{ errorMessage }}
       </v-alert>
 
+      <TherapySelect v-if="therapyDiaryPrivacyQA && diaryTherapies.length"
+        label="Diario de la terapia" :items="diaryOptions" :model-value="diaryTherapyId"
+        class="mb-3" variant="outlined" @update:model-value="selectDiary" />
       <v-alert
         v-if="isPatientMode && !activeTherapy && !loading"
         class="mb-5"
@@ -302,11 +305,17 @@ import LayoutDefault from "@/components/Layout/Layoutmain.vue";
 import { useAuthStore } from "@/store/auth";
 import { useAppContextStore } from "@/store/appContext";
 import { getTherapistByUserUid } from "@/services/psicologoService";
-import { getActiveTherapyByPatient } from "@/services/terapiaService";
+import {
+  getActiveTherapyByPatient, getTherapiesByPatient, getTherapiesByTherapist, sortTherapiesByCreation,
+} from "@/services/terapiaService";
+import { therapyDiaryPrivacyQA } from "@/services/therapyDiaryPrivacyService";
+import TherapySelect from "@/components/Terapias/TherapySelect.vue";
+import { formatTherapyDate } from "@/utils/therapyContext";
 import {
   createEmotionalCheckin,
   getCheckinsByPatient,
   getCheckinsByTherapist,
+  getSharedCheckinsByTherapy,
 } from "@/services/emotionalCheckinService";
 import { getPermissionAwareMessage } from "@/utils/firebaseErrors";
 import { createOperationId } from "@/services/citaService";
@@ -316,6 +325,12 @@ const appContext = useAppContextStore();
 const { currentUser } = storeToRefs(authStore);
 
 const activeTherapy = ref(null);
+const diaryTherapies = ref([]);
+const diaryTherapyId = ref("");
+const diaryOptions = computed(() => diaryTherapies.value.map((therapy) => ({
+  value: therapy.id,
+  title: `${isPatientMode.value ? therapy.terapeutaNombre : therapy.pacienteNombre} · ${formatTherapyDate(therapy.fechaCreacion, { dateOnly: true })} · ${therapy.estado}`,
+})));
 const checkins = ref([]);
 const loading = ref(false);
 const saving = ref(false);
@@ -386,6 +401,8 @@ watch(
   [() => currentUser.value?.uid, () => appContext.activeMode],
   () => {
     contextVersion += 1;
+    diaryTherapies.value = [];
+    diaryTherapyId.value = "";
     checkinDialog.value = false;
     saving.value = false;
     resetForm();
@@ -399,6 +416,15 @@ function openCheckin() {
   resetForm();
   operationId = createOperationId("emotion");
   checkinDialog.value = true;
+}
+
+function selectDiary(id) {
+  if (!id || id === diaryTherapyId.value) return;
+  contextVersion += 1;
+  checkinDialog.value = false;
+  saving.value = false;
+  diaryTherapyId.value = id;
+  loadCheckins();
 }
 
 async function loadCheckins() {
@@ -423,7 +449,24 @@ async function loadCheckins() {
     let items = [];
     let therapy = null;
 
-    if (mode === "psychologist") {
+    if (therapyDiaryPrivacyQA) {
+      const therapist = mode === "psychologist" ? await getTherapistByUserUid(uid) : null;
+      const allowed = sortTherapiesByCreation(mode === "patient" ? await getTherapiesByPatient(uid, { fromServer: true }) :
+        therapist?.id ? await getTherapiesByTherapist(therapist.id) : []);
+      if (requestId !== loadRequestId) return;
+      diaryTherapies.value = allowed;
+      const selected = allowed.find((candidate) => candidate.id === diaryTherapyId.value) ||
+        allowed.find((candidate) => candidate.estado === "activo") || allowed[0];
+      diaryTherapyId.value = selected?.id || "";
+      if (selected) {
+        if (mode === "patient") {
+          therapy = selected.estado === "activo" ? selected : null;
+          items = await getCheckinsByPatient(uid, selected.id);
+        } else if (mode === "psychologist") {
+          items = await getSharedCheckinsByTherapy(selected.id);
+        }
+      }
+    } else if (mode === "psychologist") {
       const therapist = await getTherapistByUserUid(uid);
       items = therapist?.id
         ? await getCheckinsByTherapist(therapist.id)

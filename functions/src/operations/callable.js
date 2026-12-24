@@ -13,8 +13,11 @@ function onCall(options, handler) {
   if (typeof options === "function") {
     handler = options; options = {};
   }
-  const {verifiedEmailRequired, ...firebaseOptions} = options;
+  const {verifiedEmailRequired, localGate, ...firebaseOptions} = options;
   return firebaseOnCall({...firebaseOptions, ...appCheckOptions()}, async (request) => {
+    if (localGate && !localGate()) {
+      throw new HttpsError("failed-precondition", "Esta función solo está disponible en QA local.");
+    }
     const correlationId = randomUUID();
     const startedAt = Date.now();
     try {

@@ -20,6 +20,8 @@
       <v-alert v-if="loadError" type="error" class="mb-4">{{ loadError }}</v-alert>
       <TherapySelect v-if="isPsychologistMode && therapy" :model-value="therapy.id" :items="therapyOptions"
         label="Terapia del paciente" variant="outlined" @update:model-value="selectTherapy" />
+      <TherapyDiaryPrivacy v-if="therapyDiaryPrivacyQA && isPatientMode && normalizedTherapyStatus === 'activo' && therapy"
+        :key="therapy.id" :therapy-id="therapy.id" :focus-on-mount="route.hash === '#privacidad-terapia'" />
       <SharedInitialSummary v-if="isPsychologistMode && therapy" :therapy-id="therapy.id" :mode="appContext.activeMode" />
       <v-row v-if="therapy" align="stretch">
         <v-col cols="12" md="8" class="d-flex">
@@ -187,6 +189,8 @@
 </template>
 
 <script setup>
+import TherapyDiaryPrivacy from "@/components/Privacy/TherapyDiaryPrivacy.vue";
+import { therapyDiaryPrivacyQA } from "@/services/therapyDiaryPrivacyService";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { storeToRefs } from "pinia";
 import { useRoute, useRouter } from "vue-router";

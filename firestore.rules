@@ -285,8 +285,23 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    function diaryPrivacyQAEnabled() {
+      let path = /databases/$(database)/documents/runtime_controls/privacy_17;
+      return exists(path) && get(path).data.get('enabled', false) == true;
+    }
+
+    match /privacy_17_continuity/{therapyId} {
+      allow read, write: if false;
+    }
+
+    match /therapy_diary_consents/{therapyId} {
+      allow read, write: if false;
+    }
+
     match /longitudinal_history/{eventId} {
-      allow read: if canReadTherapy(resource.data.terapiaId) ||
+      // The professional QA view uses a server-filtered page because this
+      // collection mixes emotional events with the other therapy history.
+      allow read: if (!diaryPrivacyQAEnabled() && canReadTherapy(resource.data.terapiaId)) ||
         ownsExistingPatientDoc();
       // All domain events, including emotions, are emitted atomically on server.
       // There are no client-authored event types.
@@ -312,7 +327,7 @@ service cloud.firestore {
 
     match /emotional_checkins/{checkinId} {
       allow read: if ownsExistingPatientDoc() ||
-        ownsExistingTherapistDoc();
+        (!diaryPrivacyQAEnabled() && ownsExistingTherapistDoc());
       // Identity, active therapy and its audit event are validated on server.
       allow write: if false;
     }

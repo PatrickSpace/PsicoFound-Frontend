@@ -174,6 +174,13 @@ exports.requestPaymentRefundReview = onCall(
 );
 
 exports.manageAvailability = onCall(manageAvailability);
+const {
+  localPrivacyEnabled, manageTherapyDiarySharing, readPrivacyProtectedTherapyPage,
+  getPrivacy17ContinuityLink,
+} = require("./src/therapy/diaryPrivacy");
+exports.manageTherapyDiarySharing = onCall({localGate: localPrivacyEnabled}, manageTherapyDiarySharing);
+exports.readPrivacyProtectedTherapyPage = onCall({localGate: localPrivacyEnabled}, readPrivacyProtectedTherapyPage);
+exports.getPrivacy17ContinuityLink = onCall({localGate: localPrivacyEnabled}, getPrivacy17ContinuityLink);
 exports.getTherapySharedSummary = onCall(getTherapySharedSummary);
 exports.getTherapySharedHistory = onCall(getTherapySharedHistory);
 exports.createFollowupGoal = onCall(createFollowupGoal);

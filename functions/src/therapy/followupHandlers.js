@@ -583,7 +583,7 @@ async function createEmotionalCheckin(request) {
 
 module.exports = {
   getTherapySharedHistory, getTherapySharedSummary,
-  inferInitialAppointmentId,
+  inferInitialAppointmentId, context,
   createFollowupGoal, recordGoalProgress, saveLongTermGoal,
   assignFollowupExercise, completeFollowupExercise, createEmotionalCheckin,
 };

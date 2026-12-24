@@ -292,13 +292,20 @@
               <v-icon color="secondary" size="small"
                 >mdi-database-lock-outline</v-icon
               >
-              Mis datos y cuenta
+              {{ therapyDiaryPrivacyQA ? "Cuenta y privacidad" : "Mis datos y cuenta" }}
             </v-card-title>
             <v-card-text>
               <v-divider class="mb-4"></v-divider>
               <p class="text-body-2 text-medium-emphasis mb-4">
                 Descarga una copia de tus datos o suspende tu cuenta. Tu información se conserva.
               </p>
+              <div v-if="therapyDiaryPrivacyQA && appContext.activeMode === 'patient'" class="mb-4">
+                <v-btn variant="tonal" color="secondary" class="text-wrap h-auto py-2"
+                  :loading="loadingTherapyPrivacy" @click="openTherapyPrivacy">
+                  Privacidad de mi última terapia activa
+                </v-btn>
+                <p v-if="therapyPrivacyNotice" role="status" class="mt-2 mb-0">{{ therapyPrivacyNotice }}</p>
+              </div>
               <v-alert
                 v-if="accountMessage"
                 class="mb-4"
@@ -747,6 +754,8 @@
 </template>
 
 <script setup>
+import { therapyDiaryPrivacyQA } from "@/services/therapyDiaryPrivacyService";
+import { getLatestActiveTherapyByPatient } from "@/services/terapiaService";
 import { sendVerificationEmail } from "@/services/emailVerificationService";
 import { computed, reactive, ref, watch } from "vue";
 import { storeToRefs } from "pinia";
@@ -813,6 +822,38 @@ const suspendingAccount = ref(false);
 const suspensionConfirmation = ref("");
 const accountMessage = ref("");
 const accountMessageColor = ref("info");
+const loadingTherapyPrivacy = ref(false);
+const therapyPrivacyNotice = ref("");
+
+watch([() => currentUser.value?.uid, () => appContext.activeMode], () => {
+  therapyPrivacyNotice.value = "";
+});
+
+async function openTherapyPrivacy() {
+  const uid = currentUser.value?.uid;
+  if (!uid || loadingTherapyPrivacy.value) return;
+  const isCurrent = () => uid === currentUser.value?.uid && appContext.activeMode === "patient";
+  loadingTherapyPrivacy.value = true;
+  therapyPrivacyNotice.value = "";
+  try {
+    const therapy = await getLatestActiveTherapyByPatient(uid);
+    if (!isCurrent()) return;
+    if (!therapy) {
+      therapyPrivacyNotice.value = "Todavía no tienes una terapia activa.";
+      return;
+    }
+    await router.push({
+      name: "terapiadetail",
+      query: { id: therapy.id, contextMode: "patient" },
+      hash: "#privacidad-terapia",
+    });
+  } catch {
+    if (isCurrent()) therapyPrivacyNotice.value = "No pudimos consultar tu terapia activa.";
+  } finally {
+    loadingTherapyPrivacy.value = false;
+  }
+}
+
 
 const profileForm = reactive({
   nombre: "",

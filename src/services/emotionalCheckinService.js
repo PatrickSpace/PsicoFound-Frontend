@@ -27,7 +27,7 @@ export async function createEmotionalCheckin(data = {}) {
   });
 }
 
-export async function getCheckinsByPatient(pacienteUid) {
+export async function getCheckinsByPatient(pacienteUid, therapyId = "") {
   if (!pacienteUid) {
     return [];
   }
@@ -35,7 +35,8 @@ export async function getCheckinsByPatient(pacienteUid) {
   const checkinsRef = collection(db, CHECKINS_COLLECTION);
   const checkinsQuery = query(
     checkinsRef,
-    where("pacienteUid", "==", pacienteUid)
+    where("pacienteUid", "==", pacienteUid),
+    ...(therapyId ? [where("terapiaId", "==", therapyId)] : [])
   );
   const snapshot = await getDocs(checkinsQuery);
 
@@ -59,6 +60,19 @@ export async function getCheckinsByTherapist(terapeutaId) {
   return sortCheckins(
     snapshot.docs.map((item) => ({ id: item.id, ...item.data() }))
   );
+}
+
+export async function getSharedCheckinsByTherapy(therapyId) {
+  const entries = [];
+  let cursor = "";
+  do {
+    const page = await callFollowup("readPrivacyProtectedTherapyPage", {
+      therapyId, kind: "diary", cursor,
+    });
+    entries.push(...page.items);
+    cursor = page.hasMore ? page.cursor : "";
+  } while (cursor);
+  return sortCheckins(entries);
 }
 
 function sortCheckins(items = []) {

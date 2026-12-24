@@ -112,6 +112,20 @@ export async function getActiveTherapyByPatient(pacienteUid) {
   );
 }
 
+export function sortTherapiesByCreation(therapies) {
+  const date = (value) => {
+    const time = typeof value?.toMillis === "function" ? value.toMillis() : Date.parse(value);
+    return Number.isFinite(time) ? time : -Infinity;
+  };
+  return [...therapies].sort((a, b) =>
+    date(b.fechaCreacion) - date(a.fechaCreacion) || a.id.localeCompare(b.id));
+}
+
+export async function getLatestActiveTherapyByPatient(uid) {
+  const therapies = await getTherapiesByPatient(uid, { fromServer: true });
+  return sortTherapiesByCreation(therapies).find((therapy) => therapy.estado === ACTIVE_THERAPY_STATUS) || null;
+}
+
 export async function getTherapyByIdForPatient(terapiaId, pacienteUid) {
   if (!terapiaId || !pacienteUid) {
     return null;

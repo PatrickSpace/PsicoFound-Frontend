@@ -1,9 +1,23 @@
 import { collection, documentId, getDocs, limit, orderBy, query, startAfter, where } from "firebase/firestore";
 import { db } from "@/plugins/Firebase/firestore";
 
+import { auth } from "@/plugins/Firebase/firebase";
+import { useAppContextStore } from "@/store/appContext";
+import { callFollowup } from "@/services/followupService";
+import { therapyDiaryPrivacyQA } from "@/services/therapyDiaryPrivacyService";
+
 export async function getLongitudinalHistoryPage(terapiaId, page = {}, sourceId = "") {
   if (!terapiaId) return { items: [], hasMore: false };
   const constraints = [where("terapiaId", "==", terapiaId), ...(sourceId ? [where("sourceId", "==", sourceId)] : [])];
+  if (therapyDiaryPrivacyQA) {
+    if (useAppContextStore().activeMode === "psychologist") {
+      return callFollowup("readPrivacyProtectedTherapyPage", {
+        therapyId: terapiaId, kind: "history", cursor: page.cursor || "", sourceId,
+      });
+    }
+    if (!auth.currentUser) return { items: [], hasMore: false };
+    constraints.push(where("pacienteUid", "==", auth.currentUser.uid));
+  }
   const pageSize = 50;
   const fetchPage = order => getDocs(query(collection(db, "longitudinal_history"), ...constraints,
     orderBy(order === "date" ? "occurredAt" : documentId(), order === "date" ? "desc" : "asc"),
