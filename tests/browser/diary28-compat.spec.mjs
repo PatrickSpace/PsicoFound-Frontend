@@ -11,7 +11,7 @@ async function logIn(page, role, mode) {
   await expect(page).not.toHaveURL(/\/login/);
 }
 
-test("the built client writes and reads the legacy diary against main with #28 disabled", async ({ page, browser }) => {
+test("the built client writes and reads the legacy diary against main with #28 disabled", async ({ page, browser }, testInfo) => {
   const app = await seedFollowup();
   const db = adminFirestore.getFirestore(app);
   const path = "therapy_diary_entries/qa-private-probe";
@@ -26,8 +26,12 @@ test("the built client writes and reads the legacy diary against main with #28 d
     await page.goto("/registro-emocional?diary28=true&VITE_ENABLE_DIARY_28_QA=true");
     await expect(page.getByRole("heading", { name: "Registro emocional" })).toBeVisible();
     await expect(page.getByRole("combobox", { name: "Diario de la terapia" })).toHaveCount(0);
-    await page.getByRole("button", { name: "Agregar registro", exact: true }).click();
+    const open = page.getByRole("button", { name: "Agregar registro", exact: true });
+    await expect(open).toBeEnabled();
+    if (testInfo.project.use.hasTouch) await open.tap();
+    else await open.click();
     const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
     await expect(dialog.getByRole("heading", { name: "¿Qué sentiste?" })).toHaveCount(0);
     await dialog.getByRole("combobox", { name: "Estado principal" }).locator("..").click();
     await page.getByRole("option", { name: "Triste", exact: true }).click();

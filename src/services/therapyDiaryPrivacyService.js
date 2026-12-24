@@ -15,3 +15,10 @@ export function manageTherapyDiarySharing(therapyId, action, options = {}) {
 export function getPrivacy17ContinuityLink(therapyId) {
   return callFollowup("getPrivacy17ContinuityLink", { therapyId });
 }
+
+export const diaryEvolutionQA = manualDiaryQA &&
+  import.meta.env.VITE_ENABLE_DIARY_EVOLUTION_QA === "true";
+
+export function manageDiaryEvolution(therapyId, action, options = {}) {
+  return callFollowup("manageDiaryEvolution", { therapyId, action, ...options });
+}

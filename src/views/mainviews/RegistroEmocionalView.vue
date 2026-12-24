@@ -63,7 +63,11 @@
           : "Cuando tengas una terapia activa podrás registrar estados emocionales asociados a tu proceso." }}
       </v-alert>
 
-      <v-row v-if="!manualDiaryQA || selectedDiary" class="mb-4" align="stretch">
+      <DiaryEvolutionPanel v-if="diaryEvolutionQA && selectedDiary && !loading && !errorMessage"
+        :entries="periodEntries" :period="period" :professional="isPsychologistMode"
+        :has-session="Boolean(sinceSession)"
+        @change="period = $event" />
+      <v-row v-if="!diaryEvolutionQA && (!manualDiaryQA || selectedDiary)" class="mb-4" align="stretch">
         <v-col cols="12" md="4" class="d-flex">
           <v-card
             class="pa-4 card-backgoundcustom flex-grow-1 emotional-stat-card"
@@ -179,6 +183,12 @@
                   · {{ checkin.pacienteNombre }}
                 </span>
               </v-list-item-subtitle>
+              <div v-if="diaryEvolutionQA" class="text-caption mt-1">
+                {{ formatTherapyDate(checkin.createdAt) }}
+                <span v-if="checkin.updatedAt && (checkin.version || 1) > 1">
+                  · Editado {{ formatTherapyDate(checkin.updatedAt) }}
+                </span>
+              </div>
               <p v-if="checkin.note" class="text-body-2 mt-2 mb-1">
                 {{ checkin.note }}
               </p>
@@ -193,6 +203,11 @@
                   {{ tag }}
                 </v-chip>
               </div>
+              <DiaryEntryControls v-if="diaryEvolutionQA && !checkin.archived &&
+                  ((isPatientMode && activeTherapy && checkin.emotions) || (isPsychologistMode && checkin.kind))"
+                :entry="checkin" :therapy-id="diaryTherapyId"
+                :can-share="isPatientMode" :can-note="isPsychologistMode"
+                @changed="loadCheckins" />
               <div v-if="manualDiaryQA && activeTherapy && isPatientMode && !checkin.archived && checkin.emotions"
                 class="d-flex flex-wrap">
                 <v-btn size="small" variant="text" @click="openCheckin(checkin)">Editar registro</v-btn>
@@ -367,7 +382,7 @@
 
 <script setup>
 import { careGuide } from "@/services/patientCareGuideService";
-import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { storeToRefs } from "pinia";
 import LayoutDefault from "@/components/Layout/Layoutmain.vue";
 import { useAuthStore } from "@/store/auth";
@@ -376,7 +391,9 @@ import { getTherapistByUserUid } from "@/services/psicologoService";
 import {
   getActiveTherapyByPatient, getTherapiesByPatient, getTherapiesByTherapist, sortTherapiesByCreation,
 } from "@/services/terapiaService";
-import { manualDiaryQA, therapyDiaryPrivacyQA } from "@/services/therapyDiaryPrivacyService";
+import DiaryEvolutionPanel from "@/components/Diary/DiaryEvolutionPanel.vue";
+import DiaryEntryControls from "@/components/Diary/DiaryEntryControls.vue";
+import { diaryEvolutionQA, manageDiaryEvolution, manualDiaryQA, therapyDiaryPrivacyQA } from "@/services/therapyDiaryPrivacyService";
 import TherapySelect from "@/components/Terapias/TherapySelect.vue";
 import { formatTherapyDate } from "@/utils/therapyContext";
 import {
@@ -409,7 +426,20 @@ const archiveTarget = ref(null);
 const showArchived = ref(false);
 const activeEntries = computed(() => checkins.value.filter((entry) => entry.archived !== true));
 const archivedEntries = computed(() => checkins.value.filter((entry) => entry.archived === true));
-const visibleEntries = computed(() => showArchived.value ? archivedEntries.value : activeEntries.value);
+const period = ref("all");
+const sinceSession = ref("");
+function entryMillis(value) {
+  if (typeof value?.toMillis === "function") return value.toMillis();
+  return Date.parse(value);
+}
+const periodEntries = computed(() => {
+  if (!diaryEvolutionQA || period.value === "all") return activeEntries.value;
+  const cutoff = period.value === "session" ? Date.parse(sinceSession.value) :
+    Date.now() - Number(period.value) * 86400000;
+  return Number.isFinite(cutoff) ? activeEntries.value.filter((entry) =>
+    entryMillis(entry.createdAt) >= cutoff) : activeEntries.value;
+});
+const visibleEntries = computed(() => showArchived.value ? archivedEntries.value : periodEntries.value);
 const scaleOptions = Array.from({ length: 10 }, (_, index) => index + 1);
 const loading = ref(false);
 const saving = ref(false);
@@ -485,6 +515,7 @@ watch(
   () => {
     contextVersion += 1;
     diaryTherapies.value = [];
+    period.value = appContext.activeMode === "psychologist" ? "session" : "all";
     showArchived.value = false;
     archiveTarget.value = null;
     diaryTherapyId.value = "";
@@ -495,7 +526,17 @@ watch(
   },
   { immediate: true, flush: "sync" }
 );
-onBeforeUnmount(() => { contextVersion += 1; loadRequestId += 1; });
+function recheckProfessionalDiary() {
+  if (!document.hidden && isPsychologistMode.value && diaryTherapyId.value) loadCheckins();
+}
+onMounted(() => {
+  if (diaryEvolutionQA) document.addEventListener("visibilitychange", recheckProfessionalDiary);
+});
+onBeforeUnmount(() => {
+  contextVersion += 1;
+  loadRequestId += 1;
+  if (diaryEvolutionQA) document.removeEventListener("visibilitychange", recheckProfessionalDiary);
+});
 
 function toggleMood(mood) {
   const index = form.emotions.indexOf(mood);
@@ -528,6 +569,7 @@ function selectDiary(id) {
   checkinDialog.value = false;
   saving.value = false;
   diaryTherapyId.value = id;
+  period.value = isPsychologistMode.value ? "session" : "all";
   showArchived.value = false;
   archiveTarget.value = null;
   saveError.value = "";
@@ -555,6 +597,7 @@ async function loadCheckins() {
   try {
     let items = [];
     let therapy = null;
+    let since = "";
 
     if (therapyDiaryPrivacyQA) {
       const therapist = mode === "psychologist" ? await getTherapistByUserUid(uid) : null;
@@ -575,6 +618,12 @@ async function loadCheckins() {
           items = await getCheckinsByPatient(uid, selected.id);
         } else if (mode === "psychologist") {
           items = await getSharedCheckinsByTherapy(selected.id);
+          if (diaryEvolutionQA) {
+            const boundary = await manageDiaryEvolution(selected.id, "session_boundary");
+            since = boundary.since;
+            items = boundary.authorized ? items.filter((entry) =>
+              entry.permissionRevision === boundary.permissionRevision) : [];
+          }
         }
       }
     } else if (mode === "psychologist") {
@@ -591,6 +640,7 @@ async function loadCheckins() {
 
     if (requestId === loadRequestId) {
       activeTherapy.value = therapy;
+      sinceSession.value = since;
       checkins.value = items;
     }
   } catch (error) {

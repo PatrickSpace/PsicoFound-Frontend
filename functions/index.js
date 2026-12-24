@@ -177,6 +177,7 @@ exports.requestPaymentRefundReview = onCall(
 exports.manageAvailability = onCall(manageAvailability);
 const {
   manageTherapyDiarySharing, readPrivacyProtectedTherapyPage,
+  manageDiaryEvolution,
   getPrivacy17ContinuityLink,
 } = require("./src/therapy/diaryPrivacy");
 const {localPrivacyEnabled} = require("./src/accounts/privacy17Gate");
@@ -188,6 +189,8 @@ exports.managePrivacy17Professional =
 exports.managePrivacy17Profile = onCall({localGate: localPrivacyEnabled}, managePrivacy17Profile);
 const {managePrivacy17Continuity} = require("./src/therapy/privacy17Continuity");
 exports.managePrivacy17Continuity = onCall({localGate: localPrivacyEnabled}, managePrivacy17Continuity);
+exports.manageDiaryEvolution =
+  onCall({localGate: localPrivacyEnabled}, manageDiaryEvolution);
 exports.manageTherapyDiarySharing = onCall({localGate: localPrivacyEnabled}, manageTherapyDiarySharing);
 exports.readPrivacyProtectedTherapyPage = onCall({localGate: localPrivacyEnabled}, readPrivacyProtectedTherapyPage);
 exports.getPrivacy17ContinuityLink = onCall({localGate: localPrivacyEnabled}, getPrivacy17ContinuityLink);

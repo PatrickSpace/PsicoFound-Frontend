@@ -1,3 +1,4 @@
+const {evolutionEnabled} = require("./diaryProjection");
 const {
   diaryCollection, manualDiaryEnabled, manualDiaryPayload,
 } = require("./manualDiary");
@@ -544,12 +545,14 @@ async function createEmotionalCheckin(request) {
       }
       return {id: ref.id};
     }
+    const isPrivate = manual && await evolutionEnabled(db, transaction);
     const trustedIdentity = {...identity(ctx), pacienteNombre: ctx.authorName,
       terapeutaNombre: therapist.nombre || ""};
     const now = FieldValue.serverTimestamp();
     transaction.create(ref, {
       ...trustedIdentity, ...payload, requestHash: hash,
       ...(manual ? {version: 1, archived: false} : {}),
+      ...(isPrivate ? {sharedDiaryFields: [], sharingRevision: 0} : {}),
       createdBy: ctx.uid, authorName: ctx.authorName,
       createdAt: now, updatedAt: now,
     });
