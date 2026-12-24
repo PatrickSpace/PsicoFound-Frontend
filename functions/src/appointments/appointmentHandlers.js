@@ -1,3 +1,4 @@
+const {enforcePrivacyBooking} = require("../accounts/privacy17Gate");
 /* eslint-disable max-len */
 const {assertReceptionAllowed, usableSlots} = require("../onboarding/professionalSetup");
 const firestoreAdmin = require("firebase-admin/firestore");
@@ -909,6 +910,7 @@ async function rescheduleAppointment(request) {
       const therapy = (await transaction.get(therapyRef)).data();
       if (!therapy) throw new HttpsError("failed-precondition", "La terapia asociada no existe.");
       const actor = await authorizeTherapyActor(transaction, db, auth, therapy, data.mode || "patient");
+      await enforcePrivacyBooking(db, transaction, therapy.pacienteUid, therapy.terapeutaId);
       assertCommercialChange(current, actor.mode, "reschedule");
       let nextSlotSnapshot = null;
       let schedule;
@@ -1263,6 +1265,7 @@ async function changeTherapyStatus(request) {
       );
     }
     if (status === "activo" && therapy.estado !== "activo") {
+      await enforcePrivacyBooking(db, transaction, therapy.pacienteUid, therapy.terapeutaId);
       const capacityGuard = await readActiveTherapyGuard(transaction, db, therapy.pacienteUid);
       const activeSnapshot = await transaction.get(activeTherapiesQuery(db, therapy.pacienteUid));
       assertActiveTherapyCapacity(activeSnapshot);

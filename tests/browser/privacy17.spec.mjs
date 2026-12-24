@@ -49,3 +49,31 @@ test("privacy settings withdraw and restore the diary from the latest active the
     await professional.close();
   }
 });
+
+test("patient reviews a block and an account request through privacy settings", async ({page}) => {
+  const app = await seedPrivacy17();
+  const { adminFirestore } = await import("../helpers/admin-sdk.mjs");
+  const db = adminFirestore.getFirestore(app);
+  for (const id of ["b-active", "b-old"]) {
+    await db.doc(`citas/survey-share-${id}`).update({ fecha: "2025-05-07", hora: "10:00" });
+  }
+  await login(page, "B", "patient");
+  await page.goto("/terapiadetail?id=b-active&contextMode=patient");
+  await page.getByRole("link", { name: "Bloquear profesional" }).click();
+  await page.getByRole("button", { name: /Revisar bloqueo/ }).click();
+  await expect(page.getByText("2 terapias se cerrarán", { exact: false })).toBeVisible();
+  await page.getByRole("button", { name: "Volver", exact: true }).click();
+  await page.getByRole("button", { name: /Revisar bloqueo/ }).click();
+  await page.getByRole("button", { name: "Confirmar", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Profesionales bloqueados" })).toBeVisible();
+  await page.getByRole("button", { name: "Desbloquear" }).click();
+  await expect(page.getByRole("heading", { name: "Profesionales bloqueados" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Solicitar eliminación" }).click();
+  await page.getByLabel("Confirma tu contraseña").fill(password);
+  await page.getByRole("button", { name: "Confirmar", exact: true }).click();
+  await expect(page.getByText(/Solicitud en revisión · QA-/)).toBeVisible();
+  await page.goto("/dashboard");
+  await expect(page).toHaveURL(/cuenta-y-privacidad-qa/);
+  await page.getByRole("button", { name: "Retirar solicitud" }).click();
+  await expect(page.getByRole("button", { name: "Solicitar eliminación" })).toBeVisible();
+});

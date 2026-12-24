@@ -1,3 +1,4 @@
+import { therapyDiaryPrivacyQA } from "@/services/therapyDiaryPrivacyService";
 import { createRouter, createWebHistory } from "vue-router";
 import { useAuthStore } from "@/store/auth";
 import { safeReturnPath } from "@/utils/returnPath";
@@ -30,6 +31,10 @@ import { shouldRouteToAdmin, ADMIN_MOVED_PATH } from "@/utils/adminPortal";
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes: [
+    ...(therapyDiaryPrivacyQA ? [{
+      path: "/cuenta-y-privacidad-qa", name: "privacy-17-qa",
+      component: () => import("@/views/mainviews/Privacy17LifecycleView.vue"),
+    }] : []),
     { path: ADMIN_MOVED_PATH, name: "admin-moved", component: () => import("@/views/Auth/AdminMovedView.vue"), meta: { public: true } },
     { path: "/admin/:pathMatch(.*)*", redirect: ADMIN_MOVED_PATH },
     { path: "/psicologos", redirect: ADMIN_MOVED_PATH },
@@ -245,6 +250,11 @@ router.beforeEach(async (to) => {
     ]);
     if (appContext.userProfile) {
       const access = await getAccountAccessStatus();
+      if (access.privacy17Status === "deletion_requested" &&
+          (access.privacy17WholeAccount || appContext.activeMode === "patient")) {
+        if (to.name === "privacy-17-qa") return;
+        return { name: "privacy-17-qa" };
+      }
       if (access.reason === "consent_required") {
         return {path: "/registro", query: {redirect: safeReturnPath(to.fullPath)}};
       }

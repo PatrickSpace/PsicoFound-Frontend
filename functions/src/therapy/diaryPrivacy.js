@@ -2,18 +2,13 @@ const {FieldPath, FieldValue, getFirestore} = require("firebase-admin/firestore"
 const {HttpsError} = require("firebase-functions/v2/https");
 const {context} = require("./followupHandlers");
 
-function localPrivacyEnabled(env = process.env) {
-  return env.ENABLE_PRIVACY_17_QA === "true" &&
-    env.FUNCTIONS_EMULATOR === "true" &&
-    /^demo-[a-z0-9-]+$/.test(env.GCLOUD_PROJECT || "") &&
-    /^127\.0\.0\.1:[0-9]+$/.test(env.FIRESTORE_EMULATOR_HOST || "") &&
-    /^127\.0\.0\.1:[0-9]+$/.test(env.FIREBASE_AUTH_EMULATOR_HOST || "");
-}
+const {privacyEnabled} = require("../accounts/privacy17Gate");
 
 async function requireQa(db, tx) {
-  if (!localPrivacyEnabled() ||
-    (await tx.get(db.doc("runtime_controls/privacy_17"))).data()?.enabled !== true) {
-    throw new HttpsError("failed-precondition", "Privacidad por terapia está desactivada.");
+  if (!await privacyEnabled(db, tx)) {
+    throw new HttpsError(
+        "failed-precondition", "Privacidad por terapia está desactivada.",
+    );
   }
 }
 
@@ -159,6 +154,6 @@ async function getPrivacy17ContinuityLink(request) {
 }
 
 module.exports = {
-  localPrivacyEnabled, manageTherapyDiarySharing, readPrivacyProtectedTherapyPage,
+  manageTherapyDiarySharing, readPrivacyProtectedTherapyPage,
   getPrivacy17ContinuityLink,
 };

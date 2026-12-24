@@ -25,7 +25,7 @@ service cloud.firestore {
     }
 
     function signedIn() {
-      return authenticatedAccount() &&
+      return authenticatedAccount() && !privacy17WholeAccountPending() &&
         (!exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('accountStatus', 'active') != 'suspended');
     }
@@ -69,7 +69,17 @@ service cloud.firestore {
         get(/databases/$(database)/documents/runtime_controls/independent_profiles).data.get('enabled', false) == true;
     }
 
+    function privacy17DeletionPending() {
+      let path = /databases/$(database)/documents/privacy_17_patients/$(request.auth.uid);
+      return diaryPrivacyQAEnabled() && exists(path) &&
+        get(path).data.get('status', '') == 'deletion_requested';
+    }
+
     function mayReadPersonalPatientData() {
+      return !privacy17DeletionPending() && personalPatientRoleAllowed();
+    }
+
+    function personalPatientRoleAllowed() {
       return (!exists(/databases/$(database)/documents/users/$(request.auth.uid)) && !independentProfilesEnabled()) ||
         (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
           (currentUserDoc().data.get('independentProfiles', false) != true ||
@@ -96,6 +106,12 @@ service cloud.firestore {
 
     function ownsExistingPatientDoc() {
       return signedIn() && resource.data.pacienteUid == request.auth.uid && mayReadPersonalPatientData();
+    }
+
+    function privacy17WholeAccountPending() {
+      return privacy17DeletionPending() &&
+        get(/databases/$(database)/documents/privacy_17_patients/$(request.auth.uid))
+          .data.receipt.get('scope', '') == 'whole_account';
     }
 
     function assignedTherapist(therapistId) {
@@ -177,7 +193,8 @@ service cloud.firestore {
 
     match /support_requests/{requestId} {
       allow read: if isAdmin() || (
-        signedIn() && resource.data.requesterUid == request.auth.uid
+        (signedIn() || (authenticatedAccount() && privacy17WholeAccountPending())) &&
+          resource.data.requesterUid == request.auth.uid
       );
       allow write: if false;
     }

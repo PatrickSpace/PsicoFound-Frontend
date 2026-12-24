@@ -8,7 +8,7 @@ import { accounts, password, projectId } from "./helpers/followup-fixtures.mjs";
 import { seedPrivacy17 } from "./helpers/privacy17-fixtures.mjs";
 
 const require = createRequire(import.meta.url);
-const { localPrivacyEnabled } = require("../functions/src/therapy/diaryPrivacy");
+const { localPrivacyEnabled } = require("../functions/src/accounts/privacy17Gate");
 const authHost = "127.0.0.1:9099";
 const functionsHost = "127.0.0.1:5001";
 
@@ -60,6 +60,30 @@ test("real callable and Firestore rules revoke prior and future diary visibility
     await assert.rejects(getDocFromServer(doc(clients.B.db, pointer.path)), { code: "permission-denied" });
     await pointer.update({ previousTherapyId: "c-old" });
     assert.deepEqual((await link("B")).result, { previousTherapyId: "" });
+
+    await admin.doc(`privacy_17_patients/${accounts.B.uid}/affected/b-other`).set({
+      status: "eligible_for_matching",
+    });
+    await admin.doc("emotional_checkins/continuity-prior").set({
+      terapiaId: "b-other", pacienteUid: accounts.B.uid, terapeutaId: "therapist-d",
+      mood: "QA-CONTINUIDAD", note: "SINTÉTICA", hiddenClinicalNote: "NO-MOSTRAR",
+    });
+    const continuity = (who, action, rest = {}) => call(who, "managePrivacy17Continuity", {
+      action, therapyId: "b-active", ...rest,
+    });
+    assert.equal((await continuity("B", "status")).result.options[0].id, "b-other");
+    assert.deepEqual((await continuity("A", "read")).result.sections, {});
+    assert.equal((await continuity("D", "read")).error.status, "PERMISSION_DENIED");
+    const grant = { previousTherapyId: "b-other", sections: ["diary"], revision: 0, confirm: true };
+    assert.equal((await continuity("A", "save", grant)).error.status, "PERMISSION_DENIED");
+    assert.equal((await continuity("B", "save", { ...grant, confirm: false })).error.status, "INVALID_ARGUMENT");
+    assert.equal((await continuity("B", "save", grant)).result.revision, 1);
+    const selected = (await continuity("A", "read")).result.sections;
+    assert.deepEqual(Object.keys(selected), ["diary"]);
+    assert.deepEqual(selected.diary[0], { id: "continuity-prior", mood: "QA-CONTINUIDAD", note: "SINTÉTICA" });
+    assert.equal((await continuity("B", "save", { ...grant, sections: [] })).error.status, "ABORTED");
+    assert.equal((await continuity("B", "save", { ...grant, sections: [], revision: 1 })).result.revision, 2);
+    assert.deepEqual((await continuity("A", "read")).result.sections, {});
 
     const pref = (who, action, options = {}) => call(who, "manageTherapyDiarySharing", { action, therapyId: "b-active", ...options });
     const page = (who, kind, therapyId = "b-active") => call(who, "readPrivacyProtectedTherapyPage", { therapyId, kind });

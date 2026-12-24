@@ -1,3 +1,4 @@
+const {privacyEnabled} = require("../accounts/privacy17Gate");
 const firestoreAdmin = require("firebase-admin/firestore");
 const {
   receptionAllowed, commercialRateReady, usableSlots,
@@ -43,7 +44,24 @@ async function getRecommendedTherapists(request) {
     throw new HttpsError("failed-precondition", "El filtro de distrito solo corresponde a atención presencial.");
   }
   const requiredCriteria = [];
-  const therapists = await getReceptionTherapists(db);
+  let therapists = await getReceptionTherapists(db);
+  if (await privacyEnabled(db)) {
+    const [state, blocked, professionals] = await Promise.all([
+      db.doc(`privacy_17_patients/${uid}`).get(),
+      db.collection(`privacy_17_patients/${uid}/blocked`).get(),
+      db.collection("privacy_17_professionals").get(),
+    ]);
+    if (state.exists && state.data().status !== "active") {
+      throw new HttpsError("permission-denied", "Tu perfil no está activo.");
+    }
+    const excluded = new Set([
+      ...blocked.docs.filter((doc) => doc.data().blocked === true)
+          .map((doc) => doc.id),
+      ...professionals.docs.filter((doc) => doc.data().status !== "active")
+          .map((doc) => doc.id),
+    ]);
+    therapists = therapists.filter((therapist) => !excluded.has(therapist.id));
+  }
   const matches = findMatchingTherapists(
       therapists,
       criteria,

@@ -304,8 +304,12 @@
                   :loading="loadingTherapyPrivacy" @click="openTherapyPrivacy">
                   Privacidad de mi última terapia activa
                 </v-btn>
+                <v-btn :to="{ name: 'privacy-17-qa' }" variant="text" class="text-wrap h-auto py-2">
+                  Gestionar mi perfil paciente
+                </v-btn>
                 <p v-if="therapyPrivacyNotice" role="status" class="mt-2 mb-0">{{ therapyPrivacyNotice }}</p>
               </div>
+              <ProfessionalExitPrivacy v-if="therapyDiaryPrivacyQA && appContext.activeMode === 'psychologist'" />
               <v-alert
                 v-if="accountMessage"
                 class="mb-4"
@@ -754,6 +758,7 @@
 </template>
 
 <script setup>
+import ProfessionalExitPrivacy from "@/components/Privacy/ProfessionalExitPrivacy.vue";
 import { therapyDiaryPrivacyQA } from "@/services/therapyDiaryPrivacyService";
 import { getLatestActiveTherapyByPatient } from "@/services/terapiaService";
 import { sendVerificationEmail } from "@/services/emailVerificationService";

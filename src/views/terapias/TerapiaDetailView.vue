@@ -22,6 +22,9 @@
         label="Terapia del paciente" variant="outlined" @update:model-value="selectTherapy" />
       <TherapyDiaryPrivacy v-if="therapyDiaryPrivacyQA && isPatientMode && normalizedTherapyStatus === 'activo' && therapy"
         :key="therapy.id" :therapy-id="therapy.id" :focus-on-mount="route.hash === '#privacidad-terapia'" />
+      <TherapyContinuityPrivacy v-if="therapyDiaryPrivacyQA && therapy && normalizedTherapyStatus === 'activo'"
+        :key="`continuity-${therapy.id}-${appContext.activeMode}`"
+        :therapy-id="therapy.id" :mode="appContext.activeMode" />
       <SharedInitialSummary v-if="isPsychologistMode && therapy" :therapy-id="therapy.id" :mode="appContext.activeMode" />
       <v-row v-if="therapy" align="stretch">
         <v-col cols="12" md="8" class="d-flex">
@@ -79,6 +82,10 @@
                 <v-btn class="pf-btn-secondary" :to="followupRoute('/progreso')">Objetivos de esta terapia</v-btn>
                 <v-btn v-if="isPsychologistMode" class="pf-btn-secondary" :to="followupRoute('/herramientas')">Ejercicios de esta terapia</v-btn>
                 <v-btn class="pf-btn-secondary" :to="followupRoute('/historial')">Historial terapéutico</v-btn>
+                <v-btn v-if="therapyDiaryPrivacyQA && isPatientMode" variant="text"
+                  :to="{ name: 'privacy-17-qa', query: { therapyId: therapy.id } }">
+                  Bloquear profesional
+                </v-btn>
               </div>
               <form v-if="canManageExploration" class="mb-4" @submit.prevent="finishExploration">
                 <v-text-field v-model="approach" label="Tipo de terapia acordado" maxlength="80"
@@ -189,6 +196,7 @@
 </template>
 
 <script setup>
+import TherapyContinuityPrivacy from "@/components/Privacy/TherapyContinuityPrivacy.vue";
 import TherapyDiaryPrivacy from "@/components/Privacy/TherapyDiaryPrivacy.vue";
 import { therapyDiaryPrivacyQA } from "@/services/therapyDiaryPrivacyService";
 import { computed, onBeforeUnmount, ref, watch } from "vue";

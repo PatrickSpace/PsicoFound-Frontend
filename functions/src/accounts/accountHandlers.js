@@ -1,3 +1,4 @@
+const {privacyEnabled} = require("./privacy17Gate");
 const {surveyInputMode} = require("../chat/surveyPolicy");
 /* eslint-disable max-len */
 const firestoreAdmin = require("firebase-admin/firestore");
@@ -174,9 +175,18 @@ async function exportOwnData(request) {
 
 async function getAccountAccessStatus(request) {
   const auth = requireAuth(request);
-  const user = (await firestoreAdmin.getFirestore().doc(`users/${auth.uid}`).get()).data();
-  return {...evaluateAccess(user, auth, await readLegalPolicy()),
-    survey: {inputMode: surveyInputMode()}};
+  const db = firestoreAdmin.getFirestore();
+  const user = (await db.doc(`users/${auth.uid}`).get()).data();
+  const access = evaluateAccess(user, auth, await readLegalPolicy());
+  if (await privacyEnabled(db)) {
+    const {status, receipt} = (await db.doc(
+        `privacy_17_patients/${auth.uid}`,
+    ).get()).data() || {};
+    access.privacy17Status = status || "active";
+    access.privacy17WholeAccount = status === "deletion_requested" &&
+      receipt?.scope === "whole_account";
+  }
+  return {...access, survey: {inputMode: surveyInputMode()}};
 }
 
 async function acceptCurrentConsent(request) {

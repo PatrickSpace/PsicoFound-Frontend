@@ -8,6 +8,20 @@ const {onCall: firebaseOnCall, HttpsError} = require("firebase-functions/v2/http
 const {requireVerifiedEmail} = require("../accounts/accessPolicy");
 const {recordAccountActivity} = require("../accounts/accountLifecycle");
 const {recordOperationalAlert} = require("./operationalAlerts");
+const {privacyEnabled} = require("../accounts/privacy17Gate");
+const CLOSURE_CALLS = new Set([
+  "managePrivacy17Profile", "getAccountAccessStatus", "createSupportRequest",
+]);
+const PROFESSIONAL_CALLS = new Set([
+  "managePrivacy17Professional", "getProfessionalSetup", "updateProfessionalSetup", "manageAvailability",
+  "startRegularTherapy", "managePsychologistBookingOffers",
+  "setPsychologistPaymentRate", "readPrivacyProtectedTherapyPage",
+]);
+const SHARED_CALLS = new Set([
+  "getTherapySharedSummary", "getTherapySharedHistory", "createFollowupGoal",
+  "recordGoalProgress", "saveLongTermGoal", "assignFollowupExercise",
+  "rescheduleAppointment", "changeAppointmentStatus", "updateAppointmentDetails",
+]);
 const PRIVACY_OPERATIONS = new Set(["diagnoseAccountDeletion", "authorizeAccountDeletion", "executeAccountDeletion"]);
 function onCall(options, handler) {
   if (typeof options === "function") {
@@ -39,6 +53,22 @@ function onCall(options, handler) {
         if (user?.accountStatus === "suspended" &&
             !["getAccountAccessStatus", "suspendOwnAccount", "reactivateOwnAccount", "exportOwnData"].includes(handler.name)) {
           throw new HttpsError("permission-denied", "Tu cuenta está suspendida. Tus datos se conservan.", {reason: "account_suspended"});
+        }
+        const db = firestoreAdmin.getFirestore();
+        if (!CLOSURE_CALLS.has(handler.name) && await privacyEnabled(db)) {
+          const state = (await db.doc(`privacy_17_patients/${request.auth.uid}`).get()).data();
+          const professional = user?.roles?.includes("psychologist") ||
+            user?.rol === "psicologo";
+          const professionalAction = professional && (PROFESSIONAL_CALLS.has(handler.name) ||
+            SHARED_CALLS.has(handler.name) && request.data?.mode === "psychologist");
+          if (state?.status === "deletion_requested" &&
+              (state.receipt?.scope === "whole_account" || !professionalAction)) {
+            throw new HttpsError("permission-denied", "Tu perfil está en revisión de privacidad.");
+          }
+          if (state?.status === "suspended" && !professionalAction &&
+              !["exportOwnData", "getPatientCareGuide", "getTherapySharedSummary"].includes(handler.name)) {
+            throw new HttpsError("permission-denied", "Tu perfil paciente está en baja reversible.");
+          }
         }
         const deletion = await firestoreAdmin.getFirestore().doc(`account_requests/${request.auth.uid}_deletion`).get();
         if (deletion.data()?.accessBlocked === true) throw new HttpsError("permission-denied", "Esta cuenta está cerrada o su eliminación está en curso.");
