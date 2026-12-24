@@ -346,6 +346,12 @@ service cloud.firestore {
       }
     }
 
+    match /therapy_diary_entries/{entryId} {
+      // Professional reads go exclusively through the revocable consent check.
+      allow read: if diaryPrivacyQAEnabled() && ownsExistingPatientDoc();
+      allow write: if false;
+    }
+
     match /emotional_checkins/{checkinId} {
       allow read: if ownsExistingPatientDoc() ||
         (!diaryPrivacyQAEnabled() && ownsExistingTherapistDoc());

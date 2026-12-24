@@ -1,6 +1,7 @@
 const {FieldPath, FieldValue, getFirestore} =
   require("firebase-admin/firestore");
 const {HttpsError} = require("firebase-functions/v2/https");
+const {diaryCollection, manualDiaryEnabled} = require("./manualDiary");
 const {context} = require("./followupHandlers");
 
 const {privacyEnabled} = require("../accounts/privacy17Gate");
@@ -79,7 +80,7 @@ function canReturnHistory(doc, therapy, shared) {
 
 async function readPrivacyProtectedTherapyPage(request) {
   const data = request.data || {};
-  if (!["diary", "history"].includes(data.kind) ||
+  if (!["diary", "manual_diary", "history"].includes(data.kind) ||
     [data.cursor, data.sourceId].some((value) => value !== undefined &&
       (typeof value !== "string" || value.length > 1500 ||
         value.includes("/")))) {
@@ -102,11 +103,19 @@ async function readPrivacyProtectedTherapyPage(request) {
       (active !== undefined && active !== true)) {
       throw new HttpsError("permission-denied", "Terapia no autorizada.");
     }
-    const {shared} = await readConsent(db, tx, therapy);
-    const diary = data.kind === "diary";
+    const manualEnabled = await manualDiaryEnabled(db, tx);
+    const manual = data.kind === "manual_diary";
+    if (manual && !manualEnabled) {
+      throw new HttpsError("failed-precondition", "Diario manual inactivo.");
+    }
+    const consent = await readConsent(db, tx, therapy);
+    const shared = consent.shared &&
+      (!manualEnabled || therapy.estado === "activo");
+    const diary = manual || data.kind === "diary";
     if (diary && !shared) return {items: [], hasMore: false};
     const pageSize = 50;
-    const collection = diary ? "emotional_checkins" : "longitudinal_history";
+    const collection = manual ? diaryCollection :
+      diary ? "emotional_checkins" : "longitudinal_history";
     let query = db.collection(collection)
         .where("terapiaId", "==", therapy.id);
     if (!diary && data.sourceId) {
@@ -120,7 +129,8 @@ async function readPrivacyProtectedTherapyPage(request) {
       items: documents.filter((doc) => {
         if (!diary) return canReturnHistory(doc, therapy, shared);
         const item = doc.data();
-        return item.pacienteUid === therapy.pacienteUid &&
+        return (!manual || item.archived !== true) &&
+          item.pacienteUid === therapy.pacienteUid &&
           item.terapeutaId === therapy.terapeutaId;
       }).map((doc) => serializable(doc.data(), doc.id)),
       hasMore: snapshot.size > pageSize,

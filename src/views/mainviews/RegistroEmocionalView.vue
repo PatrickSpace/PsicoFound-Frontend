@@ -21,7 +21,7 @@
               class="pf-btn-secondary"
               :disabled="loading || !activeTherapy"
               data-care-guide="add-emotion"
-              @click="openCheckin"
+              @click="openCheckin()"
             >
               Agregar registro
             </v-btn>
@@ -43,18 +43,27 @@
       <TherapySelect v-if="therapyDiaryPrivacyQA && diaryTherapies.length"
         label="Diario de la terapia" :items="diaryOptions" :model-value="diaryTherapyId"
         class="mb-3" variant="outlined" @update:model-value="selectDiary" />
+      <v-btn v-if="manualDiaryQA && isPatientMode && activeTherapy"
+        variant="text" class="mb-4" :to="{
+          name: 'terapiadetail', query: { id: activeTherapy.id, contextMode: 'patient' }, hash: '#privacidad-terapia'
+        }">
+        Revisar permiso para compartir
+      </v-btn>
+      <p v-if="manualDiaryQA && selectedDiary && !activeTherapy && isPatientMode"
+        class="text-body-2 mb-4">Historial de esta terapia · solo lectura</p>
       <v-alert
-        v-if="isPatientMode && !activeTherapy && !loading"
+        v-if="isPatientMode && !activeTherapy && !loading && (!manualDiaryQA || !selectedDiary)"
         class="mb-5"
         color="warning"
         variant="tonal"
         icon="mdi-information-outline"
       >
-        Cuando tengas una terapia activa podrás registrar estados emocionales
-        asociados a tu proceso.
+        {{ manualDiaryQA && diaryTherapies.length
+          ? "Selecciona una terapia para abrir su diario."
+          : "Cuando tengas una terapia activa podrás registrar estados emocionales asociados a tu proceso." }}
       </v-alert>
 
-      <v-row class="mb-4" align="stretch">
+      <v-row v-if="!manualDiaryQA || selectedDiary" class="mb-4" align="stretch">
         <v-col cols="12" md="4" class="d-flex">
           <v-card
             class="pa-4 card-backgoundcustom flex-grow-1 emotional-stat-card"
@@ -64,7 +73,7 @@
             <div class="d-flex align-center justify-space-between ga-3">
               <div>
                 <div class="text-body-2 text-medium-emphasis">Registros</div>
-                <div class="text-h4 font-weight-bold mt-1">{{ checkins.length }}</div>
+                <div class="text-h4 font-weight-bold mt-1">{{ activeEntries.length }}</div>
                 <div class="text-caption text-medium-emphasis">
                   Estados emocionales
                 </div>
@@ -121,7 +130,7 @@
         </v-col>
       </v-row>
 
-      <v-card class="pa-4 card-backgoundcustom" elevation="2" variant="text">
+      <v-card v-if="!manualDiaryQA || selectedDiary" class="pa-4 card-backgoundcustom" elevation="2" variant="text">
         <v-card-title
           class="d-flex align-center ga-2 text-h6 font-weight-bold px-0 pt-0"
         >
@@ -130,13 +139,17 @@
         </v-card-title>
         <v-card-text>
           <v-divider class="mb-4" />
+          <v-btn v-if="manualDiaryQA && isPatientMode && archivedEntries.length" variant="text"
+            :aria-pressed="showArchived" @click="showArchived = !showArchived">
+            {{ showArchived ? "Ver registros activos" : "Ver archivados" }}
+          </v-btn>
 
           <div v-if="loading" class="py-8 d-flex justify-center">
             <v-progress-circular indeterminate color="secondary" />
           </div>
 
           <v-empty-state
-            v-else-if="checkins.length === 0"
+            v-else-if="visibleEntries.length === 0"
             headline="Aún no hay registros emocionales"
             text="Los registros ayudan a observar continuidad entre sesiones sin reemplazar la evaluación clínica."
             icon="mdi-emoticon-neutral-outline"
@@ -144,8 +157,8 @@
 
           <v-list v-else class="bg-transparent" lines="three">
             <v-list-item
-              v-for="checkin in checkins"
-              :key="checkin.id"
+              v-for="checkin in visibleEntries"
+              :key="checkin.displayKey"
               class="checkin-item mb-2"
             >
               <template #prepend>
@@ -154,11 +167,14 @@
                 </v-avatar>
               </template>
               <v-list-item-title>
-                {{ checkin.mood }} · intensidad {{ checkin.intensity }}/10
+                <span v-for="emotion in emotionsForEntry(checkin)" :key="emotion.mood" class="d-block">
+                  {{ emotion.mood }} · intensidad {{ emotion.intensity }}/10
+                </span>
               </v-list-item-title>
               <v-list-item-subtitle>
-                Energía {{ checkin.energy }}/10 · Sueño
-                {{ checkin.sleepQuality }}/10
+                <span v-if="checkin.energy != null">Energía {{ checkin.energy }}/10</span>
+                <span v-if="checkin.energy != null && checkin.sleepQuality != null"> · </span>
+                <span v-if="checkin.sleepQuality != null">Sueño {{ checkin.sleepQuality }}/10</span>
                 <span v-if="isPsychologistMode && checkin.pacienteNombre">
                   · {{ checkin.pacienteNombre }}
                 </span>
@@ -177,21 +193,45 @@
                   {{ tag }}
                 </v-chip>
               </div>
+              <div v-if="manualDiaryQA && activeTherapy && isPatientMode && !checkin.archived && checkin.emotions"
+                class="d-flex flex-wrap">
+                <v-btn size="small" variant="text" @click="openCheckin(checkin)">Editar registro</v-btn>
+                <v-btn size="small" variant="text" @click="archiveTarget = checkin">Archivar registro</v-btn>
+              </div>
             </v-list-item>
           </v-list>
         </v-card-text>
       </v-card>
 
+      <v-dialog v-if="manualDiaryQA && isPatientMode" :model-value="Boolean(archiveTarget)"
+        :persistent="saving" @update:model-value="archiveTarget = null" max-width="480">
+        <v-card title="¿Archivar este registro?">
+          <v-card-text>Se conserva en Archivados y sale de los indicadores y de la vista del profesional.
+            <v-alert v-if="saveError" type="error" class="mt-3">{{ saveError }}</v-alert>
+          </v-card-text>
+          <v-card-actions>
+            <v-btn :disabled="saving" @click="archiveTarget = null">Volver</v-btn>
+            <v-btn :loading="saving" @click="archiveEntry">Confirmar archivo</v-btn>
+          </v-card-actions>
+        </v-card>
+      </v-dialog>
       <v-dialog :retain-focus="!careGuide.spotlight" v-if="isPatientMode" v-model="checkinDialog" class="bg-transparent" max-width="760">
         <v-card class="pa-4 card-backgoundcustom" elevation="2" variant="text">
           <v-card-title class="text-h6 font-weight-bold px-0 pt-0">
-            Agregar registro emocional
+            {{ editingEntry ? "Editar registro emocional" : "Agregar registro emocional" }}
           </v-card-title>
           <v-card-text>
             <v-alert data-care-guide="emotion-visibility" v-if="activeTherapy" class="mb-4" type="info" variant="tonal">
-              Este registro y su nota serán visibles para el profesional vinculado
-              a tu proceso: {{ activeTherapy.terapeutaNombre || 'tu profesional' }}.
-              Terapia: {{ activeTherapy.id }}. El personal administrador autorizado también puede acceder.
+              <template v-if="manualDiaryQA">
+                Diario de {{ activeTherapy.terapeutaNombre || "esta terapia" }}.
+                Tu profesional solo puede leerlo si tú autorizas compartir el diario de esta terapia.
+                Puedes retirar el acceso desde la privacidad de la terapia.
+              </template>
+              <template v-else>
+                Este registro y su nota serán visibles para el profesional vinculado
+                a tu proceso: {{ activeTherapy.terapeutaNombre || 'tu profesional' }}.
+                Terapia: {{ activeTherapy.id }}. El personal administrador autorizado también puede acceder.
+              </template>
             </v-alert>
             <v-alert
               v-if="!activeTherapy"
@@ -203,7 +243,35 @@
               Cuando tengas una terapia activa podrás registrar estados
               emocionales asociados a tu proceso.
             </v-alert>
-            <v-row>
+            <template v-if="manualDiaryQA">
+              <h2 class="text-subtitle-1 mb-2">¿Qué sentiste?</h2>
+              <div class="d-flex flex-wrap ga-2 mb-4" aria-label="Emociones">
+                <v-btn v-for="mood in availableMoods" :key="mood" size="small"
+                  :variant="form.emotions.includes(mood) ? 'flat' : 'outlined'"
+                  color="secondary" :aria-pressed="form.emotions.includes(mood)"
+                  :disabled="saving" @click="toggleMood(mood)">
+                  {{ mood }}
+                </v-btn>
+              </div>
+              <v-slider v-for="mood in form.emotions" :key="mood"
+                v-model="form.intensities[mood]" :label="`Intensidad de ${mood}`"
+                min="1" max="10" step="1" thumb-label="always" :disabled="saving" color="secondary" />
+              <v-textarea v-model="form.note" label="¿Qué pasó? (opcional)"
+                rows="2" counter="2000" maxlength="2000" variant="outlined" :disabled="saving" />
+              <details>
+                <summary class="mb-3">Energía, sueño y etiquetas (opcional)</summary>
+                <div class="d-flex flex-wrap ga-3">
+                  <v-select v-model="form.energy" :items="scaleOptions" label="Energía"
+                    clearable variant="outlined" :disabled="saving" />
+                  <v-select v-model="form.sleepQuality" :items="scaleOptions" label="Sueño"
+                    clearable variant="outlined" :disabled="saving" />
+                </div>
+                <v-combobox v-model="form.tags" :items="tagSuggestions" label="Etiquetas" hint="Hasta 12 etiquetas" persistent-hint
+                  multiple chips closable-chips variant="outlined" :disabled="saving" />
+              </details>
+              <v-alert v-if="saveError" type="error" class="mt-3">{{ saveError }}</v-alert>
+            </template>
+            <v-row v-else>
               <v-col cols="12" md="6">
                 <v-select
                   v-model="form.mood"
@@ -308,11 +376,13 @@ import { getTherapistByUserUid } from "@/services/psicologoService";
 import {
   getActiveTherapyByPatient, getTherapiesByPatient, getTherapiesByTherapist, sortTherapiesByCreation,
 } from "@/services/terapiaService";
-import { therapyDiaryPrivacyQA } from "@/services/therapyDiaryPrivacyService";
+import { manualDiaryQA, therapyDiaryPrivacyQA } from "@/services/therapyDiaryPrivacyService";
 import TherapySelect from "@/components/Terapias/TherapySelect.vue";
 import { formatTherapyDate } from "@/utils/therapyContext";
 import {
   createEmotionalCheckin,
+  amendManualDiaryEntry,
+  emotionsForEntry,
   getCheckinsByPatient,
   getCheckinsByTherapist,
   getSharedCheckinsByTherapy,
@@ -331,7 +401,16 @@ const diaryOptions = computed(() => diaryTherapies.value.map((therapy) => ({
   value: therapy.id,
   title: `${isPatientMode.value ? therapy.terapeutaNombre : therapy.pacienteNombre} · ${formatTherapyDate(therapy.fechaCreacion, { dateOnly: true })} · ${therapy.estado}`,
 })));
+const selectedDiary = computed(() => diaryTherapies.value.find((therapy) => therapy.id === diaryTherapyId.value));
 const checkins = ref([]);
+const saveError = ref("");
+const editingEntry = ref(null);
+const archiveTarget = ref(null);
+const showArchived = ref(false);
+const activeEntries = computed(() => checkins.value.filter((entry) => entry.archived !== true));
+const archivedEntries = computed(() => checkins.value.filter((entry) => entry.archived === true));
+const visibleEntries = computed(() => showArchived.value ? archivedEntries.value : activeEntries.value);
+const scaleOptions = Array.from({ length: 10 }, (_, index) => index + 1);
 const loading = ref(false);
 const saving = ref(false);
 const errorMessage = ref("");
@@ -364,6 +443,8 @@ const tagSuggestions = [
 
 const form = reactive({
   mood: null,
+  emotions: [],
+  intensities: {},
   intensity: 5,
   energy: 5,
   sleepQuality: 5,
@@ -371,30 +452,32 @@ const form = reactive({
   tags: [],
 });
 
+const availableMoods = computed(() => [...new Set([
+  ...moodOptions, ...(editingEntry.value?.emotions || []).map(({ mood }) => mood),
+])]);
+
 const isPsychologistMode = computed(
   () => appContext.activeMode === "psychologist"
 );
 const isPatientMode = computed(() => appContext.activeMode === "patient");
 
 const averageIntensity = computed(() => {
-  if (!checkins.value.length) return "-";
-
-  const total = checkins.value.reduce(
-    (sum, checkin) => sum + Number(checkin.intensity || 0),
-    0
-  );
-  return (total / checkins.value.length).toFixed(1);
+  const values = activeEntries.value.flatMap(emotionsForEntry)
+    .map((emotion) => emotion.intensity).filter(Number.isFinite);
+  if (!values.length) return "-";
+  return (values.reduce((sum, value) => sum + value, 0) / values.length).toFixed(1);
 });
 
-const latestMood = computed(() => checkins.value[0]?.mood || "-");
+const latestMood = computed(() =>
+  emotionsForEntry(activeEntries.value[0] || {}).map((emotion) => emotion.mood).join(", ") || "-");
 
 const canSave = computed(
   () =>
     isPatientMode.value && !loading.value &&
     activeTherapy.value?.pacienteUid === currentUser.value?.uid &&
     Boolean(activeTherapy.value?.id) &&
-    typeof form.mood === "string" &&
-    form.mood.trim().length > 0
+    (manualDiaryQA ? form.emotions.length > 0 && form.tags.length <= 12 :
+      typeof form.mood === "string" && form.mood.trim().length > 0)
 );
 
 watch(
@@ -402,6 +485,8 @@ watch(
   () => {
     contextVersion += 1;
     diaryTherapies.value = [];
+    showArchived.value = false;
+    archiveTarget.value = null;
     diaryTherapyId.value = "";
     checkinDialog.value = false;
     saving.value = false;
@@ -412,8 +497,27 @@ watch(
 );
 onBeforeUnmount(() => { contextVersion += 1; loadRequestId += 1; });
 
-function openCheckin() {
+function toggleMood(mood) {
+  const index = form.emotions.indexOf(mood);
+  if (index >= 0) {
+    form.emotions.splice(index, 1);
+    return;
+  }
+  form.intensities[mood] ??= 5;
+  form.emotions.push(mood);
+}
+
+function openCheckin(entry = null) {
   resetForm();
+  editingEntry.value = entry;
+  if (entry) {
+    form.emotions = entry.emotions.map(({ mood }) => mood);
+    form.intensities = Object.fromEntries(entry.emotions.map(({ mood, intensity }) => [mood, intensity]));
+    form.energy = entry.energy ?? null;
+    form.sleepQuality = entry.sleepQuality ?? null;
+    form.note = entry.note || "";
+    form.tags = [...(entry.tags || [])];
+  }
   operationId = createOperationId("emotion");
   checkinDialog.value = true;
 }
@@ -424,6 +528,9 @@ function selectDiary(id) {
   checkinDialog.value = false;
   saving.value = false;
   diaryTherapyId.value = id;
+  showArchived.value = false;
+  archiveTarget.value = null;
+  saveError.value = "";
   loadCheckins();
 }
 
@@ -454,9 +561,13 @@ async function loadCheckins() {
       const allowed = sortTherapiesByCreation(mode === "patient" ? await getTherapiesByPatient(uid, { fromServer: true }) :
         therapist?.id ? await getTherapiesByTherapist(therapist.id) : []);
       if (requestId !== loadRequestId) return;
-      diaryTherapies.value = allowed;
-      const selected = allowed.find((candidate) => candidate.id === diaryTherapyId.value) ||
-        allowed.find((candidate) => candidate.estado === "activo") || allowed[0];
+      const active = allowed.filter((candidate) => candidate.estado === "activo");
+      const available = manualDiaryQA && mode === "psychologist" ? active : allowed;
+      diaryTherapies.value = available;
+      const defaultDiary = manualDiaryQA && mode === "patient"
+        ? (active.length === 1 ? active[0] : undefined)
+        : (active[0] || available[0]);
+      const selected = available.find((candidate) => candidate.id === diaryTherapyId.value) || defaultDiary;
       diaryTherapyId.value = selected?.id || "";
       if (selected) {
         if (mode === "patient") {
@@ -503,26 +614,37 @@ async function saveCheckin() {
   if (!canSave.value || saving.value) return;
 
   saving.value = true;
+  saveError.value = "";
   const version = contextVersion;
 
   try {
-    await createEmotionalCheckin({
-      requestId: operationId,
-      terapiaId: activeTherapy.value.id,
-      mood: form.mood.trim(),
-      intensity: form.intensity,
-      energy: form.energy,
-      sleepQuality: form.sleepQuality,
+    const formData = {
+      ...(manualDiaryQA ? {
+        emotions: form.emotions.map((mood) => ({ mood, intensity: form.intensities[mood] })),
+      } : { mood: form.mood.trim(), intensity: form.intensity }),
+      ...(form.energy === null ? {} : { energy: form.energy }),
+      ...(form.sleepQuality === null ? {} : { sleepQuality: form.sleepQuality }),
       note: form.note.trim(),
       tags: form.tags,
-    });
+    };
+    if (editingEntry.value) {
+      await amendManualDiaryEntry({
+        action: "edit", entryId: editingEntry.value.id,
+        expectedVersion: editingEntry.value.version || 1,
+        terapiaId: activeTherapy.value.id, ...formData,
+      });
+    } else {
+      await createEmotionalCheckin({
+        requestId: operationId, terapiaId: activeTherapy.value.id, ...formData,
+      });
+    }
 
     if (version !== contextVersion) return;
     window.dispatchEvent(
       new CustomEvent("ui-success", {
         detail: {
           title: "Registro guardado",
-          message: "El registro emocional fue agregado al proceso.",
+          message: editingEntry.value ? "Los cambios se guardaron." : "El registro emocional fue agregado al proceso.",
         },
       })
     );
@@ -533,21 +655,49 @@ async function saveCheckin() {
   } catch (error) {
     if (version !== contextVersion) return;
     console.error("Error creating emotional checkin:", error);
-    errorMessage.value = getPermissionAwareMessage(
-      error,
-      "No se pudo guardar el registro emocional."
-    );
+    const message = getPermissionAwareMessage(error, "No se pudo guardar el registro emocional.");
+    if (manualDiaryQA) saveError.value = message;
+    else errorMessage.value = message;
+  } finally {
+    if (version === contextVersion) saving.value = false;
+  }
+}
+
+async function archiveEntry() {
+  if (!archiveTarget.value || !activeTherapy.value || saving.value) return;
+  const version = contextVersion;
+  saving.value = true;
+  saveError.value = "";
+  try {
+    await amendManualDiaryEntry({
+      action: "archive", entryId: archiveTarget.value.id,
+      expectedVersion: archiveTarget.value.version || 1, terapiaId: activeTherapy.value.id,
+    });
+    if (version !== contextVersion) return;
+    archiveTarget.value = null;
+    window.dispatchEvent(new CustomEvent("ui-success", {
+      detail: { title: "Registro archivado", message: "Puedes consultarlo desde Archivados." },
+    }));
+    await loadCheckins();
+  } catch (error) {
+    if (version === contextVersion) {
+      saveError.value = getPermissionAwareMessage(error, "No se pudo archivar el registro.");
+    }
   } finally {
     if (version === contextVersion) saving.value = false;
   }
 }
 
 function resetForm() {
+  editingEntry.value = null;
   operationId = "";
   form.mood = null;
   form.intensity = 5;
-  form.energy = 5;
-  form.sleepQuality = 5;
+  form.emotions = [];
+  form.intensities = {};
+  form.energy = manualDiaryQA ? null : 5;
+  form.sleepQuality = manualDiaryQA ? null : 5;
+  saveError.value = "";
   form.note = "";
   form.tags = [];
 }

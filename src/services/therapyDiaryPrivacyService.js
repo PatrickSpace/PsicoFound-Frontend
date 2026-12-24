@@ -5,6 +5,9 @@ export const therapyDiaryPrivacyQA = useEmulators &&
   /^demo-[a-z0-9-]+$/.test(import.meta.env.VITE_FIREBASE_PROJECT_ID || "") &&
   import.meta.env.VITE_ENABLE_PRIVACY_17_QA === "true";
 
+export const manualDiaryQA = therapyDiaryPrivacyQA &&
+  import.meta.env.VITE_ENABLE_DIARY_28_QA === "true";
+
 export function manageTherapyDiarySharing(therapyId, action, options = {}) {
   return callFollowup("manageTherapyDiarySharing", { therapyId, action, ...options });
 }

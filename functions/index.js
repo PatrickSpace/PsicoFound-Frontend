@@ -10,6 +10,7 @@ const {
   getTherapySharedHistory, getTherapySharedSummary,
   createFollowupGoal, recordGoalProgress, saveLongTermGoal,
   assignFollowupExercise, completeFollowupExercise, createEmotionalCheckin,
+  amendManualDiaryEntry,
 } = require("./src/therapy/followupHandlers");
 const {
   changeAppointmentStatus,
@@ -198,6 +199,8 @@ exports.saveLongTermGoal = onCall(saveLongTermGoal);
 exports.assignFollowupExercise = onCall(assignFollowupExercise);
 exports.completeFollowupExercise = onCall(completeFollowupExercise);
 exports.createEmotionalCheckin = onCall(createEmotionalCheckin);
+exports.amendManualDiaryEntry =
+  onCall({localGate: localPrivacyEnabled}, amendManualDiaryEntry);
 exports.reserveAppointment = onCall(
     {minInstances: 0, timeoutSeconds: 30},
     reserveAppointment,

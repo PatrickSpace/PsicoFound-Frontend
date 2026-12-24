@@ -1,3 +1,6 @@
+const {
+  diaryCollection, manualDiaryEnabled,
+} = require("../therapy/manualDiary");
 const {privacyEnabled} = require("./privacy17Gate");
 const {surveyInputMode} = require("../chat/surveyPolicy");
 /* eslint-disable max-len */
@@ -119,6 +122,12 @@ async function exportOwnData(request) {
       db.collection(`conversations/${uid}/safety_events`),
   );
   const data = Object.fromEntries(entries);
+  if (await manualDiaryEnabled(db)) {
+    data.emotions.push(...await documentsForQuery(
+        db.collection(diaryCollection).where("pacienteUid", "==", uid),
+    ));
+  }
+
   // Only goals selected by patient ownership; never follow a client supplied ID.
   for (const goal of data.goals) {
     goal.progress = await documentsForQuery(db.collection(`therapy_goals/${goal.id}/progress`));

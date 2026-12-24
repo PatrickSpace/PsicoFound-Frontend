@@ -1,3 +1,6 @@
+const {
+  diaryCollection, manualDiaryEnabled, manualDiaryPayload,
+} = require("./manualDiary");
 const {requirePatientRole} = require("../accounts/accessPolicy");
 const firestoreAdmin = require("firebase-admin/firestore");
 const {FieldPath, FieldValue} = require("firebase-admin/firestore");
@@ -507,6 +510,111 @@ async function createEmotionalCheckin(request) {
         "permission-denied", "El registro es personal del paciente.",
     );
   }
+  const manual = Object.hasOwn(data, "emotions");
+  const payload = manual ? manualDiaryPayload(data) :
+    legacyCheckinPayload(data);
+  const requestId = id(data.requestId);
+  const therapyId = id(data.terapiaId);
+  const hash = createHash("sha256")
+      .update(JSON.stringify({therapyId, payload})).digest("hex");
+  const db = firestoreAdmin.getFirestore();
+  const collection = manual ? diaryCollection : "emotional_checkins";
+  const ref = db.collection(collection)
+      .doc(`${request.auth.uid}_${requestId}`);
+  return db.runTransaction(async (transaction) => {
+    if (manual && !await manualDiaryEnabled(db, transaction)) {
+      throw new HttpsError("failed-precondition", "Diario manual inactivo.");
+    }
+    const ctx = await context(request, transaction, therapyId);
+    requireActive(ctx);
+    const therapist = (await transaction.get(
+        db.doc(`therapists/${id(ctx.therapy.terapeutaId)}`),
+    )).data();
+    if (!therapist) {
+      throw new HttpsError(
+          "failed-precondition", "El proceso no tiene profesional vinculado.",
+      );
+    }
+    const existing = await transaction.get(ref);
+    if (existing.exists) {
+      if (existing.data().requestHash !== hash) {
+        throw new HttpsError(
+            "aborted", "El reintento no corresponde al mismo registro.",
+        );
+      }
+      return {id: ref.id};
+    }
+    const trustedIdentity = {...identity(ctx), pacienteNombre: ctx.authorName,
+      terapeutaNombre: therapist.nombre || ""};
+    const now = FieldValue.serverTimestamp();
+    transaction.create(ref, {
+      ...trustedIdentity, ...payload, requestHash: hash,
+      ...(manual ? {version: 1, archived: false} : {}),
+      createdBy: ctx.uid, authorName: ctx.authorName,
+      createdAt: now, updatedAt: now,
+    });
+    if (!manual) {
+      transaction.create(db.doc(`longitudinal_history/emotion_${ref.id}`), {
+        ...trustedIdentity, sourceId: ref.id, sourceType: "emotional_checkin",
+        eventType: "emotional_checkin_created",
+        title: "Registro emocional agregado",
+        summary: `Estado registrado: ${payload.mood}, ` +
+          `intensidad ${payload.intensity}/10.`,
+        metadata: {checkinId: ref.id, ...payload, note: ""},
+        visibility: "patient", createdBy: ctx.uid, authorName: ctx.authorName,
+        occurredAt: new Date().toISOString(), createdAt: now,
+      });
+    }
+    return {id: ref.id};
+  });
+}
+
+async function amendManualDiaryEntry(request) {
+  const data = request.data || {};
+  const {action, expectedVersion, entryId, terapiaId, ...fields} = data;
+  if (!["edit", "archive"].includes(action) ||
+      !Number.isSafeInteger(expectedVersion) || expectedVersion < 1 ||
+      (action === "archive" && Object.keys(fields).length)) {
+    throw new HttpsError("invalid-argument", "Revisa el cambio del diario.");
+  }
+  const payload = action === "edit" ? manualDiaryPayload(fields) : null;
+  const db = firestoreAdmin.getFirestore();
+  const ref = db.collection(diaryCollection).doc(id(entryId));
+  return db.runTransaction(async (tx) => {
+    if (!await manualDiaryEnabled(db, tx)) {
+      throw new HttpsError("failed-precondition", "Diario manual inactivo.");
+    }
+    const ctx = await context({
+      ...request, data: {mode: "patient"},
+    }, tx, terapiaId);
+    requireActive(ctx);
+    const current = (await tx.get(ref)).data();
+    if (current?.pacienteUid !== ctx.uid ||
+        current.terapiaId !== ctx.therapy.id) {
+      throw new HttpsError("permission-denied", "Registro no disponible.");
+    }
+    const version = (current.version || 1);
+    if (version !== expectedVersion || current.archived === true) {
+      throw new HttpsError("aborted", "El registro cambió. Recarga el diario.");
+    }
+
+    const changedAt = FieldValue.serverTimestamp();
+    const previous = {...current};
+    delete previous.requestHash;
+    const update = payload ? {
+      ...payload,
+      energy: payload.energy ?? FieldValue.delete(),
+      sleepQuality: payload.sleepQuality ?? FieldValue.delete(),
+    } : {archived: true, archivedAt: changedAt};
+    tx.create(ref.collection("revisions").doc(String(version)), {
+      previous, action, actorUid: ctx.uid, changedAt,
+    });
+    tx.update(ref, {...update, version: version + 1, updatedAt: changedAt});
+    return {id: ref.id, version: version + 1, archived: action === "archive"};
+  });
+}
+
+function legacyCheckinPayload(data) {
   // Never accept identity or authorship supplied by a client.
   const allowed = ["mode", "terapiaId", "requestId", "mood", "intensity",
     "energy", "sleepQuality", "note", "tags"];
@@ -533,52 +641,7 @@ async function createEmotionalCheckin(request) {
     throw new HttpsError("invalid-argument", "Revisa los temas del registro.");
   }
   payload.tags = data.tags.map((tag) => text(tag, 60));
-  const requestId = id(data.requestId);
-  const therapyId = id(data.terapiaId);
-  const hash = createHash("sha256")
-      .update(JSON.stringify({therapyId, payload})).digest("hex");
-  const db = firestoreAdmin.getFirestore();
-  const ref = db.doc(`emotional_checkins/${request.auth.uid}_${requestId}`);
-  return db.runTransaction(async (transaction) => {
-    const ctx = await context(request, transaction, therapyId);
-    requireActive(ctx);
-    const therapist = (await transaction.get(
-        db.doc(`therapists/${id(ctx.therapy.terapeutaId)}`),
-    )).data();
-    if (!therapist) {
-      throw new HttpsError(
-          "failed-precondition", "El proceso no tiene profesional vinculado.",
-      );
-    }
-    const existing = await transaction.get(ref);
-    if (existing.exists) {
-      if (existing.data().requestHash !== hash) {
-        throw new HttpsError(
-            "aborted", "El reintento no corresponde al mismo registro.",
-        );
-      }
-      return {id: ref.id};
-    }
-    const trustedIdentity = {...identity(ctx), pacienteNombre: ctx.authorName,
-      terapeutaNombre: therapist.nombre || ""};
-    const now = FieldValue.serverTimestamp();
-    transaction.create(ref, {
-      ...trustedIdentity, ...payload, requestHash: hash,
-      createdBy: ctx.uid, authorName: ctx.authorName,
-      createdAt: now, updatedAt: now,
-    });
-    transaction.create(db.doc(`longitudinal_history/emotion_${ref.id}`), {
-      ...trustedIdentity, sourceId: ref.id, sourceType: "emotional_checkin",
-      eventType: "emotional_checkin_created",
-      title: "Registro emocional agregado",
-      summary: `Estado registrado: ${payload.mood}, ` +
-        `intensidad ${payload.intensity}/10.`,
-      metadata: {checkinId: ref.id, ...payload, note: ""},
-      visibility: "patient", createdBy: ctx.uid, authorName: ctx.authorName,
-      occurredAt: new Date().toISOString(), createdAt: now,
-    });
-    return {id: ref.id};
-  });
+  return payload;
 }
 
 module.exports = {
@@ -586,4 +649,5 @@ module.exports = {
   inferInitialAppointmentId, context,
   createFollowupGoal, recordGoalProgress, saveLongTermGoal,
   assignFollowupExercise, completeFollowupExercise, createEmotionalCheckin,
+  amendManualDiaryEntry,
 };
