@@ -17,3 +17,7 @@ Activa `ENABLE_DIARY_28_QA=true` en Functions y `VITE_ENABLE_DIARY_28_QA=true` e
 El paciente puede corregir entradas del formato nuevo en una terapia activa. Cada edición o archivo requiere la versión que se mostraba al paciente. Una transacción registra la versión anterior, la acción, el actor y la fecha antes de guardar el cambio. Las revisiones son de auditoría interna y las reglas impiden su lectura directa. Los registros antiguos conservan sus datos y se muestran en modo de consulta.
 
 Archivar conserva la entrada en la vista «Archivados» del paciente y la retira de los indicadores y de la lectura clínica ordinaria. Los contextos futuros deberán usar exclusivamente entradas vigentes bajo su propio permiso. El permiso de diario de #17 por sí solo no autoriza contextos de IA.
+
+## Compatibilidad antes de publicar
+
+`tests/browser/diary28-compat.spec.mjs` se ejecuta con el frontend candidato compilado y un emulador que carga las Functions y las reglas del padre del commit de implementación. Las flags de privacidad y de #28 están apagadas. Recorre el diario anterior de paciente y profesional y comprueba que una URL o una entrada en almacenamiento local no habilita el formulario nuevo. También comprueba la denegación de lecturas y escrituras directas y que la interfaz no depende del callable de edición ni de la colección nuevos.
