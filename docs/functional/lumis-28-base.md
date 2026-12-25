@@ -31,3 +31,11 @@ La confirmación y la actualización de Lumis se escriben en la misma transacci�
 Activa `ENABLE_LUMIS_28_QA=true` junto con `ENABLE_RESCHEDULE_PENALTY_PREVIEW=true` y `ENABLE_RESCHEDULE_CREDIT_DEMO=true` para el recorrido de monedero en los emuladores. Con las políticas sintéticas de `tests/helpers/pilot-policy.mjs`, ejecuta `FUNCTIONS_EMULATOR=true node --test tests/lumis-session-events.integration.test.mjs` dentro de `firebase emulators:exec`. La prueba usa las funciones de reserva, confirmación demo, reprogramación y cancelación que llama la Web App.
 
 Esta integración cubre las transacciones de Web App y conciliación automática sintética. La conciliación manual y las cancelaciones de LuremsAdmin requieren su propio contrato si se incorporan más adelante. No hay migración retroactiva ni ruta de lectura de saldo para el cliente. La siguiente pieza de Web App es mostrar el saldo autorizado al paciente por terapia.
+
+## Saldo visible en el diario
+
+En `/registro-emocional`, el paciente selecciona su terapia activa para consultar el indicador de Lumis. Un saldo revocado o agotado muestra 0. Una terapia sin recarga muestra «Sin recarga todavía». El indicador permite volver a consultar y se actualiza al regresar a la pestaña. El diario manual funciona también durante la carga, con saldo cero o si la consulta falla.
+
+Habilita `VITE_ENABLE_LUMIS_28_QA=true` junto con las flags del diario manual para el cliente demo. La callable `getPatientLumisBalance` usa `ENABLE_LUMIS_28_QA=true` y el aislamiento de servidor ya descrito. Comprueba acceso de paciente, titularidad, terapia activa y vigencia del perfil. La respuesta v1 devuelve solo estado y, si hay saldo válido, Lumis enteros y porcentaje redondeados hacia abajo. La colección de saldos conserva las reglas de acceso existentes.
+
+El caso de API está en `tests/lumis-session-events.integration.test.mjs`. El caso de Chromium móvil y escritorio está en `tests/browser/lumis-balance.spec.mjs` y cubre la selección entre tres terapias, un registro manual sin recarga, una reserva demo, su cancelación y la revocación del acceso al cerrar la terapia.

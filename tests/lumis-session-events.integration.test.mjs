@@ -100,3 +100,43 @@ test("only a verified synthetic payment grants, and a full refund cannot be undo
   assert.equal((await state()).remainingBudgetMicros, 0);
   assert.equal((await balance.collection("sessions").doc(appointmentId).get()).data().revokedBy, "refunded");
 });
+
+test("balance reads are versioned and limited to the active patient's therapy", async () => {
+  const { getPatientLumisBalance } = require("../functions/src/lumis/patientBalance");
+  await assert.rejects(getPatientLumisBalance({ data: { therapyId } }), { code: "unauthenticated" });
+  const read = (id, role = "B") => httpCall(role, "getPatientLumisBalance", { therapyId: id });
+  const owned = (await db.doc(`terapias/${therapyId}`).get()).data();
+  await db.doc("terapias/lumis-third").set({ ...owned, citas: [] });
+  await db.doc("terapias/b-old").update({ estado: "activo" });
+  await db.doc("terapias/lumis-other-owner").set({ ...owned, pacienteUid: "patient-c" });
+
+  const { SESSION_BUDGET_V1: configuration } = require("../functions/src/lumis/sessionBudget");
+  const other = db.doc("therapy_lumis_qa/b-old");
+  await balance.set({
+    configuration, status: "active", remainingBudgetMicros: 580_000,
+    sessionId: "internal-fixture", confirmationOrder: 9,
+  });
+  await other.set({ configuration, status: "active", remainingBudgetMicros: 1_500_000 });
+  await db.doc("therapy_lumis_qa/lumis-third").delete();
+  assert.deepEqual(await read(therapyId), { version: 1, status: "available", lumis: 29, percent: 29 });
+  assert.deepEqual(await read("b-old"), { version: 1, status: "available", lumis: 75, percent: 75 });
+  assert.deepEqual(await read("lumis-third"), { version: 1, status: "no_grant" });
+  for (const [id, role] of [["lumis-other-owner", "B"], [therapyId, "A"], [therapyId, "C"], ["missing", "B"]]) {
+    await assert.rejects(read(id, role), { code: "permission-denied" });
+  }
+
+  await other.update({ status: "revoked" });
+  assert.deepEqual(await read("b-old"), { version: 1, status: "available", lumis: 0, percent: 0 });
+  await other.update({ "configuration.version": 999 });
+  assert.deepEqual(await read("b-old"), { version: 1, status: "unavailable" });
+  await db.doc("terapias/b-old").update({ estado: "finalizado" });
+  await assert.rejects(read("b-old"), { code: "permission-denied" });
+
+  const profile = db.doc("privacy_17_patients/patient-b");
+  try {
+    await profile.set({ status: "suspended" });
+    await assert.rejects(read(therapyId), { code: "permission-denied" });
+  } finally {
+    await profile.delete();
+  }
+});

@@ -22,3 +22,7 @@ export const diaryEvolutionQA = manualDiaryQA &&
 export function manageDiaryEvolution(therapyId, action, options = {}) {
   return callFollowup("manageDiaryEvolution", { therapyId, action, ...options });
 }
+
+export function getPatientLumisBalance(therapyId) {
+  return callFollowup("getPatientLumisBalance", { therapyId });
+}

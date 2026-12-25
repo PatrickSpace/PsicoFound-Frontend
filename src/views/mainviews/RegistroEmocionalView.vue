@@ -43,6 +43,8 @@
       <TherapySelect v-if="therapyDiaryPrivacyQA && diaryTherapies.length"
         label="Diario de la terapia" :items="diaryOptions" :model-value="diaryTherapyId"
         class="mb-3" variant="outlined" @update:model-value="selectDiary" />
+      <TherapyLumisBalance v-if="lumisBalanceQA && isPatientMode && activeTherapy"
+        :key="activeTherapy.id" :therapy-id="activeTherapy.id" />
       <v-btn v-if="manualDiaryQA && isPatientMode && activeTherapy"
         variant="text" class="mb-4" :to="{
           name: 'terapiadetail', query: { id: activeTherapy.id, contextMode: 'patient' }, hash: '#privacidad-terapia'
@@ -393,7 +395,10 @@ import {
 } from "@/services/terapiaService";
 import DiaryEvolutionPanel from "@/components/Diary/DiaryEvolutionPanel.vue";
 import DiaryEntryControls from "@/components/Diary/DiaryEntryControls.vue";
-import { diaryEvolutionQA, manageDiaryEvolution, manualDiaryQA, therapyDiaryPrivacyQA } from "@/services/therapyDiaryPrivacyService";
+import TherapyLumisBalance from "@/components/Diary/TherapyLumisBalance.vue";
+import {
+  diaryEvolutionQA, manageDiaryEvolution, manualDiaryQA, therapyDiaryPrivacyQA,
+} from "@/services/therapyDiaryPrivacyService";
 import TherapySelect from "@/components/Terapias/TherapySelect.vue";
 import { formatTherapyDate } from "@/utils/therapyContext";
 import {
@@ -407,6 +412,7 @@ import {
 import { getPermissionAwareMessage } from "@/utils/firebaseErrors";
 import { createOperationId } from "@/services/citaService";
 
+const lumisBalanceQA = import.meta.env.VITE_ENABLE_LUMIS_28_QA === "true" && manualDiaryQA;
 const authStore = useAuthStore();
 const appContext = useAppContextStore();
 const { currentUser } = storeToRefs(authStore);

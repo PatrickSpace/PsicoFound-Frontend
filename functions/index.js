@@ -175,6 +175,10 @@ exports.requestPaymentRefundReview = onCall(
 );
 
 exports.manageAvailability = onCall(manageAvailability);
+const {localLumisEnabled} = require("./src/lumis/sessionBudget");
+const {getPatientLumisBalance} = require("./src/lumis/patientBalance");
+exports.getPatientLumisBalance =
+  onCall({localGate: localLumisEnabled}, getPatientLumisBalance);
 const {
   manageTherapyDiarySharing, readPrivacyProtectedTherapyPage,
   manageDiaryEvolution,
