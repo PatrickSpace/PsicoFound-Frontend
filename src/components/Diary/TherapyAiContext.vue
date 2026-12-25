@@ -46,6 +46,8 @@
       </v-dialog>
     </template>
     <p v-if="status" class="text-body-2 mt-2 mb-0" role="status">{{ status }}</p>
+    <slot v-if="!professional && ready && !busy && state.enabled"
+      :revision="state.revision" :reload-consent="load" />
   </v-card>
 </template>
 
@@ -74,6 +76,7 @@ function request(action, options) {
 }
 
 async function load() {
+  ready.value = false;
   busy.value = true;
   error.value = "";
   try {
