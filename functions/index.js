@@ -175,6 +175,12 @@ exports.requestPaymentRefundReview = onCall(
 );
 
 exports.manageAvailability = onCall(manageAvailability);
+const {
+  localInbox30Enabled, listNotificationCenter30, markNotificationCenter30Read,
+} = require("./src/notifications/inbox30");
+const inbox30Options = {localGate: localInbox30Enabled, verifiedEmailRequired: true};
+exports.listNotificationCenter30 = onCall(inbox30Options, listNotificationCenter30);
+exports.markNotificationCenter30Read = onCall(inbox30Options, markNotificationCenter30Read);
 const {localLumisEnabled} = require("./src/lumis/sessionBudget");
 const {getPatientLumisBalance} = require("./src/lumis/patientBalance");
 exports.getPatientLumisBalance =

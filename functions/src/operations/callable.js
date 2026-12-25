@@ -21,6 +21,7 @@ const SHARED_CALLS = new Set([
   "getTherapySharedSummary", "getTherapySharedHistory", "createFollowupGoal",
   "recordGoalProgress", "saveLongTermGoal", "assignFollowupExercise",
   "rescheduleAppointment", "changeAppointmentStatus", "updateAppointmentDetails",
+  "listNotificationCenter30", "markNotificationCenter30Read",
 ]);
 const PRIVACY_OPERATIONS = new Set(["diagnoseAccountDeletion", "authorizeAccountDeletion", "executeAccountDeletion"]);
 function onCall(options, handler) {
