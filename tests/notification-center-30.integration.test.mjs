@@ -47,6 +47,15 @@ test("QA notification inbox: ordering, pagination, permissions and one-way read 
     assert.equal(second.items.length, 3);
     assert.equal(new Set([...first.items, ...second.items].map(item => item.id)).size, 28);
     assert.equal(second.items[0].actionPath, "/configuracion");
+    const general = await list("B", "patient", { priority: "general" });
+    assert.equal(general.items.length, 25);
+    assert.ok(general.items.every(item => item.priority === "general"));
+    assert.equal(general.unreadCount, 28);
+    assert.equal(general.nextCursor, null);
+    const important = await list("B", "patient", { priority: "important" });
+    assert.deepEqual(important.items.map(item => item.id), [newer.id, older.id]);
+    await assert.rejects(list("B", "patient", { priority: "urgent", cursor: first.nextCursor }),
+      { code: "invalid-argument" });
 
     const psych = await emit("psych", "urgent", "A", "psychologist");
     const personal = await emit("personal", "general", "A");

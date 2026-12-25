@@ -3,7 +3,12 @@
     <div class="app-top-nav__content">
       <v-spacer />
       <div class="nav-actions">
-        <v-menu v-model="notificationsOpen" location="bottom end" width="360" :close-on-content-click="false">
+        <NotificationCenterBell
+          v-if="notificationCenterQA && inboxIdentity"
+          :key="inboxIdentity"
+          :mode="appContext.activeMode"
+        />
+        <v-menu v-else v-model="notificationsOpen" location="bottom end" width="360" :close-on-content-click="false">
           <template #activator="{ props }">
             <v-badge
               :content="unreadNotificationsCount"
@@ -128,6 +133,8 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { storeToRefs } from "pinia";
 import { useRoute, useRouter } from "vue-router";
+import NotificationCenterBell from "@/components/Navigation/NotificationCenterBell.vue";
+import { notificationCenterQA } from "@/services/notificationCenter30Service";
 import FeedbackDialog from "@/components/Navigation/FeedbackDialog.vue";
 import { resolveFeedbackFormUrl } from "@/config/feedbackForm";
 import { useAppContextStore } from "@/store/appContext";
@@ -148,6 +155,13 @@ const route = useRoute();
 const authStore = useAuthStore();
 const appContext = useAppContextStore();
 const { currentUser } = storeToRefs(authStore);
+const inboxIdentity = computed(() => {
+  const uid = currentUser.value?.uid;
+  const mode = appContext.activeMode;
+  return uid && appContext.loadedForUid === uid &&
+    appContext.availableModes.some((item) => item.value === mode)
+    ? `${uid}:${mode}` : "";
+});
 const isFeedbackDialogOpen = ref(false);
 const feedbackFormUrl = resolveFeedbackFormUrl(import.meta.env.VITE_FEEDBACK_FORM_URL);
 function openFeedback() {
@@ -182,7 +196,7 @@ function openWhatsAppSupport() {
 }
 
 watch(
-  () => currentUser.value?.uid,
+  () => [currentUser.value?.uid, notificationCenterQA && inboxIdentity.value],
   () => {
     loadNotifications();
   },
@@ -210,7 +224,7 @@ function loadNotifications() {
   const uid = currentUser.value?.uid;
   unsubscribeNotifications?.();
   notificationError.value = "";
-  if (!uid) {
+  if (!uid || (notificationCenterQA && inboxIdentity.value)) {
     notifications.value = [];
     unsubscribeNotifications = null;
     return;

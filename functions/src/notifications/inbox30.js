@@ -112,10 +112,10 @@ async function enqueueNotification30QA(app, data, nowMs = Date.now()) {
   });
 }
 
-function requestScope(request, extraKey) {
+function requestScope(request, ...extraKeys) {
   if (!request.auth) throw new HttpsError("unauthenticated", "Inicia sesión.");
   const data = request.data || {};
-  if (Object.keys(data).some((key) => !["mode", extraKey].includes(key))) {
+  if (Object.keys(data).some((key) => !["mode", ...extraKeys].includes(key))) {
     throw new HttpsError("invalid-argument", "Solicitud inválida.");
   }
   const {uid} = request.auth;
@@ -124,8 +124,12 @@ function requestScope(request, extraKey) {
 }
 
 async function listNotificationCenter30(request) {
-  const {uid, mode, data} = requestScope(request, "cursor");
-  const {cursor} = data;
+  const {uid, mode, data} = requestScope(request, "cursor", "priority");
+  const {cursor, priority} = data;
+  if (priority !== undefined &&
+      (typeof priority !== "string" || !Object.hasOwn(TEMPLATES, priority))) {
+    throw new HttpsError("invalid-argument", "Prioridad inválida.");
+  }
   if (cursor !== undefined &&
       (typeof cursor !== "string" ||
       !/^[0-2]-\d{16}-[a-f0-9]{64}$/.test(cursor))) {
@@ -133,7 +137,13 @@ async function listNotificationCenter30(request) {
   }
   const db = inbox(getApp());
   const collection = items(db, uid, mode);
-  const sorted = collection.orderBy("orderKey");
+  const rank = priority === undefined ? null : TEMPLATES[priority].rank;
+  if (rank !== null && cursor && !cursor.startsWith(`${rank}-`)) {
+    throw new HttpsError("invalid-argument", "Página inválida.");
+  }
+  const sorted = (rank === null ? collection :
+    collection.where("orderKey", ">=", `${rank}-`)
+        .where("orderKey", "<", `${rank + 1}-`)).orderBy("orderKey");
   const query = cursor ? sorted.startAfter(cursor) : sorted;
   return db.runTransaction(async (tx) => {
     await requireInboxRole(tx, db, uid, mode);

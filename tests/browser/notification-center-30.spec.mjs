@@ -1,0 +1,114 @@
+import { expect, test } from "@playwright/test";
+import { createRequire } from "node:module";
+import { accounts, password, seedFollowup } from "../helpers/followup-fixtures.mjs";
+import { adminFirestore } from "../helpers/admin-sdk.mjs";
+
+const require = createRequire(import.meta.url);
+const { enqueueNotification30QA } = require("../../functions/src/notifications/inbox30");
+const enabled = process.env.VITE_ENABLE_NOTIFICATION_CENTER_30_QA === "true";
+
+async function signIn(page, who, mode) {
+  await page.goto("/login");
+  await page.evaluate(value => localStorage.setItem("psicofound-active-mode", value), mode);
+  await page.getByRole("textbox", { name: "Correo", exact: true }).fill(accounts[who].uid + "@example.test");
+  await page.getByRole("textbox", { name: "Contraseña", exact: true }).fill(password);
+  await page.getByRole("button", { name: "Iniciar Sesión", exact: true }).click();
+  await expect(page).not.toHaveURL(/\/login/, { timeout: 20000 });
+}
+
+test("patient bell counts and filters the entire inbox and reading is not review", async ({ page }) => {
+  test.skip(!enabled);
+  const app = await seedFollowup();
+  const emit = (eventId, priority, offset = 0) => enqueueNotification30QA(app, {
+    eventId, priority, recipientUid: accounts.B.uid, mode: "patient",
+  }, 1700000000000 + offset);
+  await emit("patient-urgent", "urgent");
+  await emit("patient-important", "important", 1);
+  for (let i = 0; i < 26; i++) await emit("patient-general-" + i, "general", 2 + i);
+  const bell = page.getByRole("button", { name: "Notificaciones, 28 sin leer" });
+  await signIn(page, "B", "patient");
+
+  await bell.focus();
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Notificaciones" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("listitem").first()).toContainText("Urgente");
+  await expect(dialog.getByRole("listitem").nth(1)).toContainText("Importante");
+  await dialog.getByRole("button", { name: "General", exact: true }).click();
+  await expect(dialog.getByRole("button", { name: "General", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(dialog.getByRole("listitem")).toHaveCount(25);
+  await dialog.getByRole("button", { name: "Cargar más avisos" }).click();
+  await expect(dialog.getByRole("listitem")).toHaveCount(26);
+  await expect(dialog.getByRole("listitem").first().locator("time")).toHaveAttribute("datetime", new Date(1700000000027).toISOString());
+  await expect(dialog.getByText("28 sin leer en total")).toBeVisible();
+
+  await dialog.getByRole("button", { name: "Urgente", exact: true }).click();
+  const urgent = dialog.getByRole("listitem");
+  await expect(urgent).toHaveCount(1);
+  await expect(urgent).toContainText("Pendiente de revisión");
+  await urgent.getByRole("button", { name: "Marcar como leída" }).click();
+  await expect(urgent).toContainText("Leída");
+  await expect(urgent).toContainText("Pendiente de revisión");
+  await expect(dialog.getByText("27 sin leer en total")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(page.getByRole("button", { name: "Notificaciones, 27 sin leer" })).toBeFocused();
+  await page.getByRole("button", { name: "Notificaciones, 27 sin leer" }).click();
+  await dialog.getByRole("button", { name: "Ir a sesiones" }).click();
+  await expect(page).toHaveURL(/\/sesiones$/);
+  await expect(dialog).toBeHidden();
+});
+
+test("psychologist sees only their professional inbox and can retry a network error", async ({ page }) => {
+  test.skip(!enabled);
+  const app = await seedFollowup();
+  for (const [eventId, recipient, mode, priority] of [
+    ["professional", "A", "psychologist", "important"],
+    ["personal", "A", "patient", "urgent"],
+    ["foreign", "B", "patient", "general"],
+  ]) await enqueueNotification30QA(app, { eventId, recipientUid: accounts[recipient].uid, mode, priority });
+
+  await signIn(page, "A", "psychologist");
+  await page.goto("/psicologo/sesiones");
+  await expect(page).toHaveURL(/\/psicologo\/sesiones$/);
+  await page.getByRole("link", { name: "Configuración", exact: true }).first().click();
+  await expect(page).toHaveURL(/\/configuracion$/);
+  const bell = page.getByRole("button", { name: "Notificaciones, 1 sin leer" });
+  await expect(bell).toBeVisible();
+  await page.route("**/listNotificationCenter30", (route) => route.abort(), { times: 1 });
+  await bell.click();
+  const dialog = page.getByRole("dialog", { name: "Notificaciones" });
+  await expect(dialog.getByText("No pudimos cargar las notificaciones.")).toBeVisible();
+  await dialog.getByRole("button", { name: "Reintentar" }).click();
+  const row = dialog.getByRole("listitem");
+  await expect(row).toHaveCount(1);
+  await expect(row).toContainText("Aviso importante de prueba");
+  await expect(dialog.getByText("Aviso urgente de prueba")).toHaveCount(0);
+  await expect(dialog.getByText("Aviso general de prueba")).toHaveCount(0);
+  await page.route("**/markNotificationCenter30Read", (route) => route.abort(), { times: 1 });
+  await row.getByRole("button", { name: "Ir a sesiones" }).click();
+  await expect(dialog.getByText("No pudimos completar la acción. Intenta de nuevo.")).toBeVisible();
+  await expect(row).toContainText("Sin leer");
+  await row.getByRole("button", { name: "Ir a sesiones" }).click();
+  await expect(page).toHaveURL(/\/psicologo\/sesiones$/);
+  await expect(page.getByRole("button", { name: "Notificaciones, 0 sin leer" })).toBeVisible();
+});
+
+test("flag off retains the legacy bell and never invokes the QA functions", async ({ page }) => {
+  test.skip(enabled);
+  const app = await seedFollowup();
+  const db = adminFirestore.getFirestore(app);
+  await db.doc("notifications/prior-inbox").set({
+    recipientUid: accounts.B.uid, actorUid: accounts.A.uid, type: "general",
+    title: "Aviso anterior", message: "Mensaje sintético", readAt: null, createdAt: new Date(),
+  });
+  const calls = [];
+  page.on("request", request => {
+    if (/NotificationCenter30/.test(request.url())) calls.push(request.url());
+  });
+  await signIn(page, "B", "patient");
+  await page.getByRole("button", { name: "Notificaciones", exact: true }).click();
+  await expect(page.getByText("Aviso anterior")).toBeVisible();
+  await expect(page.getByRole("group", { name: "Filtrar por prioridad" })).toHaveCount(0);
+  expect(calls).toEqual([]);
+});
