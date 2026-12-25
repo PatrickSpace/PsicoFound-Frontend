@@ -106,4 +106,17 @@ El lector independiente debe consultar esta colección desde su servidor QA, vol
 | `remindersCaptured`, `lastReminderState`, `lastReminderCapturedAt` | Conteo de capturas confirmadas, resultado del último intento (`retryable\|failed\|captured\|suppressed` o nulo) y Timestamp anulable de la última captura. El correo inicial no cuenta como recordatorio. |
 | `nextReminderAtMs` | Próxima evaluación en época Unix en milisegundos, incluidos reintentos, o nulo si aún no se calculó o está detenido. En el emulador, se basa en el reloj de cadencia inyectable. |
 
-El lector es de solo lectura. La revisión sigue en el recorrido del psicólogo destinatario. Para probar el productor y la lectura de metadata en emuladores, vuelve a ejecutar `tests/notification-center-30.integration.test.mjs` con las flags de bandeja, correo, recordatorios y operaciones activas. Repite con la de operaciones apagada. El caso prueba la lectura de la colección por el SDK servidor, el rechazo de lectura y escritura de clientes por rol y la coherencia al leer, reintentar, revisar y revocar. El lector Admin no forma parte de esta entrega.
+El lector es de solo lectura. La revisión sigue en el recorrido del psicólogo destinatario. Para probar el productor y la lectura de metadata en emuladores, vuelve a ejecutar `tests/notification-center-30.integration.test.mjs` con las flags de bandeja, correo, recordatorios y operaciones activas. Repite con la de operaciones apagada. El caso prueba la lectura de la colección por el SDK servidor, el rechazo de lectura y escritura de clientes por rol y la coherencia al leer, reintentar, revisar y revocar. El lector Admin está en LuremsAdmin.
+
+### QA integrada de supervisión
+
+Con ambos repositorios disponibles y las dependencias instaladas, usa únicamente los emuladores Auth, Firestore y Functions de `demo-lurems-followup`, con las reglas de Web App. Habilita las flags de bandeja, correo, recordatorios y operaciones, y exporta `QA30_ADMIN_REPO` con la ruta absoluta al checkout de LuremsAdmin. Ejecuta el caso siguiente con Vite de Web App escuchando en `127.0.0.1:5178` y las variables de emulador descritas arriba:
+
+```sh
+VITE_ENABLE_NOTIFICATION_CENTER_30_QA=true \
+  node node_modules/@playwright/test/cli.js test tests/browser/notification-center-30-operations.spec.mjs
+```
+
+El caso inicia el panel Admin por separado en loopback, genera los avisos con el productor real y accede a la campana con cuentas sintéticas. Comprueba lectura, revisión, captura inicial y de recordatorios, reintentos, revocación, fechas, filtros, páginas y pérdida del rol Admin. Para repetir las regresiones de cadencias, habilita también `ENABLE_NOTIFICATION_CENTER_30_ADMIN_CADENCE_QA=true` y ejecuta `tests/browser/notification-center-30-admin.spec.mjs`. El caso `tests/notification-center-30.integration.test.mjs` verifica el acceso directo a Firestore por rol y la ausencia de proyección nueva con la flag de operaciones apagada.
+
+Se probó el productor de Web App en `d17d1a9e0155877a6817639a0a055d9057db624c` con el lector de LuremsAdmin en `b5bc60f5cee19909c6ebc8e4e26c57a3bfac1416`. Pasaron los recorridos de supervisión y cadencia en escritorio y móvil, además del caso Admin `operations-check.mjs --firestore`. La revocación de terapia se preparó con un bloqueo sintético y se verificó al reevaluar los trabajos. Las pruebas usaron las reglas de Web App y las tres funciones locales. Quedan fuera la ejecución programada y la validación de índices en un entorno alojado.
