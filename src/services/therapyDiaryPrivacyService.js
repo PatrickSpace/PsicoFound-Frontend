@@ -26,3 +26,15 @@ export function manageDiaryEvolution(therapyId, action, options = {}) {
 export function getPatientLumisBalance(therapyId) {
   return callFollowup("getPatientLumisBalance", { therapyId });
 }
+
+export const aiContext28QA = manualDiaryQA &&
+  import.meta.env.VITE_FIREBASE_PROJECT_ID === "demo-lurems-followup" &&
+  import.meta.env.VITE_ENABLE_AI_CONTEXT_28_QA === "true";
+
+export function manageAiContextConsent28(therapyId, action, options = {}) {
+  return callFollowup("manageAiContextConsent28", { therapyId, action, ...options });
+}
+
+export function manageAiOrientation28(therapyId, action, options = {}) {
+  return callFollowup("manageAiOrientation28", { therapyId, action, ...options });
+}

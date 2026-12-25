@@ -13,6 +13,7 @@ const CLOSURE_CALLS = new Set([
   "managePrivacy17Profile", "getAccountAccessStatus", "createSupportRequest",
 ]);
 const PROFESSIONAL_CALLS = new Set([
+  "manageAiOrientation28",
   "managePrivacy17Professional", "getProfessionalSetup", "updateProfessionalSetup", "manageAvailability",
   "startRegularTherapy", "managePsychologistBookingOffers",
   "setPsychologistPaymentRate", "readPrivacyProtectedTherapyPage",

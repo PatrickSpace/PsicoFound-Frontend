@@ -201,6 +201,12 @@ exports.managePrivacy17Professional =
 exports.managePrivacy17Profile = onCall({localGate: localPrivacyEnabled}, managePrivacy17Profile);
 const {managePrivacy17Continuity} = require("./src/therapy/privacy17Continuity");
 exports.managePrivacy17Continuity = onCall({localGate: localPrivacyEnabled}, managePrivacy17Continuity);
+const {
+  localAiContext28Enabled, manageAiContextConsent28, manageAiOrientation28,
+} = require("./src/therapy/aiContext28");
+const aiContext28Options = {localGate: localAiContext28Enabled, verifiedEmailRequired: true};
+exports.manageAiContextConsent28 = onCall(aiContext28Options, manageAiContextConsent28);
+exports.manageAiOrientation28 = onCall(aiContext28Options, manageAiOrientation28);
 exports.manageDiaryEvolution =
   onCall({localGate: localPrivacyEnabled}, manageDiaryEvolution);
 exports.manageTherapyDiarySharing = onCall({localGate: localPrivacyEnabled}, manageTherapyDiarySharing);

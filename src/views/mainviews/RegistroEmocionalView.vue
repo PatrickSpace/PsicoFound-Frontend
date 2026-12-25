@@ -43,6 +43,9 @@
       <TherapySelect v-if="therapyDiaryPrivacyQA && diaryTherapies.length"
         label="Diario de la terapia" :items="diaryOptions" :model-value="diaryTherapyId"
         class="mb-3" variant="outlined" @update:model-value="selectDiary" />
+      <TherapyAiContext v-if="aiContext28QA && (isPatientMode || isPsychologistMode) && selectedDiary?.estado === 'activo' && !loading && !errorMessage"
+        :key="`${isPsychologistMode}-${selectedDiary.id}`" :therapy-id="selectedDiary.id"
+        :professional="isPsychologistMode" />
       <TherapyLumisBalance v-if="lumisBalanceQA && isPatientMode && activeTherapy"
         :key="activeTherapy.id" :therapy-id="activeTherapy.id" />
       <v-btn v-if="manualDiaryQA && isPatientMode && activeTherapy"
@@ -395,9 +398,10 @@ import {
 } from "@/services/terapiaService";
 import DiaryEvolutionPanel from "@/components/Diary/DiaryEvolutionPanel.vue";
 import DiaryEntryControls from "@/components/Diary/DiaryEntryControls.vue";
+import TherapyAiContext from "@/components/Diary/TherapyAiContext.vue";
 import TherapyLumisBalance from "@/components/Diary/TherapyLumisBalance.vue";
 import {
-  diaryEvolutionQA, manageDiaryEvolution, manualDiaryQA, therapyDiaryPrivacyQA,
+  aiContext28QA, diaryEvolutionQA, manageDiaryEvolution, manualDiaryQA, therapyDiaryPrivacyQA,
 } from "@/services/therapyDiaryPrivacyService";
 import TherapySelect from "@/components/Terapias/TherapySelect.vue";
 import { formatTherapyDate } from "@/utils/therapyContext";

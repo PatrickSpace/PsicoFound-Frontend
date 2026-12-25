@@ -1,0 +1,295 @@
+const {getApp} = require("firebase-admin/app");
+const {getFirestore, FieldValue} = require("firebase-admin/firestore");
+const {HttpsError} = require("firebase-functions/v2/https");
+const {localPrivacyEnabled, blockRef} = require("../accounts/privacy17Gate");
+const {requireVerifiedEmail, requirePatientRole} =
+  require("../accounts/accessPolicy");
+const {rolesOf} = require("../accounts/rolesOf");
+const {diaryCollection, manualDiaryEnabled} = require("./manualDiary");
+const projectId = "demo-lurems-followup";
+const policyVersion = 1;
+
+function localAiContext28Enabled(env = process.env) {
+  return env.ENABLE_AI_CONTEXT_28_QA === "true" &&
+    env.ENABLE_DIARY_28_QA === "true" && env.GCLOUD_PROJECT === projectId &&
+    env.FIRESTORE_EMULATOR_HOST === "127.0.0.1:8080" &&
+    env.FIREBASE_AUTH_EMULATOR_HOST === "127.0.0.1:9099" &&
+    localPrivacyEnabled(env);
+}
+
+function denied() {
+  return new HttpsError("permission-denied", "Contexto IA no disponible.");
+}
+
+function badInput() {
+  return new HttpsError("invalid-argument", "Revisa la acción solicitada.");
+}
+
+function resourceId(value) {
+  return typeof value === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(value) &&
+    !/^__.*__$/.test(value);
+}
+
+function qaDb(app) {
+  if (!localAiContext28Enabled() || app.options.projectId !== projectId) {
+    throw new HttpsError(
+        "failed-precondition", "Contexto IA solo en QA local.",
+    );
+  }
+  return getFirestore(app);
+}
+
+function stamp(snapshot) {
+  const time = snapshot.updateTime;
+  return time ? `${time.seconds}.${time.nanoseconds}` : "";
+}
+
+async function therapyAccess(db, tx, request, therapyId, role) {
+  if (!request.auth) {
+    throw new HttpsError("unauthenticated", "Inicia sesión.");
+  }
+  requireVerifiedEmail(request.auth);
+  if (!resourceId(therapyId)) throw badInput();
+  if (!await manualDiaryEnabled(db, tx)) {
+    throw new HttpsError("failed-precondition", "Privacidad QA inactiva.");
+  }
+  const [therapyDoc] = await tx.getAll(db.doc(`terapias/${therapyId}`), {
+    fieldMask: ["estado", "pacienteUid", "terapeutaId", "initialAppointmentId"],
+  });
+  const {estado, pacienteUid, terapeutaId, initialAppointmentId} =
+    therapyDoc.data() || {};
+  if (estado !== "activo" || !resourceId(pacienteUid) ||
+      !resourceId(terapeutaId) ||
+      (role === "patient" && request.auth.uid !== pacienteUid)) throw denied();
+  const [patient, therapist, patientPrivacy, professionalPrivacy, block] =
+    await tx.getAll(
+        db.doc(`users/${pacienteUid}`), db.doc(`therapists/${terapeutaId}`),
+        db.doc(`privacy_17_patients/${pacienteUid}`),
+        db.doc(`privacy_17_professionals/${terapeutaId}`),
+        blockRef(db, pacienteUid, terapeutaId),
+    );
+  const professionalUid = therapist.get("uid");
+  if (!resourceId(professionalUid) || therapist.get("activo") === false ||
+      (role === "psychologist" && request.auth.uid !== professionalUid) ||
+      block.get("blocked") === true || !patient.exists ||
+      (patientPrivacy.exists && patientPrivacy.get("status") !== "active") ||
+      (professionalPrivacy.exists &&
+        !["active", "closing"].includes(professionalPrivacy.get("status")))) {
+    throw denied();
+  }
+  requirePatientRole(patient.data());
+  const [professional, professionalPatientPrivacy] = await tx.getAll(
+      db.doc(`users/${professionalUid}`),
+      db.doc(`privacy_17_patients/${professionalUid}`),
+  );
+  const professionalUser = professional.data();
+  if (!rolesOf(professionalUser).includes("psychologist") ||
+      [patient.data(), professionalUser].some((user) =>
+        user.accountStatus && user.accountStatus !== "active") ||
+      (professionalPatientPrivacy.get("status") === "deletion_requested" &&
+        professionalPatientPrivacy.get("receipt.scope") === "whole_account")) {
+    throw denied();
+  }
+  const link = [pacienteUid, terapeutaId, professionalUid,
+    stamp(patientPrivacy), stamp(professionalPrivacy), stamp(block)];
+  return {therapyId, pacienteUid, terapeutaId, professionalUid,
+    initialAppointmentId, link: link.join(":")};
+}
+
+function consentRef(db, therapyId) {
+  return db.doc(`therapy_ai_context_consents_qa/${therapyId}`);
+}
+
+function orientationRef(db, ctx) {
+  return db.collection("therapy_ai_orientations_qa").doc(ctx.therapyId)
+      .collection("professionals").doc(ctx.terapeutaId)
+      .collection("authors").doc(ctx.professionalUid);
+}
+
+function allowedConsent(data, ctx) {
+  return data?.enabled === true && data.link === ctx.link &&
+    data.policyVersion === policyVersion &&
+    Number.isSafeInteger(data.revision) && data.revision > 0;
+}
+
+function verifyFields(data, allowed) {
+  if (!data || Object.keys(data).some((key) => !allowed.includes(key))) {
+    throw badInput();
+  }
+}
+
+async function manageAiContextConsent28(request, app = getApp()) {
+  const data = request.data;
+  verifyFields(data, ["therapyId", "action", "revision", "confirm"]);
+  if (!["status", "grant", "revoke"].includes(data.action)) throw badInput();
+  const db = qaDb(app);
+  return db.runTransaction(async (tx) => {
+    const ctx = await therapyAccess(db, tx, request, data.therapyId, "patient");
+    const ref = consentRef(db, ctx.therapyId);
+    const prior = (await tx.get(ref)).data();
+    const revision = prior?.revision ?? 0;
+    const enabled = allowedConsent(prior, ctx);
+    if (data.action === "status") return {enabled, revision};
+    if (!Number.isSafeInteger(data.revision) ||
+        (data.action === "grant" && data.confirm !== true)) throw badInput();
+    if (data.revision !== revision) {
+      throw new HttpsError("aborted", "El permiso cambió. Vuelve a cargar.");
+    }
+    const grant = data.action === "grant";
+    if (grant === enabled && (grant || prior?.enabled !== true)) {
+      return {enabled, revision};
+    }
+    const next = {
+      enabled: grant, revision: revision + 1, policyVersion,
+      link: ctx.link, actorUid: request.auth.uid,
+      updatedAt: FieldValue.serverTimestamp(),
+    };
+    tx.set(ref, next);
+    tx.create(ref.collection("revisions").doc(String(next.revision)), next);
+    return {enabled: next.enabled, revision: next.revision};
+  });
+}
+
+async function manageAiOrientation28(request, app = getApp()) {
+  const data = request.data;
+  verifyFields(data, ["therapyId", "action", "text", "revision"]);
+  if (!["status", "save"].includes(data.action)) throw badInput();
+  const db = qaDb(app);
+  return db.runTransaction(async (tx) => {
+    const ctx = await therapyAccess(
+        db, tx, request, data.therapyId, "psychologist",
+    );
+    const ref = orientationRef(db, ctx);
+    const prior = (await tx.get(ref)).data();
+    const revision = prior?.revision ?? 0;
+    const owns = prior?.authorUid === ctx.professionalUid &&
+      prior?.therapistId === ctx.terapeutaId && prior?.patientUid ===
+      ctx.pacienteUid;
+    if (data.action === "status") {
+      return {text: owns ? prior.text : "", revision,
+        updatedAtMs: owns ? prior.updatedAt?.toMillis() ?? null : null};
+    }
+    if (typeof data.text !== "string" || data.text.length > 600 ||
+        !Number.isSafeInteger(data.revision)) throw badInput();
+    if (data.revision !== revision) {
+      throw new HttpsError("aborted", "La orientación cambió. Recárgala.");
+    }
+    tx.set(ref, {
+      text: data.text.trim(), revision: revision + 1,
+      authorUid: ctx.professionalUid, therapistId: ctx.terapeutaId,
+      patientUid: ctx.pacienteUid, updatedAt: FieldValue.serverTimestamp(),
+    });
+    return {revision: revision + 1};
+  });
+}
+
+async function allowedContext(db, tx, request, therapyId) {
+  const ctx = await therapyAccess(db, tx, request, therapyId, "patient");
+  const consent = (await tx.get(consentRef(db, therapyId))).data();
+  if (!allowedConsent(consent, ctx)) throw denied();
+  return {ctx, revision: consent.revision};
+}
+
+// Internal QA authority only. A prepared request carries no clinical content.
+async function prepareAiContext28QA(app, request, therapyId) {
+  const db = qaDb(app);
+  return db.runTransaction(async (tx) => {
+    const {revision} = await allowedContext(db, tx, request, therapyId);
+    return {uid: request.auth.uid, therapyId, revision};
+  });
+}
+
+function summaryText(value, max) {
+  return typeof value === "string" ? value.trim().slice(0, max) : "";
+}
+
+function dates(value) {
+  const ms = typeof value?.toMillis === "function" ? value.toMillis() :
+    typeof value === "string" ? Date.parse(value) : 0;
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function withinTherapy(row, ctx) {
+  return row?.terapiaId === ctx.therapyId &&
+    row.pacienteUid === ctx.pacienteUid && row.terapeutaId === ctx.terapeutaId;
+}
+
+function currentEntry(row, ctx) {
+  return withinTherapy(row, ctx) &&
+    (row.archived === undefined || row.archived === false) &&
+    row.status !== "archived" && !row.archivedAt;
+}
+
+function buildEntry(row) {
+  const source = Array.isArray(row.emotions) ? row.emotions :
+    [{mood: row.mood, intensity: row.intensity}];
+  const emotions = source.slice(0, 6).map((item) => ({
+    mood: summaryText(item?.mood, 60), intensity: item?.intensity,
+  })).filter(({mood, intensity}) => mood && Number.isInteger(intensity) &&
+    intensity >= 1 && intensity <= 10);
+  return {emotions, note: summaryText(row.note, 360)};
+}
+
+async function assemble(db, tx, ctx) {
+  const diary = (collection) => db.collection(collection)
+      .where("terapiaId", "==", ctx.therapyId).orderBy("createdAt", "desc")
+      .select("terapiaId", "pacienteUid", "terapeutaId", "createdAt",
+          "archived", "archivedAt", "status", "emotions", "mood",
+          "intensity", "note").limit(24);
+  const goals = db.collection("therapy_goals")
+      .where("terapiaId", "==", ctx.therapyId).where("status", "==", "active")
+      .select("terapiaId", "pacienteUid", "terapeutaId", "title", "description")
+      .limit(12);
+  const appointment = resourceId(ctx.initialAppointmentId) ?
+    tx.getAll(db.doc(`citas/${ctx.initialAppointmentId}`), {
+      fieldMask: ["terapiaId", "pacienteUid", "terapeutaId", "estado",
+        "paymentStatus", "surveySummarySnapshot.motivoConsulta",
+        "surveySummarySnapshot.temas"],
+    }) : [];
+  const [manual, legacy, goalRows, orientation, initial] = await Promise.all([
+    tx.get(diary(diaryCollection)), tx.get(diary("emotional_checkins")),
+    tx.get(goals), tx.get(orientationRef(db, ctx)), appointment,
+  ]);
+  const record = initial[0]?.data();
+  const source = withinTherapy(record, ctx) && record.estado !== "cancelada" &&
+    record.paymentStatus === "confirmed" ? record.surveySummarySnapshot : null;
+  const instructions = orientation.data();
+  return {
+    diary: [...manual.docs, ...legacy.docs].map((doc) => doc.data())
+        .filter((row) => currentEntry(row, ctx))
+        .sort((a, b) => dates(b.createdAt) - dates(a.createdAt)).slice(0, 8)
+        .map(buildEntry).filter((row) => row.note || row.emotions.length),
+    survey: source ? {
+      reason: summaryText(source.motivoConsulta, 360),
+      topics: Array.isArray(source.temas) ? source.temas.slice(0, 6)
+          .map((topic) => summaryText(topic, 60)).filter(Boolean) : [],
+    } : null,
+    goals: goalRows.docs.map((doc) => doc.data())
+        .filter((row) => withinTherapy(row, ctx)).slice(0, 3).map((row) => ({
+          title: summaryText(row.title, 120),
+          description: summaryText(row.description, 240),
+        })).filter((row) => row.title),
+    orientation: instructions?.authorUid === ctx.professionalUid &&
+      instructions.therapistId === ctx.terapeutaId &&
+      instructions.patientUid === ctx.pacienteUid ?
+      summaryText(instructions.text, 600) : "",
+  };
+}
+
+// Revalidates the ticket and current sources at point of use. No cache,
+// external side effects or writes may consume this QA projection.
+async function readAiContextForUse28QA(app, request, ticket) {
+  const db = qaDb(app);
+  if (!ticket || ticket.uid !== request.auth?.uid) throw denied();
+  return db.runTransaction(async (tx) => {
+    const {ctx, revision} =
+      await allowedContext(db, tx, request, ticket.therapyId);
+    if (ticket.revision !== revision) throw denied();
+    return assemble(db, tx, ctx);
+  });
+}
+
+module.exports = {
+  localAiContext28Enabled, manageAiContextConsent28, manageAiOrientation28,
+  prepareAiContext28QA, readAiContextForUse28QA,
+};
