@@ -50,6 +50,12 @@ function urgentEmailEnabled() {
   return process.env.ENABLE_NOTIFICATION_CENTER_30_URGENT_EMAIL_QA === "true";
 }
 
+function adminCadenceEnabled() {
+  return process.env.ENABLE_NOTIFICATION_CENTER_30_ADMIN_CADENCE_QA ===
+    "true" && process.env.ENABLE_NOTIFICATION_CENTER_30_REMINDERS_QA ===
+    "true";
+}
+
 function items(db, uid, mode) {
   return db.collection(`notification_center_qa/${uid}/roles/${mode}/items`);
 }
@@ -182,7 +188,10 @@ async function enqueueNotification30QA(app, data, nowMs = Date.now()) {
     const reviewScope = mode === "psychologist" && therapyId !== undefined ?
       (emailScope ? {therapyId, therapistId: emailScope.therapistId} :
         await reviewAssignment(tx, db, recipientUid, therapyId)) : null;
+    const reminderPolicy = queueEmail && reviewScope && adminCadenceEnabled() ?
+      await readAdminReminderPolicy(tx, db) : null;
     tx.create(ref, {
+      ...(reminderPolicy ? {reminderPolicy} : {}),
       ...(reviewScope ? {reviewScope} : {}),
       ...(mode === "patient" && emailScope ? {therapyId} : {}),
       priority, createdAt: Timestamp.fromMillis(nowMs), readAt: null,
@@ -305,6 +314,40 @@ async function readReminderPolicy(tx, db) {
   throw new HttpsError("failed-precondition", "Cadencia QA inválida.");
 }
 
+async function readAdminReminderPolicy(tx, db) {
+  const ref = db.doc("notification_center_30_admin_qa/current");
+  const versions = ref.collection("versions");
+  const pointer = await tx.get(ref);
+  if (!pointer.exists && (await tx.get(versions.limit(1))).empty) {
+    return DEFAULT_REMINDER_POLICY;
+  }
+  const version = pointer.get("version");
+  if (Number.isSafeInteger(version) && version > 0 &&
+      Object.keys(pointer.data()).length === 1) {
+    const doc = await tx.get(versions.doc(String(version)));
+    const row = doc.data();
+    if (row && Object.keys(row).length === 7 && row.version === version &&
+        row.previousVersion === (version === 1 ? null : version - 1) &&
+        Number.isSafeInteger(row.createdAt) && row.createdAt >= 0 &&
+        row.createdAt <= MAX_TIMESTAMP_MS && typeof row.actorUid === "string" &&
+        row.actorUid.length > 0 && row.actorUid.length <= 128 &&
+        Number.isInteger(row.first) && row.first >= 15 && row.first <= 1425 &&
+        Number.isInteger(row.second) &&
+        row.second >= 60 && row.second <= 1440 &&
+        row.second - row.first >= 15 &&
+        Number.isInteger(row.repeat) &&
+        row.repeat >= 240 && row.repeat <= 1440 &&
+        (version !== 1 ||
+          (row.first === 15 && row.second === 60 && row.repeat === 240))) {
+      return {
+        version: `admin-v${version}`, firstMinutes: row.first,
+        secondMinutes: row.second, repeatMinutes: row.repeat,
+      };
+    }
+  }
+  throw new HttpsError("failed-precondition", "Cadencia Admin QA inválida.");
+}
+
 // Called only by internal QA. The clock controls due dates, not audit stamps.
 async function tickUrgentReminder30QA(app, {recipientUid, mode, id},
     {clock = Date.now, simulateFailure = false} = {}) {
@@ -347,7 +390,9 @@ async function tickUrgentReminder30QA(app, {recipientUid, mode, id},
       tx.set(stateRef, stop, {merge: true});
       return {status: "stopped"};
     }
-    const policy = existing?.policy ?? await readReminderPolicy(tx, db);
+    const policy = existing?.policy ?? notice.reminderPolicy ??
+      (adminCadenceEnabled() ? DEFAULT_REMINDER_POLICY :
+        await readReminderPolicy(tx, db));
     const alertAtMs = notice.createdAt.toMillis();
     const state = existing ?? {
       policy, status: "active", sequence: 1, key: "reminder-1",
