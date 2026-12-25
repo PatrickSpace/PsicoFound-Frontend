@@ -19,6 +19,8 @@ const SESSION_PATH = {
   patient: "/sesiones", psychologist: "/psicologo/sesiones",
 };
 const PAGE_SIZE = 25;
+const SCHEDULE_COLLECTION = "notification_center_30_schedule_qa";
+const MAX_SCHEDULE_ERRORS = 3;
 const MAX_EMAIL_ATTEMPTS = 3;
 const MINUTE_MS = 60_000;
 const MAX_TIMESTAMP_MS = 253402300799999;
@@ -50,6 +52,44 @@ function inbox(app) {
 
 function urgentEmailEnabled() {
   return process.env.ENABLE_NOTIFICATION_CENTER_30_URGENT_EMAIL_QA === "true";
+}
+
+function scheduleEnabled() {
+  return process.env.ENABLE_NOTIFICATION_CENTER_30_SCHEDULE_QA === "true";
+}
+
+function remindersEnabled() {
+  return process.env.ENABLE_NOTIFICATION_CENTER_30_REMINDERS_QA === "true";
+}
+
+function scheduleRef(db, noticeRef, kind) {
+  const id = createHash("sha256").update(noticeRef.path + "/" + kind)
+      .digest("hex");
+  return db.collection(SCHEDULE_COLLECTION).doc(id);
+}
+
+function scheduleTime(clock) {
+  const nowMs = clock();
+  if (!Number.isSafeInteger(nowMs) || nowMs < 0 || nowMs > MAX_TIMESTAMP_MS) {
+    throw new TypeError("Invalid QA clock.");
+  }
+  return nowMs;
+}
+
+function advanceSchedule(tx, snapshot, dueAtMs = null) {
+  if (!snapshot?.exists) return;
+  if (dueAtMs === null) tx.delete(snapshot.ref);
+  else tx.update(snapshot.ref, {dueAtMs, infrastructureErrors: 0});
+}
+
+async function readSchedule(tx, db, ref, kind) {
+  if (scheduleEnabled()) return tx.get(scheduleRef(db, ref, kind));
+  return null;
+}
+
+function staleSchedule(job, expected, nowMs) {
+  return expected !== undefined &&
+    (job?.get("dueAtMs") !== expected || expected > nowMs);
 }
 
 function adminCadenceEnabled() {
@@ -206,8 +246,15 @@ async function enqueueNotification30QA(app, data, nowMs = Date.now()) {
     const reviewScope = mode === "psychologist" && therapyId !== undefined ?
       (emailScope ? {therapyId, therapistId: emailScope.therapistId} :
         await reviewAssignment(tx, db, recipientUid, therapyId)) : null;
-    const reminderPolicy = queueEmail && reviewScope && adminCadenceEnabled() ?
-      await readAdminReminderPolicy(tx, db) : null;
+    const scheduleEmail = queueEmail && scheduleEnabled() &&
+      remindersEnabled();
+    const scheduleReminder = scheduleEmail && reviewScope;
+    let reminderPolicy = null;
+    if (queueEmail && reviewScope && adminCadenceEnabled()) {
+      reminderPolicy = await readAdminReminderPolicy(tx, db);
+    } else if (scheduleReminder) {
+      reminderPolicy = await readReminderPolicy(tx, db);
+    }
     const operationsReference = operationsEnabled() ? randomUUID() : null;
     const createdAt = Timestamp.fromMillis(nowMs);
     tx.create(ref, {
@@ -239,13 +286,25 @@ async function enqueueNotification30QA(app, data, nowMs = Date.now()) {
         status: "pending", attempts: 0,
       });
     }
+    if (scheduleEmail) {
+      const target = {id, recipientUid, mode, infrastructureErrors: 0};
+      tx.create(scheduleRef(db, ref, "email"), {
+        ...target, kind: "email", dueAtMs: nowMs,
+      });
+      if (scheduleReminder) {
+        tx.create(scheduleRef(db, ref, "reminder"), {
+          ...target, kind: "reminder",
+          dueAtMs: nowMs + reminderPolicy.firstMinutes * MINUTE_MS,
+        });
+      }
+    }
     return {id, created: true};
   });
 }
 
 // Internal simulator. The capture and receipt commit together; no transport.
 async function captureUrgentEmail30QA(app, {recipientUid, mode, id},
-    {simulateFailure = false} = {}) {
+    {simulateFailure = false, clock = Date.now, expectedDueAtMs} = {}) {
   const db = inbox(app);
   if (!urgentEmailEnabled()) {
     throw new HttpsError("failed-precondition", "Correo simulado desactivado.");
@@ -256,13 +315,17 @@ async function captureUrgentEmail30QA(app, {recipientUid, mode, id},
   }
   const ref = items(db, recipientUid, mode).doc(id);
   const jobRef = emailRecord(ref, "email_outbox");
+  const nowMs = scheduleTime(clock);
   return db.runTransaction(async (tx) => {
     const [noticeDoc, jobDoc] = await tx.getAll(ref, jobRef);
+    const work = await readSchedule(tx, db, ref, "email");
+    if (staleSchedule(work, expectedDueAtMs, nowMs)) return {status: "stale"};
     const job = jobDoc.data();
-    if (!job) return {status: "not_queued"};
-    if (!["pending", "retryable"].includes(job.status)) {
-      return {status: job.status};
+    if (!job || !["pending", "retryable"].includes(job.status)) {
+      advanceSchedule(tx, work);
+      return {status: job?.status ?? "not_queued"};
     }
+    if (work?.get("dueAtMs") > nowMs) return {status: "not_due"};
     const notice = noticeDoc.data();
     const suppression = await emailSuppression(
         tx, db, notice, job.scope, recipientUid, mode,
@@ -270,6 +333,7 @@ async function captureUrgentEmail30QA(app, {recipientUid, mode, id},
     if (suppression) {
       const updatedAt = Timestamp.now();
       tx.update(jobRef, {status: "suppressed", suppression, updatedAt});
+      advanceSchedule(tx, work);
       projectOperations(tx, db, notice, {
         deliveryState: "suppressed", deliveryUpdatedAt: updatedAt,
       }, updatedAt);
@@ -278,7 +342,11 @@ async function captureUrgentEmail30QA(app, {recipientUid, mode, id},
     const outcome = attemptEmailCapture({
       tx, ref, notice, job, mode, simulateFailure,
     });
-    tx.update(jobRef, outcome);
+    tx.update(jobRef, {
+      ...outcome, ...(work?.exists ? {scheduleEvaluatedAtMs: nowMs} : {}),
+    });
+    advanceSchedule(tx, work,
+        outcome.status === "retryable" ? nowMs + MINUTE_MS : null);
     projectOperations(tx, db, notice, {
       deliveryState: outcome.status, deliveryUpdatedAt: outcome.updatedAt,
     }, outcome.updatedAt);
@@ -391,10 +459,9 @@ async function readAdminReminderPolicy(tx, db) {
 
 // Called only by internal QA. The clock controls due dates, not audit stamps.
 async function tickUrgentReminder30QA(app, {recipientUid, mode, id},
-    {clock = Date.now, simulateFailure = false} = {}) {
+    {clock = Date.now, simulateFailure = false, expectedDueAtMs} = {}) {
   const db = inbox(app);
-  if (!urgentEmailEnabled() ||
-      process.env.ENABLE_NOTIFICATION_CENTER_30_REMINDERS_QA !== "true") {
+  if (!urgentEmailEnabled() || !remindersEnabled()) {
     throw new HttpsError("failed-precondition", "Recordatorios QA inactivos.");
   }
   validateScope(recipientUid, mode);
@@ -402,21 +469,23 @@ async function tickUrgentReminder30QA(app, {recipientUid, mode, id},
   if (typeof id !== "string" || !/^[a-f0-9]{64}$/.test(id)) {
     throw new HttpsError("invalid-argument", "Identificador inválido.");
   }
-  const nowMs = clock();
-  if (!Number.isSafeInteger(nowMs) || nowMs < 0 || nowMs > MAX_TIMESTAMP_MS) {
-    throw new TypeError("Invalid QA clock.");
-  }
+  const nowMs = scheduleTime(clock);
   const ref = items(db, recipientUid, mode).doc(id);
   const stateRef = ref.collection("reminder_state").doc("urgent");
   return db.runTransaction(async (tx) => {
     const [noticeDoc, original, stateDoc] = await tx.getAll(
         ref, emailRecord(ref, "email_outbox"), stateRef,
     );
+    const work = await readSchedule(tx, db, ref, "reminder");
+    if (staleSchedule(work, expectedDueAtMs, nowMs)) return {status: "stale"};
     const notice = noticeDoc.data();
     const expected = original.get("scope");
-    if (!expected || !notice?.reviewScope) return {status: "not_queued"};
     const existing = stateDoc.data();
-    if (existing?.status === "stopped") return {status: "stopped"};
+    if (!expected || !notice?.reviewScope || existing?.status === "stopped") {
+      advanceSchedule(tx, work);
+      const status = existing?.status === "stopped" ? "stopped" : "not_queued";
+      return {status};
+    }
     const suppression = await emailSuppression(
         tx, db, notice, expected, recipientUid, mode,
     );
@@ -428,6 +497,7 @@ async function tickUrgentReminder30QA(app, {recipientUid, mode, id},
         (await tx.get(pending)).get("status") === "retryable";
       if (pendingRetry) tx.update(pending, {...stop, status: "suppressed"});
       tx.set(stateRef, stop, {merge: true});
+      advanceSchedule(tx, work);
       projectOperations(tx, db, notice, {
         reminderState: "stopped", reminderStopReason: suppression,
         nextReminderAtMs: null,
@@ -443,13 +513,30 @@ async function tickUrgentReminder30QA(app, {recipientUid, mode, id},
       policy, status: "active", sequence: 1, key: "reminder-1",
       dueAtMs: alertAtMs + policy.firstMinutes * MINUTE_MS,
     };
-    if (nowMs < state.dueAtMs || nowMs < (state.retryAtMs ?? 0)) {
+    const initialStatus = original.get("status");
+    const initialEvaluated = original.get("scheduleEvaluatedAtMs") ?? 0;
+    const initialPending = ["pending", "retryable"].includes(initialStatus);
+    const initialWork = work?.exists && initialPending ?
+      await tx.get(scheduleRef(db, ref, "email")) : null;
+    const initialHasDue = Number.isSafeInteger(initialWork?.get("dueAtMs"));
+    const nextDueAtMs = Math.max(state.dueAtMs, state.retryAtMs ?? 0,
+        work?.get("dueAtMs") ?? 0,
+        work?.exists ? initialEvaluated + MINUTE_MS : 0,
+        initialHasDue ? nowMs + MINUTE_MS : 0);
+    if (nowMs < nextDueAtMs) {
+      if (work?.get("dueAtMs") !== nextDueAtMs) {
+        advanceSchedule(tx, work, nextDueAtMs);
+      }
       if (!existing) {
         const updatedAt = Timestamp.now();
         tx.create(stateRef, {...state, updatedAt});
         projectOperations(tx, db, notice, {
-          reminderState: "active", nextReminderAtMs: state.dueAtMs,
+          reminderState: "active", nextReminderAtMs: nextDueAtMs,
         }, updatedAt);
+      } else if (work?.get("dueAtMs") !== nextDueAtMs && work?.exists) {
+        projectOperations(tx, db, notice, {
+          nextReminderAtMs: nextDueAtMs,
+        }, Timestamp.now());
       }
       return {status: "not_due"};
     }
@@ -475,6 +562,7 @@ async function tickUrgentReminder30QA(app, {recipientUid, mode, id},
       dueAtMs: nextReminderAtMs,
     };
     tx.set(stateRef, {...next, updatedAt: outcome.updatedAt});
+    advanceSchedule(tx, work, nextReminderAtMs);
     projectOperations(tx, db, notice, {
       reminderState: "active",
       lastReminderState: outcome.status, nextReminderAtMs,
@@ -485,6 +573,63 @@ async function tickUrgentReminder30QA(app, {recipientUid, mode, id},
     }, outcome.updatedAt);
     return {status: outcome.status};
   });
+}
+
+async function postponeScheduleError(db, snapshot, nowMs) {
+  return db.runTransaction(async (tx) => {
+    const latest = await tx.get(snapshot.ref);
+    if (latest.get("dueAtMs") !== snapshot.get("dueAtMs")) return;
+    const previous = latest.get("infrastructureErrors");
+    const count = Number.isSafeInteger(previous) && previous >= 0 ?
+      previous : 0;
+    const infrastructureErrors = count + 1;
+    const quarantined = infrastructureErrors >= MAX_SCHEDULE_ERRORS;
+    tx.update(snapshot.ref, {
+      infrastructureErrors, quarantined,
+      dueAtMs: quarantined ? null : nowMs + MINUTE_MS,
+    });
+  });
+}
+
+// One bounded page per local tick. Cursor progression is durable in dueAtMs.
+async function runNotificationSchedule30QA(app,
+    {clock = Date.now, limit = 10, simulateFailure = false} = {}) {
+  const db = inbox(app);
+  if (!scheduleEnabled() || !urgentEmailEnabled() || !remindersEnabled()) {
+    throw new HttpsError("failed-precondition", "Ejecución QA inactiva.");
+  }
+  if (!Number.isInteger(limit) || limit < 1 || limit > PAGE_SIZE) {
+    throw new TypeError("Invalid QA page size.");
+  }
+  const nowMs = scheduleTime(clock);
+  const snapshot = await db.collection(SCHEDULE_COLLECTION)
+      .where("dueAtMs", ">=", 0).where("dueAtMs", "<=", nowMs)
+      .orderBy("dueAtMs").limit(limit + 1).get();
+  const outcomes = {};
+  for (const work of snapshot.docs.slice(0, limit)) {
+    const {kind, id, recipientUid, mode, dueAtMs} = work.data();
+    let status;
+    try {
+      validateScope(recipientUid, mode);
+      if (typeof id !== "string" || !/^[a-f0-9]{64}$/.test(id) ||
+          !["email", "reminder"].includes(kind) ||
+          scheduleRef(db, items(db, recipientUid, mode).doc(id), kind).id !==
+            work.id) {
+        throw new Error("Invalid QA schedule entry.");
+      }
+      const handler = kind === "email" ?
+        captureUrgentEmail30QA : tickUrgentReminder30QA;
+      const result = await handler(app, {id, recipientUid, mode}, {
+        clock: () => nowMs, expectedDueAtMs: dueAtMs, simulateFailure,
+      });
+      status = result.status;
+    } catch {
+      await postponeScheduleError(db, work, nowMs);
+      status = "infrastructure_error";
+    }
+    outcomes[status] = (outcomes[status] ?? 0) + 1;
+  }
+  return {hasMore: snapshot.size > limit, outcomes};
 }
 
 function requestScope(request, ...extraKeys) {
@@ -596,4 +741,5 @@ module.exports = {
   localInbox30Enabled, enqueueNotification30QA, captureUrgentEmail30QA,
   listNotificationCenter30, markNotificationCenter30Read,
   confirmNotificationCenter30Review, tickUrgentReminder30QA,
+  runNotificationSchedule30QA,
 };

@@ -120,3 +120,22 @@ VITE_ENABLE_NOTIFICATION_CENTER_30_QA=true \
 El caso inicia el panel Admin por separado en loopback, genera los avisos con el productor real y accede a la campana con cuentas sintéticas. Comprueba lectura, revisión, captura inicial y de recordatorios, reintentos, revocación, fechas, filtros, páginas y pérdida del rol Admin. Para repetir las regresiones de cadencias, habilita también `ENABLE_NOTIFICATION_CENTER_30_ADMIN_CADENCE_QA=true` y ejecuta `tests/browser/notification-center-30-admin.spec.mjs`. El caso `tests/notification-center-30.integration.test.mjs` verifica el acceso directo a Firestore por rol y la ausencia de proyección nueva con la flag de operaciones apagada.
 
 Se probó el productor de Web App en `d17d1a9e0155877a6817639a0a055d9057db624c` con el lector de LuremsAdmin en `b5bc60f5cee19909c6ebc8e4e26c57a3bfac1416`. Pasaron los recorridos de supervisión y cadencia en escritorio y móvil, además del caso Admin `operations-check.mjs --firestore`. La revocación de terapia se preparó con un bloqueo sintético y se verificó al reevaluar los trabajos. Las pruebas usaron las reglas de Web App y las tres funciones locales. Quedan fuera la ejecución programada y la validación de índices en un entorno alojado.
+
+## Ejecución periódica local de QA
+
+En `demo-lurems-followup`, activa `ENABLE_NOTIFICATION_CENTER_30_SCHEDULE_QA=true` junto con las flags de bandeja, correo simulado y recordatorios. Usa el mismo entorno para el productor, Functions y el runner. La cola privada `notification_center_30_schedule_qa` se crea al generar nuevos avisos elegibles y guarda únicamente las referencias internas necesarias para revalidar al destinatario. Los avisos anteriores conservan su recorrido de QA manual. La proyección operativa sigue dependiendo de su propia flag.
+
+Cada pasada examina los trabajos vencidos por `dueAtMs` y procesa una página de diez por defecto, con máximo de 25. `hasMore` informa si quedan trabajos de esa página temporal. Los trabajos procesados se retiran o cambian de fecha en la misma transacción que el resultado de captura y, si está activa, la proyección. Una pasada concurrente con una fecha obsoleta no repite la transición. El correo inicial y el primer recordatorio quedan separados por al menos un minuto si el runner arranca tarde. Los recordatorios atrasados avanzan según la cadencia persistida, sin reproducir intervalos pasados.
+
+Un fallo simulado de entrega permite hasta tres intentos con un minuto entre ellos. Un error de infraestructura deja la transición sin confirmar y aplaza el trabajo. Tras tres errores de infraestructura queda en cuarentena local, fuera de la consulta de trabajos vencidos. El resumen de la ejecución muestra únicamente conteos. Las transacciones vuelven a comprobar si el destinatario sigue autorizado y si la revisión ya se confirmó. El estado operativo distingue la captura simulada de un intento fallido.
+
+Desde una sesión con Auth, Firestore y Functions de Web App ya emulados en loopback, con `FUNCTIONS_EMULATOR=true`, `GCLOUD_PROJECT=demo-lurems-followup` y los hosts de emuladores exportados:
+
+```sh
+node functions/scripts/notification-center-30-schedule.js --once
+node functions/scripts/notification-center-30-schedule.js
+```
+
+El segundo comando espera 60 segundos entre pasadas y se detiene con Ctrl+C. El proceso debe iniciarse explícitamente en QA local. No se registra una función programada ni se configura un transporte de correo. La combinación de flags apagada o un proyecto o hosts distintos bloquea el runner.
+
+Ejecuta `tests/notification-center-30-schedule.integration.test.mjs` con la flag del runner activa y apagada. Para el navegador, activa además la proyección y ejecuta `tests/browser/notification-center-30-operations.spec.mjs --grep "periodic QA passes"` con el entorno de «QA integrada de supervisión». Los casos cubren límite, reintento, simultaneidad, cola sin duplicados, cuarentena, revisión y revocación. Se verifica la consulta por fecha en Firestore emulado. Los índices y un entorno Firebase QA alojado quedan sin validar.

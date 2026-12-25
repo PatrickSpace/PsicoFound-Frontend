@@ -6,12 +6,21 @@ import { accounts, password, seedFollowup } from "../helpers/followup-fixtures.m
 import { adminApps, adminAuth, adminFirestore } from "../helpers/admin-sdk.mjs";
 
 const require = createRequire(import.meta.url);
-const { enqueueNotification30QA, captureUrgentEmail30QA, tickUrgentReminder30QA } =
+const { enqueueNotification30QA, captureUrgentEmail30QA, tickUrgentReminder30QA, runNotificationSchedule30QA } =
   require("../../functions/src/notifications/inbox30");
 const adminDir = process.env.QA30_ADMIN_REPO;
 const origin = "http://127.0.0.1:5331";
 const adminUrl = origin + "/qa/notifications/operations";
 const minute = 60_000;
+
+function startAdmin() {
+  return spawn(process.execPath, [
+    "node_modules/vite/bin/vite.js", "--mode", "notifications-qa",
+    "--host", "127.0.0.1", "--port", "5331", "--strictPort",
+  ], { cwd: adminDir, stdio: "inherit", env: {
+    ...process.env, ENABLE_NOTIFICATIONS_30_QA: "true", ENABLE_NOTIFICATIONS_30_SHARED_QA: "true",
+  } });
+}
 
 async function openInbox(page, who, mode) {
   await page.goto("/login");
@@ -39,12 +48,7 @@ test("operations panel reads actual Web App notices and lifecycle changes", asyn
   const email = uid + "@example.test";
   await auth.createUser({ uid, email, password, emailVerified: true });
   await auth.setCustomUserClaims(uid, { roles: ["admin"] });
-  const server = spawn(process.execPath, [
-    "node_modules/vite/bin/vite.js", "--mode", "notifications-qa",
-    "--host", "127.0.0.1", "--port", "5331", "--strictPort",
-  ], { cwd: adminDir, stdio: "inherit", env: {
-    ...process.env, ENABLE_NOTIFICATIONS_30_QA: "true", ENABLE_NOTIFICATIONS_30_SHARED_QA: "true",
-  } });
+  const server = startAdmin();
   const exited = once(server, "exit");
   const start = Date.now() - 20 * minute;
   const emit = (eventId, who, mode, extra = {}, offset = 0) =>
@@ -180,6 +184,78 @@ test("operations panel reads actual Web App notices and lifecycle changes", asyn
     await page.getByRole("button", { name: "Consultar", exact: true }).click();
     await expect(page.getByText("Acceso denegado.")).toBeVisible();
     await expect(page.locator("article")).toHaveCount(0);
+  } finally {
+    await Promise.all(contexts.map(context => context.close()));
+    server.kill();
+    await exited;
+    await auth.deleteUser(uid);
+    await adminApps.deleteApp(app);
+  }
+});
+
+test("periodic QA passes update both inboxes and the Admin panel", async ({ page, browser }) => {
+  test.skip(process.env.ENABLE_NOTIFICATION_CENTER_30_SCHEDULE_QA !== "true");
+  test.setTimeout(120_000);
+  expect(adminDir).toBeTruthy();
+  const app = await seedFollowup();
+  const db = adminFirestore.getFirestore(app);
+  const auth = adminAuth.getAuth(app);
+  const uid = "schedule-admin-30";
+  await auth.createUser({ uid, email: uid + "@example.test", password, emailVerified: true });
+  await auth.setCustomUserClaims(uid, { roles: ["admin"] });
+  const start = Date.now() - 30 * minute;
+  const server = startAdmin();
+  const exited = once(server, "exit");
+  const contexts = [];
+  try {
+    await expect.poll(async () => (await fetch(adminUrl).catch(() => null))?.status).toBe(200);
+    for (const [who, mode] of [["B", "patient"], ["A", "psychologist"]]) {
+      await enqueueNotification30QA(app, {
+        eventId: "schedule-browser", recipientUid: accounts[who].uid, mode,
+        priority: "urgent", therapyId: "b-active",
+      }, start);
+    }
+    const pass = minutes => runNotificationSchedule30QA(app, { clock: () => start + minutes * minute });
+    expect((await pass(0)).outcomes).toEqual({ captured: 2 });
+    await page.goto(adminUrl);
+    await page.waitForFunction(() => !!document.querySelector("#login")?.onsubmit);
+    await page.getByLabel("Correo de prueba").fill(uid + "@example.test");
+    await page.getByLabel("Contraseña de prueba").fill(password);
+    await page.getByRole("button", { name: "Entrar", exact: true }).click();
+    await expect(page.locator("article")).toHaveCount(2);
+
+    for (const [who, mode] of [["B", "patient"], ["A", "psychologist"]]) {
+      const context = await browser.newContext({ viewport: page.viewportSize(), baseURL: "http://127.0.0.1:5178" });
+      contexts.push(context);
+      const inbox = await openInbox(await context.newPage(), who, mode);
+      await inbox.getByRole("button", { name: "Marcar como leída" }).click();
+      await expect(inbox.getByText("Leída", { exact: true })).toBeVisible();
+      if (mode === "patient") {
+        await expect(inbox.getByRole("button", { name: "Confirmar revisión" })).toHaveCount(0);
+      } else {
+        expect((await pass(15)).outcomes).toEqual({ captured: 1 });
+        await expect(inbox.getByText("Pendiente de revisión")).toBeVisible();
+        await inbox.getByRole("button", { name: "Confirmar revisión" }).click();
+        await expect(inbox.getByText(/Revisada ·/)).toBeVisible();
+      }
+    }
+
+    expect((await pass(60)).outcomes).toEqual({ stopped: 1 });
+    const responsePromise = page.waitForResponse(res => res.url() === adminUrl + "/list");
+    await page.getByRole("button", { name: "Consultar", exact: true }).click();
+    const response = await responsePromise;
+    expect(response.ok()).toBe(true);
+    const { items } = await response.json();
+    expect(items.find(item => item.recipientRole === "psychologist")).toMatchObject({
+      reviewState: "reviewed", reminderState: "stopped", remindersCaptured: 1,
+      nextReminderAtMs: null, deliveryState: "captured",
+    });
+    expect(items.find(item => item.recipientRole === "patient")).toMatchObject({
+      reviewState: "not_applicable", reminderState: "not_applicable",
+      remindersCaptured: 0, deliveryState: "captured",
+    });
+    await expect(page.getByText("Revisión confirmada", { exact: true })).toBeVisible();
+    expect((await db.collection("notification_center_30_schedule_qa").get()).empty).toBe(true);
   } finally {
     await Promise.all(contexts.map(context => context.close()));
     server.kill();
