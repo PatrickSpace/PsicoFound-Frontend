@@ -88,3 +88,22 @@ En el proyecto de emuladores `demo-lurems-followup`, la Web App puede leer la co
 - Con la flag de integración apagada, el editor local de Admin y el lector anterior de Web App conservan sus contratos independientes. No hace falta desplegar Functions ni reglas para el flujo vigente.
 
 Para reproducir, prepara los dos checkouts y sus dependencias. Usa los comandos de «Campana QA y pruebas locales» con los emuladores compartidos, exporta `QA30_ADMIN_REPO` con la ruta absoluta al checkout de Admin y activa las flags de Web App indicadas arriba. El caso `tests/browser/notification-center-30-admin.spec.mjs` inicia el editor de Admin en loopback, usa Auth y Firestore del mismo emulador, publica dos versiones y abre la campana en la Web App como paciente y psicólogo. Ejecuta ese archivo con Playwright mientras Vite escucha en `127.0.0.1:5178`. No hace falta iniciar un servidor Admin manualmente para esa prueba.
+
+## Proyección operativa para el lector Admin
+
+La Web App produce documentos `notification_center_30_operations_qa/{reference}` en `demo-lurems-followup` con Auth, Firestore y Functions emulados. Requiere `ENABLE_NOTIFICATION_CENTER_30_OPERATIONS_QA=true` y la flag de bandeja. Las flags de correo y recordatorios siguen controlando sus propios flujos. Activa la proyección antes de generar avisos sintéticos y mantenla activa durante la prueba. La referencia UUID nace en el servidor por aviso y destinatario, y los reintentos conservan la misma. Los avisos anteriores no se proyectan retroactivamente.
+
+El lector independiente debe consultar esta colección desde su servidor QA, volver a validar el rol Admin en cada petición y limitar la lectura a los campos descritos. Firestore deniega operaciones directas a todos los clientes, incluidos los que tienen claim Admin. El identificador del documento es la referencia que muestra la vista operativa. No aparecen IDs de cuenta, terapia o evento, nombres, texto, destinos, contenido del correo ni datos clínicos. La proyección se actualiza en la misma transacción que la acción correspondiente y solo admite las siguientes claves:
+
+| Campo | Tipo y significado |
+| --- | --- |
+| `schemaVersion` | Entero `1`. |
+| `priority`, `recipientRole` | `urgent\|important\|general` y `patient\|psychologist`. |
+| `createdAt`, `updatedAt` | Firestore Timestamp del aviso y sello del servidor de la última transición proyectada. |
+| `readAt`, `reviewedAt`, `reviewState` | Timestamps anulables de la primera lectura y primera revisión. Estado `not_applicable\|pending\|reviewed`. La revisión solo aplica a un urgente vinculado para el psicólogo. |
+| `deliveryState`, `deliveryUpdatedAt` | `web_only\|pending\|retryable\|failed\|captured\|suppressed`. Timestamp del último resultado de correo **simulado**, o nulo antes del primer resultado. |
+| `reminderState`, `reminderStopReason` | `not_applicable\|waiting\|active\|stopped`. La razón al detenerse es `already_reviewed\|authorization_changed\|notice_unavailable`; en otro caso es nula. La revocación se proyecta cuando el motor vuelve a comprobar el vínculo. |
+| `remindersCaptured`, `lastReminderState`, `lastReminderCapturedAt` | Conteo de capturas confirmadas, resultado del último intento (`retryable\|failed\|captured\|suppressed` o nulo) y Timestamp anulable de la última captura. El correo inicial no cuenta como recordatorio. |
+| `nextReminderAtMs` | Próxima evaluación en época Unix en milisegundos, incluidos reintentos, o nulo si aún no se calculó o está detenido. En el emulador, se basa en el reloj de cadencia inyectable. |
+
+El lector es de solo lectura. La revisión sigue en el recorrido del psicólogo destinatario. Para probar el productor y la lectura de metadata en emuladores, vuelve a ejecutar `tests/notification-center-30.integration.test.mjs` con las flags de bandeja, correo, recordatorios y operaciones activas. Repite con la de operaciones apagada. El caso prueba la lectura de la colección por el SDK servidor, el rechazo de lectura y escritura de clientes por rol y la coherencia al leer, reintentar, revisar y revocar. El lector Admin no forma parte de esta entrega.

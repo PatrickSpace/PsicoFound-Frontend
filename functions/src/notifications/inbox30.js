@@ -1,6 +1,8 @@
 const {createHash, randomUUID} = require("node:crypto");
 const {getApp} = require("firebase-admin/app");
-const {getFirestore, Timestamp} = require("firebase-admin/firestore");
+const {
+  FieldValue, getFirestore, Timestamp,
+} = require("firebase-admin/firestore");
 const {HttpsError} = require("firebase-functions/v2/https");
 const {requirePatientRole} = require("../accounts/accessPolicy");
 const {blockRef} = require("../accounts/privacy17Gate");
@@ -127,6 +129,22 @@ async function requireEmailAssignment(tx, db, uid, mode, therapyId) {
     professionalUid};
 }
 
+function operationsEnabled() {
+  return process.env.ENABLE_NOTIFICATION_CENTER_30_OPERATIONS_QA === "true";
+}
+
+// Callers have already enforced the inbox emulator gate.
+function operationsRef(db, notice) {
+  return operationsEnabled() && notice?.operationsReference ?
+    db.collection("notification_center_30_operations_qa")
+        .doc(notice.operationsReference) : null;
+}
+
+function projectOperations(tx, db, notice, fields, updatedAt) {
+  const ref = operationsRef(db, notice);
+  if (ref) tx.update(ref, {...fields, updatedAt});
+}
+
 function emailRecord(notice, collection, key = "urgent") {
   return notice.collection(collection).doc(key);
 }
@@ -190,13 +208,31 @@ async function enqueueNotification30QA(app, data, nowMs = Date.now()) {
         await reviewAssignment(tx, db, recipientUid, therapyId)) : null;
     const reminderPolicy = queueEmail && reviewScope && adminCadenceEnabled() ?
       await readAdminReminderPolicy(tx, db) : null;
+    const operationsReference = operationsEnabled() ? randomUUID() : null;
+    const createdAt = Timestamp.fromMillis(nowMs);
     tx.create(ref, {
+      ...(operationsReference ? {operationsReference} : {}),
       ...(reminderPolicy ? {reminderPolicy} : {}),
       ...(reviewScope ? {reviewScope} : {}),
       ...(mode === "patient" && emailScope ? {therapyId} : {}),
-      priority, createdAt: Timestamp.fromMillis(nowMs), readAt: null,
+      priority, createdAt, readAt: null,
       orderKey: orderKey(TEMPLATES[priority].rank, nowMs, id),
     });
+    const projection = operationsRef(db, {operationsReference});
+    if (projection) {
+      tx.create(projection, {
+        schemaVersion: 1, priority, recipientRole: mode, createdAt,
+        readAt: null, reviewedAt: null,
+        reviewState: reviewScope ? "pending" : "not_applicable",
+        deliveryState: queueEmail ? "pending" : "web_only",
+        deliveryUpdatedAt: null,
+        reminderState: queueEmail && reviewScope ? "waiting" : "not_applicable",
+        reminderStopReason: null,
+        remindersCaptured: 0, lastReminderState: null,
+        lastReminderCapturedAt: null, nextReminderAtMs: null,
+        updatedAt: Timestamp.now(),
+      });
+    }
     if (queueEmail) {
       tx.create(emailRecord(ref, "email_outbox"), {
         scope: emailScope, reference: randomUUID(),
@@ -232,15 +268,20 @@ async function captureUrgentEmail30QA(app, {recipientUid, mode, id},
         tx, db, notice, job.scope, recipientUid, mode,
     );
     if (suppression) {
-      tx.update(jobRef, {
-        status: "suppressed", suppression, updatedAt: Timestamp.now(),
-      });
+      const updatedAt = Timestamp.now();
+      tx.update(jobRef, {status: "suppressed", suppression, updatedAt});
+      projectOperations(tx, db, notice, {
+        deliveryState: "suppressed", deliveryUpdatedAt: updatedAt,
+      }, updatedAt);
       return {status: "suppressed"};
     }
     const outcome = attemptEmailCapture({
       tx, ref, notice, job, mode, simulateFailure,
     });
     tx.update(jobRef, outcome);
+    projectOperations(tx, db, notice, {
+      deliveryState: outcome.status, deliveryUpdatedAt: outcome.updatedAt,
+    }, outcome.updatedAt);
     return {status: outcome.status};
   });
 }
@@ -381,13 +422,17 @@ async function tickUrgentReminder30QA(app, {recipientUid, mode, id},
     );
     if (suppression) {
       const stop = {status: "stopped", suppression, updatedAt: Timestamp.now()};
-      if (existing) {
-        const pending = emailRecord(ref, "email_outbox", existing.key);
-        if ((await tx.get(pending)).get("status") === "retryable") {
-          tx.update(pending, {...stop, status: "suppressed"});
-        }
-      }
+      const pending = existing &&
+        emailRecord(ref, "email_outbox", existing.key);
+      const pendingRetry = pending &&
+        (await tx.get(pending)).get("status") === "retryable";
+      if (pendingRetry) tx.update(pending, {...stop, status: "suppressed"});
       tx.set(stateRef, stop, {merge: true});
+      projectOperations(tx, db, notice, {
+        reminderState: "stopped", reminderStopReason: suppression,
+        nextReminderAtMs: null,
+        ...(pendingRetry ? {lastReminderState: "suppressed"} : {}),
+      }, stop.updatedAt);
       return {status: "stopped"};
     }
     const policy = existing?.policy ?? notice.reminderPolicy ??
@@ -400,7 +445,11 @@ async function tickUrgentReminder30QA(app, {recipientUid, mode, id},
     };
     if (nowMs < state.dueAtMs || nowMs < (state.retryAtMs ?? 0)) {
       if (!existing) {
-        tx.create(stateRef, {...state, updatedAt: Timestamp.now()});
+        const updatedAt = Timestamp.now();
+        tx.create(stateRef, {...state, updatedAt});
+        projectOperations(tx, db, notice, {
+          reminderState: "active", nextReminderAtMs: state.dueAtMs,
+        }, updatedAt);
       }
       return {status: "not_due"};
     }
@@ -416,20 +465,24 @@ async function tickUrgentReminder30QA(app, {recipientUid, mode, id},
       ...job, ...outcome, policyVersion: policy.version,
       scheduledForMs: state.dueAtMs, evaluatedAtMs: nowMs,
     });
-    if (outcome.status === "retryable") {
-      tx.set(stateRef, {
-        ...state, retryAtMs: nowMs + MINUTE_MS,
-        updatedAt: outcome.updatedAt,
-      });
-    } else {
-      const gap = state.sequence === 1 ?
-        policy.secondMinutes - policy.firstMinutes : policy.repeatMinutes;
-      const sequence = state.sequence + 1;
-      tx.set(stateRef, {
-        policy, status: "active", sequence, key: `reminder-${sequence}`,
-        dueAtMs: nowMs + gap * MINUTE_MS, updatedAt: outcome.updatedAt,
-      });
-    }
+    const retrying = outcome.status === "retryable";
+    const gap = state.sequence === 1 ?
+      policy.secondMinutes - policy.firstMinutes : policy.repeatMinutes;
+    const sequence = state.sequence + 1;
+    const nextReminderAtMs = nowMs + (retrying ? 1 : gap) * MINUTE_MS;
+    const next = retrying ? {...state, retryAtMs: nextReminderAtMs} : {
+      policy, status: "active", sequence, key: `reminder-${sequence}`,
+      dueAtMs: nextReminderAtMs,
+    };
+    tx.set(stateRef, {...next, updatedAt: outcome.updatedAt});
+    projectOperations(tx, db, notice, {
+      reminderState: "active",
+      lastReminderState: outcome.status, nextReminderAtMs,
+      ...(outcome.status === "captured" ? {
+        remindersCaptured: FieldValue.increment(1),
+        lastReminderCapturedAt: outcome.updatedAt,
+      } : {}),
+    }, outcome.updatedAt);
     return {status: outcome.status};
   });
 }
@@ -501,6 +554,7 @@ async function markNotificationCenter30Read(request) {
     if (prior) return {readAtMs: prior.toMillis()};
     const readAt = Timestamp.now();
     tx.update(ref, {readAt});
+    projectOperations(tx, db, doc.data(), {readAt}, readAt);
     return {readAtMs: readAt.toMillis()};
   });
 }
@@ -520,11 +574,20 @@ async function confirmNotificationCenter30Review(request) {
     const current = await reviewAssignment(tx, db, uid, scope.therapyId);
     if (scope.therapistId !== current.therapistId) throw denied();
     if (notice.reviewedAt) return {reviewedAtMs: notice.reviewedAt.toMillis()};
+    const hasReminders = operationsRef(db, notice) &&
+      (await tx.get(emailRecord(ref, "email_outbox"))).exists;
     const reviewedAt = Timestamp.now();
     tx.update(ref, {
       reviewedAt,
       reviewedBy: {uid, mode, therapistId: current.therapistId},
     });
+    projectOperations(tx, db, notice, {
+      reviewState: "reviewed", reviewedAt,
+      ...(hasReminders ? {
+        reminderState: "stopped", reminderStopReason: "already_reviewed",
+        nextReminderAtMs: null,
+      } : {}),
+    }, reviewedAt);
     return {reviewedAtMs: reviewedAt.toMillis()};
   });
 }

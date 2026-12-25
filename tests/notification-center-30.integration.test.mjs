@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createRequire } from "node:module";
 import { accounts, password, projectId, seedFollowup } from "./helpers/followup-fixtures.mjs";
-import { adminApps, adminFirestore } from "./helpers/admin-sdk.mjs";
+import { adminApps, adminAuth, adminFirestore } from "./helpers/admin-sdk.mjs";
 import { httpCall } from "./helpers/patient-http.mjs";
 
 const require = createRequire(import.meta.url);
@@ -405,6 +405,122 @@ test("reminder flag off leaves the urgent email capture available", { skip: !ena
     const db = adminFirestore.getFirestore(app);
     assert.equal((await db.doc(`notification_center_qa/${accounts.A.uid}/roles/psychologist/items/${id}/reminder_state/urgent`).get()).exists, false);
     assert.deepEqual(await captureUrgentEmail30QA(app, subject), { status: "captured" });
+  } finally {
+    await adminApps.deleteApp(app);
+  }
+});
+
+const operationsEnabled = process.env.ENABLE_NOTIFICATION_CENTER_30_OPERATIONS_QA === "true";
+
+test("server projection carries only operational metadata through QA delivery and review", { skip: !enabled || !emailEnabled || !remindersEnabled || !operationsEnabled }, async () => {
+  const app = await seedFollowup();
+  const db = adminFirestore.getFirestore(app);
+  const collection = db.collection("notification_center_30_operations_qa");
+  const emit = (eventId, who = "A", mode = "psychologist", extra = {}) =>
+    enqueueNotification30QA(app, {
+      eventId, recipientUid: accounts[who].uid, mode, priority: "urgent", therapyId: "b-active", ...extra,
+    }, alertAt);
+  const lookup = async (id, who = "A", mode = "psychologist") => {
+    const notice = await db.doc(`notification_center_qa/${accounts[who].uid}/roles/${mode}/items/${id}`).get();
+    return collection.doc(notice.get("operationsReference")).get();
+  };
+  const target = id => ({ id, recipientUid: accounts.A.uid, mode: "psychologist" });
+  const tick = (id, minutes, simulateFailure = false) =>
+    tickUrgentReminder30QA(app, target(id), { clock: () => alertAt + minutes * minute, simulateFailure });
+  try {
+    const ids = await Promise.all([emit("projection-one"), emit("projection-one")]);
+    assert.equal(ids.filter(item => item.created).length, 1);
+    const [{ id }] = ids;
+    const initial = await lookup(id);
+    assert.match(initial.id, /^[a-f0-9-]{36}$/);
+    assert.notEqual(initial.id, id);
+    assert.deepEqual(Object.keys(initial.data()).sort(), [
+      "createdAt", "deliveryState", "deliveryUpdatedAt", "lastReminderCapturedAt",
+      "lastReminderState", "nextReminderAtMs", "priority", "readAt", "recipientRole",
+      "reminderState", "reminderStopReason", "remindersCaptured", "reviewState",
+      "reviewedAt", "schemaVersion", "updatedAt",
+    ].sort());
+    assert.equal(initial.get("reviewState"), "pending");
+    assert.equal(initial.get("deliveryState"), "pending");
+    assert.equal(initial.get("createdAt").toMillis(), alertAt);
+    assert.equal((await collection.get()).size, 1);
+
+    const portal = await httpCall("A", "listNotificationCenter30", { mode: "psychologist" });
+    assert.ok(!JSON.stringify(portal).includes(initial.id));
+    const mark = await httpCall("A", "markNotificationCenter30Read", { mode: "psychologist", id });
+    assert.equal((await lookup(id)).get("readAt").toMillis(), mark.readAtMs);
+    assert.equal((await lookup(id)).get("reviewState"), "pending");
+    await captureUrgentEmail30QA(app, target(id), { simulateFailure: true });
+    assert.equal((await lookup(id)).get("deliveryState"), "retryable");
+    await Promise.all([captureUrgentEmail30QA(app, target(id)), captureUrgentEmail30QA(app, target(id))]);
+    const firstCapture = await lookup(id);
+    assert.equal(firstCapture.get("deliveryState"), "captured");
+    assert.ok(firstCapture.get("deliveryUpdatedAt").toMillis() >= alertAt);
+    await Promise.all([tick(id, 15), tick(id, 15)]);
+    const reminder = await lookup(id);
+    assert.equal(reminder.get("remindersCaptured"), 1);
+    assert.equal(reminder.get("lastReminderState"), "captured");
+    assert.ok(reminder.get("lastReminderCapturedAt").toMillis() >= alertAt);
+    assert.equal(reminder.get("nextReminderAtMs"), alertAt + 60 * minute);
+
+    await db.doc(`users/${accounts.C.uid}`).update({ roles: ["admin"] });
+    await adminAuth.getAuth(app).setCustomUserClaims(accounts.C.uid, { roles: ["admin"] });
+    await assert.rejects(httpCall("C", "confirmNotificationCenter30Review", { mode: "psychologist", id }),
+      { code: "permission-denied" });
+    const review = await httpCall("A", "confirmNotificationCenter30Review", { mode: "psychologist", id });
+    const reviewed = await lookup(id);
+    assert.equal(reviewed.get("reviewedAt").toMillis(), review.reviewedAtMs);
+    assert.equal(reviewed.get("reviewState"), "reviewed");
+    assert.equal(reviewed.get("reminderState"), "stopped");
+    assert.equal(reviewed.get("nextReminderAtMs"), null);
+    assert.deepEqual(await tick(id, 60), { status: "stopped" });
+    assert.equal((await lookup(id)).get("remindersCaptured"), 1);
+
+    const patient = await emit("projection-patient", "B", "patient");
+    assert.equal((await lookup(patient.id, "B", "patient")).get("recipientRole"), "patient");
+    assert.equal((await lookup(patient.id, "B", "patient")).get("reviewState"), "not_applicable");
+    const general = await emit("projection-web-only", "B", "patient", { priority: "general", therapyId: undefined });
+    assert.equal((await lookup(general.id, "B", "patient")).get("deliveryState"), "web_only");
+    const revoked = await emit("projection-revoked");
+    assert.deepEqual(await tick(revoked.id, 15, true), { status: "retryable" });
+    await db.doc(`privacy_17_patients/${accounts.B.uid}/blocked/therapist-a`).set({ blocked: true });
+    await captureUrgentEmail30QA(app, target(revoked.id));
+    assert.deepEqual(await tick(revoked.id, 16), { status: "stopped" });
+    const stopped = await lookup(revoked.id);
+    assert.equal(stopped.get("deliveryState"), "suppressed");
+    assert.equal(stopped.get("lastReminderState"), "suppressed");
+    assert.equal(stopped.get("reminderStopReason"), "authorization_changed");
+    assert.equal(stopped.get("remindersCaptured"), 0);
+    assert.equal(stopped.get("nextReminderAtMs"), null);
+    assert.ok(!JSON.stringify(stopped.data()).includes("therapist-a"));
+
+    for (const who of ["A", "B", "C"]) {
+      const login = await fetch("http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=synthetic", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: accounts[who].uid + "@example.test", password, returnSecureToken: true }),
+      });
+      assert.equal(login.status, 200);
+      const { idToken } = await login.json();
+      const path = `http://127.0.0.1:8080/v1/projects/${projectId}/databases/(default)/documents/notification_center_30_operations_qa`;
+      const headers = { Authorization: `Bearer ${idToken}`, "Content-Type": "application/json" };
+      assert.equal((await fetch(path, { headers })).status, 403);
+      assert.equal((await fetch(path + "/" + initial.id, { headers })).status, 403);
+      assert.equal((await fetch(path + "/" + initial.id, { method: "PATCH", headers, body: "{}" })).status, 403);
+    }
+  } finally {
+    await adminApps.deleteApp(app);
+  }
+});
+
+test("operations flag off leaves the inbox active without projecting new notices", { skip: !enabled || operationsEnabled }, async () => {
+  const app = await seedFollowup();
+  try {
+    const { id } = await enqueueNotification30QA(app, {
+      eventId: "operations-disabled", recipientUid: accounts.B.uid, mode: "patient", priority: "general",
+    });
+    await httpCall("B", "markNotificationCenter30Read", { mode: "patient", id });
+    const db = adminFirestore.getFirestore(app);
+    assert.equal((await db.collection("notification_center_30_operations_qa").get()).empty, true);
   } finally {
     await adminApps.deleteApp(app);
   }

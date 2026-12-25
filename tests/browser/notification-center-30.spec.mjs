@@ -124,6 +124,7 @@ test("assigned psychologist explicitly confirms review after opening an urgent n
   await signIn(page, "A", "psychologist");
   await page.goto("/psicologo/sesiones");
   await page.getByRole("link", { name: "Configuración", exact: true }).first().click();
+  await expect(page.getByRole("heading", { name: "Configuración", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Notificaciones, 1 sin leer" }).click();
   const dialog = page.getByRole("dialog", { name: "Notificaciones" });
   await expect(dialog.getByText("Pendiente de revisión")).toBeVisible();
