@@ -39,9 +39,12 @@ function qaDb(app) {
   return getFirestore(app);
 }
 
-function stamp(snapshot) {
-  const time = snapshot.updateTime;
+function timeVersion(time) {
   return time ? `${time.seconds}.${time.nanoseconds}` : "";
+}
+
+function stamp(snapshot) {
+  return timeVersion(snapshot.updateTime);
 }
 
 async function therapyAccess(db, tx, request, therapyId, role) {
@@ -92,8 +95,11 @@ async function therapyAccess(db, tx, request, therapyId, role) {
   }
   const link = [pacienteUid, terapeutaId, professionalUid,
     stamp(patientPrivacy), stamp(professionalPrivacy), stamp(block)];
+  const accessVersion = [stamp(therapyDoc), stamp(therapist),
+    timeVersion(patient.get("accountStatusUpdatedAt")),
+    timeVersion(professional.get("accountStatusUpdatedAt"))].join(":");
   return {therapyId, pacienteUid, terapeutaId, professionalUid,
-    initialAppointmentId, link: link.join(":")};
+    initialAppointmentId, link: link.join(":"), accessVersion};
 }
 
 function consentRef(db, therapyId) {
@@ -194,8 +200,9 @@ async function allowedContext(db, tx, request, therapyId) {
 async function prepareAiContext28QA(app, request, therapyId) {
   const db = qaDb(app);
   return db.runTransaction(async (tx) => {
-    const {revision} = await allowedContext(db, tx, request, therapyId);
-    return {uid: request.auth.uid, therapyId, revision};
+    const {ctx, revision} = await allowedContext(db, tx, request, therapyId);
+    return {uid: request.auth.uid, therapyId, revision,
+      accessVersion: ctx.accessVersion};
   });
 }
 
@@ -254,7 +261,10 @@ async function assemble(db, tx, ctx) {
   const source = withinTherapy(record, ctx) && record.estado !== "cancelada" &&
     record.paymentStatus === "confirmed" ? record.surveySummarySnapshot : null;
   const instructions = orientation.data();
-  return {
+  const sourceVersion = [
+    ...manual.docs, ...legacy.docs, ...goalRows.docs, orientation, ...initial,
+  ].map(stamp);
+  const context = {
     diary: [...manual.docs, ...legacy.docs].map((doc) => doc.data())
         .filter((row) => currentEntry(row, ctx))
         .sort((a, b) => dates(b.createdAt) - dates(a.createdAt)).slice(0, 8)
@@ -274,22 +284,30 @@ async function assemble(db, tx, ctx) {
       instructions.patientUid === ctx.pacienteUid ?
       summaryText(instructions.text, 600) : "",
   };
+  return {context, sourceVersion};
 }
 
-// Revalidates the ticket and current sources at point of use. No cache,
-// external side effects or writes may consume this QA projection.
-async function readAiContextForUse28QA(app, request, ticket) {
+// This projection runs inside a retriable transaction. Transform must be
+// synchronous and pure. Never call a provider, write data or log here.
+async function projectAiContextForUse28QA(app, request, ticket, transform) {
   const db = qaDb(app);
   if (!ticket || ticket.uid !== request.auth?.uid) throw denied();
   return db.runTransaction(async (tx) => {
     const {ctx, revision} =
       await allowedContext(db, tx, request, ticket.therapyId);
-    if (ticket.revision !== revision) throw denied();
-    return assemble(db, tx, ctx);
+    if (ticket.revision !== revision ||
+        ticket.accessVersion !== ctx.accessVersion) throw denied();
+    const {context, sourceVersion} = await assemble(db, tx, ctx);
+    return transform(context, sourceVersion);
   });
 }
 
+function readAiContextForUse28QA(app, request, ticket) {
+  return projectAiContextForUse28QA(app, request, ticket, (context) => context);
+}
+
 module.exports = {
-  localAiContext28Enabled, manageAiContextConsent28, manageAiOrientation28,
+  projectAiContextForUse28QA, localAiContext28Enabled,
+  manageAiContextConsent28, manageAiOrientation28,
   prepareAiContext28QA, readAiContextForUse28QA,
 };

@@ -1,0 +1,86 @@
+const {createHash} = require("node:crypto");
+const {getAuth} = require("firebase-admin/auth");
+const {HttpsError} = require("firebase-functions/v2/https");
+const {
+  localAiContext28Enabled, prepareAiContext28QA, projectAiContextForUse28QA,
+} = require("./aiContext28");
+
+// Opaque one-use handles contain no input or result. Never sent to a client.
+const pending = new WeakMap();
+
+function requireEmulatorConsumer() {
+  if (process.env.ENABLE_AI_CONSUMER_28_QA !== "true" ||
+      !localAiContext28Enabled()) {
+    throw new HttpsError(
+        "failed-precondition", "Consumidor IA solo en QA local.",
+    );
+  }
+}
+
+async function requireActiveAuth(app, uid) {
+  const user = await getAuth(app).getUser(uid).catch(() => null);
+  if (user?.disabled !== false || user.emailVerified !== true) {
+    throw new HttpsError("permission-denied", "Solicitud IA no disponible.");
+  }
+}
+
+function contextDigest(context, sourceVersion) {
+  return createHash("sha256")
+      .update(JSON.stringify([context, sourceVersion])).digest("hex");
+}
+
+// Pure by construction: a Firestore transaction may retry this calculation.
+function fakeAnswer(context, sourceVersion) {
+  const hasContext = context.diary.length || context.goals.length ||
+    context.survey || context.orientation;
+  return {
+    digest: contextDigest(context, sourceVersion),
+    answer: hasContext ? "Respuesta ficticia con contexto autorizado." :
+      "Respuesta ficticia sin contexto adicional.",
+  };
+}
+
+async function prepareAiConsumption28QA(app, request, therapyId) {
+  requireEmulatorConsumer();
+  const ticket = await prepareAiContext28QA(app, request, therapyId);
+  await requireActiveAuth(app, ticket.uid);
+  const handle = Object.freeze({});
+  pending.set(handle, {app, ticket});
+  return handle;
+}
+
+async function consumeAiContext28QA(app, request, handle,
+    {waitForResponse = () => {}} = {}) {
+  requireEmulatorConsumer();
+  const operation = pending.get(handle);
+  if (!operation || operation.app !== app ||
+      operation.ticket.uid !== request.auth?.uid) {
+    throw new HttpsError("permission-denied", "Solicitud IA no disponible.");
+  }
+  pending.delete(handle);
+
+  await requireActiveAuth(app, operation.ticket.uid);
+  const candidate = await projectAiContextForUse28QA(
+      app, request, operation.ticket, (context, sourceVersion) => {
+        requireEmulatorConsumer();
+        return fakeAnswer(context, sourceVersion);
+      },
+  );
+  try {
+    await waitForResponse();
+    requireEmulatorConsumer();
+    await requireActiveAuth(app, operation.ticket.uid);
+    const current = await projectAiContextForUse28QA(
+        app, request, operation.ticket, contextDigest,
+    );
+    requireEmulatorConsumer();
+    if (candidate.digest === current) {
+      return {status: "accepted", answer: candidate.answer};
+    }
+  } catch {
+    // Discarded results never leak the response, context, digest or reason.
+  }
+  return {status: "discarded"};
+}
+
+module.exports = {prepareAiConsumption28QA, consumeAiContext28QA};

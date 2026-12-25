@@ -68,7 +68,7 @@ test("AI context uses revocable therapy consent and the latest four allowed sour
     assert.deepEqual(await consent("B", "grant", { revision: 0, confirm: true }),
       { enabled: true, revision: 1 });
     const ticket = await prepare();
-    assert.deepEqual(Object.keys(ticket).sort(), ["revision", "therapyId", "uid"]);
+    assert.deepEqual(Object.keys(ticket).sort(), ["accessVersion", "revision", "therapyId", "uid"]);
     await requireDenial(use(ticket, "A"));
     await requireDenial(prepare("B", "b-old"));
     const beforeArchive = await use(ticket);
