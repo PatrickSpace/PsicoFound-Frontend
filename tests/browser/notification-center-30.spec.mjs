@@ -149,9 +149,10 @@ test("assigned psychologist explicitly confirms review after opening an urgent n
 
 test("captured urgent links require login and lead to the correct private inbox", async ({ page }) => {
   test.skip(!enabled || process.env.ENABLE_NOTIFICATION_CENTER_30_URGENT_EMAIL_QA !== "true");
-  const { captureUrgentEmail30QA } = require("../../functions/src/notifications/inbox30");
+  const { captureUrgentEmail30QA, tickUrgentReminder30QA } = require("../../functions/src/notifications/inbox30");
   const app = await seedFollowup();
   const db = adminFirestore.getFirestore(app);
+  const alertAt = 1700000000000;
   for (const [mode, who, route] of [
     ["patient", "B", "/sesiones"],
     ["psychologist", "A", "/psicologo/sesiones"],
@@ -160,9 +161,16 @@ test("captured urgent links require login and lead to the correct private inbox"
     const { id } = await enqueueNotification30QA(app, {
       eventId: "browser-email", priority: "urgent", therapyId: "b-active",
       recipientUid, mode,
-    });
-    expect(await captureUrgentEmail30QA(app, { recipientUid, mode, id })).toEqual({ status: "captured" });
-    const capture = await db.doc(`notification_center_qa/${recipientUid}/roles/${mode}/items/${id}/email_captures/urgent`).get();
+    }, alertAt);
+    const target = { recipientUid, mode, id };
+    expect(await captureUrgentEmail30QA(app, target)).toEqual({ status: "captured" });
+    const reminders = process.env.ENABLE_NOTIFICATION_CENTER_30_REMINDERS_QA === "true";
+    const reminderLink = reminders && mode === "psychologist";
+    const captures = db.doc(`notification_center_qa/${recipientUid}/roles/${mode}/items/${id}`).collection("email_captures");
+    if (reminderLink) {
+      expect(await tickUrgentReminder30QA(app, target, { clock: () => alertAt + 15 * 60_000 })).toEqual({ status: "captured" });
+    }
+    const capture = await captures.doc(reminderLink ? "reminder-1" : "urgent").get();
     const context = await page.context().browser().newContext({ viewport: page.viewportSize() });
     try {
       const recipientPage = await context.newPage();
@@ -178,6 +186,12 @@ test("captured urgent links require login and lead to the correct private inbox"
       await expect(rows).toContainText("Pendiente de revisión");
       await expect(rows).toContainText("Sin leer");
       await expect(rows.getByRole("button", { name: "Confirmar revisión" })).toHaveCount(mode === "psychologist" ? 1 : 0);
+      if (reminderLink) {
+        await rows.getByRole("button", { name: "Confirmar revisión" }).click();
+        await expect(rows).toContainText("Revisada ·");
+        expect(await tickUrgentReminder30QA(app, target, { clock: () => alertAt + 60 * 60_000 })).toEqual({ status: "stopped" });
+        expect((await captures.doc("reminder-2").get()).exists).toBe(false);
+      }
     } finally {
       await context.close();
     }

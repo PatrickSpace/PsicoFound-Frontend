@@ -18,6 +18,12 @@ const SESSION_PATH = {
 };
 const PAGE_SIZE = 25;
 const MAX_EMAIL_ATTEMPTS = 3;
+const MINUTE_MS = 60_000;
+const MAX_TIMESTAMP_MS = 253402300799999;
+const DEFAULT_REMINDER_POLICY = Object.freeze({
+  version: "default-v1", firstMinutes: 15,
+  secondMinutes: 60, repeatMinutes: 240,
+});
 const QA_WEB_ORIGIN = "http://127.0.0.1:5178";
 const MAX_MS = 8_640_000_000_000_000;
 
@@ -115,8 +121,8 @@ async function requireEmailAssignment(tx, db, uid, mode, therapyId) {
     professionalUid};
 }
 
-function emailRecord(notice, collection) {
-  return notice.collection(collection).doc("urgent");
+function emailRecord(notice, collection, key = "urgent") {
+  return notice.collection(collection).doc(key);
 }
 
 function orderKey(rank, createdAtMs, id) {
@@ -153,7 +159,7 @@ async function enqueueNotification30QA(app, data, nowMs = Date.now()) {
       typeof eventId !== "string" ||
       !/^[A-Za-z0-9_-]{1,128}$/.test(eventId) ||
       typeof priority !== "string" || !Object.hasOwn(TEMPLATES, priority) ||
-      !Number.isSafeInteger(nowMs) || nowMs < 0 || nowMs > 253402300799999) {
+      !Number.isSafeInteger(nowMs) || nowMs < 0 || nowMs > MAX_TIMESTAMP_MS) {
     throw new TypeError("Invalid synthetic notification.");
   }
   const id = createHash("sha256").update(eventId).digest("hex");
@@ -213,45 +219,173 @@ async function captureUrgentEmail30QA(app, {recipientUid, mode, id},
       return {status: job.status};
     }
     const notice = noticeDoc.data();
-    let suppression;
-    if (notice?.priority !== "urgent") suppression = "notice_unavailable";
-    else if (notice.reviewedAt) suppression = "already_reviewed";
-    else {
-      try {
-        const scope = await requireEmailAssignment(
-            tx, db, recipientUid, mode, job.scope.therapyId,
-        );
-        if (scope.patientUid !== job.scope.patientUid ||
-            scope.therapistId !== job.scope.therapistId ||
-            scope.professionalUid !== job.scope.professionalUid) {
-          suppression = "authorization_changed";
-        }
-      } catch (error) {
-        if (!(error instanceof HttpsError) ||
-            error.code !== "permission-denied") throw error;
-        suppression = "authorization_changed";
-      }
-    }
-    const updatedAt = Timestamp.now();
+    const suppression = await emailSuppression(
+        tx, db, notice, job.scope, recipientUid, mode,
+    );
     if (suppression) {
-      tx.update(jobRef, {status: "suppressed", suppression, updatedAt});
+      tx.update(jobRef, {
+        status: "suppressed", suppression, updatedAt: Timestamp.now(),
+      });
       return {status: "suppressed"};
     }
-    const attempts = job.attempts + 1;
-    if (simulateFailure) {
-      const status = attempts >= MAX_EMAIL_ATTEMPTS ? "failed" : "retryable";
-      tx.update(jobRef, {status, attempts, updatedAt});
-      return {status};
-    }
-    tx.create(emailRecord(ref, "email_captures"), {
-      subject: "Tienes un aviso urgente",
-      body: "Inicia sesión y abre Notificaciones para consultar tu aviso.",
-      occurredAt: notice.createdAt,
-      reference: job.reference,
-      link: new URL(SESSION_PATH[mode], QA_WEB_ORIGIN).href,
+    const outcome = attemptEmailCapture({
+      tx, ref, notice, job, mode, simulateFailure,
     });
-    tx.update(jobRef, {status: "captured", attempts, updatedAt});
-    return {status: "captured"};
+    tx.update(jobRef, outcome);
+    return {status: outcome.status};
+  });
+}
+
+async function emailSuppression(tx, db, notice, expected, recipientUid, mode) {
+  if (notice?.priority !== "urgent") return "notice_unavailable";
+  if (notice.reviewedAt) return "already_reviewed";
+  try {
+    const scope = await requireEmailAssignment(
+        tx, db, recipientUid, mode, expected.therapyId,
+    );
+    if (scope.patientUid !== expected.patientUid ||
+        scope.therapistId !== expected.therapistId ||
+        scope.professionalUid !== expected.professionalUid) {
+      return "authorization_changed";
+    }
+  } catch (error) {
+    if (!(error instanceof HttpsError) ||
+        error.code !== "permission-denied") throw error;
+    return "authorization_changed";
+  }
+  return null;
+}
+
+function attemptEmailCapture({
+  tx, ref, notice, job, mode, simulateFailure, key = "urgent",
+}) {
+  const attempts = job.attempts + 1;
+  const updatedAt = Timestamp.now();
+  if (simulateFailure) {
+    const status = attempts >= MAX_EMAIL_ATTEMPTS ? "failed" : "retryable";
+    return {status, attempts, updatedAt};
+  }
+  const reminder = key !== "urgent";
+  tx.create(emailRecord(ref, "email_captures", key), {
+    subject: reminder ? "Tienes un aviso urgente pendiente de revisión" :
+      "Tienes un aviso urgente",
+    body: "Inicia sesión y abre Notificaciones para consultar tu aviso.",
+    occurredAt: notice.createdAt,
+    reference: job.reference,
+    link: new URL(SESSION_PATH[mode], QA_WEB_ORIGIN).href,
+  });
+  return {status: "captured", attempts, updatedAt};
+}
+
+function validReminderPolicy(policy) {
+  return policy &&
+    Object.keys(policy).length === 4 &&
+    isDocId(policy.version) &&
+    Number.isInteger(policy.firstMinutes) &&
+    policy.firstMinutes >= 5 && policy.firstMinutes <= 60 &&
+    Number.isInteger(policy.secondMinutes) &&
+    policy.secondMinutes >= 30 && policy.secondMinutes <= 240 &&
+    policy.secondMinutes > policy.firstMinutes &&
+    Number.isInteger(policy.repeatMinutes) &&
+    policy.repeatMinutes >= 60 && policy.repeatMinutes <= 1440;
+}
+
+async function readReminderPolicy(tx, db) {
+  const ref = db.doc("runtime_controls/notification_center_30_reminders");
+  const pointer = await tx.get(ref);
+  if (!pointer.exists) return DEFAULT_REMINDER_POLICY;
+  const version = pointer.get("version");
+  if (isDocId(version) && version !== DEFAULT_REMINDER_POLICY.version) {
+    const policy = (await tx.get(ref.collection("versions").doc(version)))
+        .data();
+    if (policy?.version === version && validReminderPolicy(policy)) {
+      return policy;
+    }
+  }
+  throw new HttpsError("failed-precondition", "Cadencia QA inválida.");
+}
+
+// Called only by internal QA. The clock controls due dates, not audit stamps.
+async function tickUrgentReminder30QA(app, {recipientUid, mode, id},
+    {clock = Date.now, simulateFailure = false} = {}) {
+  const db = inbox(app);
+  if (!urgentEmailEnabled() ||
+      process.env.ENABLE_NOTIFICATION_CENTER_30_REMINDERS_QA !== "true") {
+    throw new HttpsError("failed-precondition", "Recordatorios QA inactivos.");
+  }
+  validateScope(recipientUid, mode);
+  if (mode !== "psychologist") throw denied();
+  if (typeof id !== "string" || !/^[a-f0-9]{64}$/.test(id)) {
+    throw new HttpsError("invalid-argument", "Identificador inválido.");
+  }
+  const nowMs = clock();
+  if (!Number.isSafeInteger(nowMs) || nowMs < 0 || nowMs > MAX_TIMESTAMP_MS) {
+    throw new TypeError("Invalid QA clock.");
+  }
+  const ref = items(db, recipientUid, mode).doc(id);
+  const stateRef = ref.collection("reminder_state").doc("urgent");
+  return db.runTransaction(async (tx) => {
+    const [noticeDoc, original, stateDoc] = await tx.getAll(
+        ref, emailRecord(ref, "email_outbox"), stateRef,
+    );
+    const notice = noticeDoc.data();
+    const expected = original.get("scope");
+    if (!expected || !notice?.reviewScope) return {status: "not_queued"};
+    const existing = stateDoc.data();
+    if (existing?.status === "stopped") return {status: "stopped"};
+    const suppression = await emailSuppression(
+        tx, db, notice, expected, recipientUid, mode,
+    );
+    if (suppression) {
+      const stop = {status: "stopped", suppression, updatedAt: Timestamp.now()};
+      if (existing) {
+        const pending = emailRecord(ref, "email_outbox", existing.key);
+        if ((await tx.get(pending)).get("status") === "retryable") {
+          tx.update(pending, {...stop, status: "suppressed"});
+        }
+      }
+      tx.set(stateRef, stop, {merge: true});
+      return {status: "stopped"};
+    }
+    const policy = existing?.policy ?? await readReminderPolicy(tx, db);
+    const alertAtMs = notice.createdAt.toMillis();
+    const state = existing ?? {
+      policy, status: "active", sequence: 1, key: "reminder-1",
+      dueAtMs: alertAtMs + policy.firstMinutes * MINUTE_MS,
+    };
+    if (nowMs < state.dueAtMs || nowMs < (state.retryAtMs ?? 0)) {
+      if (!existing) {
+        tx.create(stateRef, {...state, updatedAt: Timestamp.now()});
+      }
+      return {status: "not_due"};
+    }
+
+    const jobRef = emailRecord(ref, "email_outbox", state.key);
+    const job = (await tx.get(jobRef)).data() ?? {
+      reference: randomUUID(), attempts: 0,
+    };
+    const outcome = attemptEmailCapture({
+      tx, ref, notice, job, mode, simulateFailure, key: state.key,
+    });
+    tx.set(jobRef, {
+      ...job, ...outcome, policyVersion: policy.version,
+      scheduledForMs: state.dueAtMs, evaluatedAtMs: nowMs,
+    });
+    if (outcome.status === "retryable") {
+      tx.set(stateRef, {
+        ...state, retryAtMs: nowMs + MINUTE_MS,
+        updatedAt: outcome.updatedAt,
+      });
+    } else {
+      const gap = state.sequence === 1 ?
+        policy.secondMinutes - policy.firstMinutes : policy.repeatMinutes;
+      const sequence = state.sequence + 1;
+      tx.set(stateRef, {
+        policy, status: "active", sequence, key: `reminder-${sequence}`,
+        dueAtMs: nowMs + gap * MINUTE_MS, updatedAt: outcome.updatedAt,
+      });
+    }
+    return {status: outcome.status};
   });
 }
 
@@ -353,5 +487,5 @@ async function confirmNotificationCenter30Review(request) {
 module.exports = {
   localInbox30Enabled, enqueueNotification30QA, captureUrgentEmail30QA,
   listNotificationCenter30, markNotificationCenter30Read,
-  confirmNotificationCenter30Review,
+  confirmNotificationCenter30Review, tickUrgentReminder30QA,
 };

@@ -6,7 +6,7 @@ import { adminApps, adminFirestore } from "./helpers/admin-sdk.mjs";
 import { httpCall } from "./helpers/patient-http.mjs";
 
 const require = createRequire(import.meta.url);
-const { enqueueNotification30QA, localInbox30Enabled, captureUrgentEmail30QA } =
+const { enqueueNotification30QA, localInbox30Enabled, captureUrgentEmail30QA, tickUrgentReminder30QA } =
   require("../functions/src/notifications/inbox30");
 
 const enabled = process.env.ENABLE_NOTIFICATION_CENTER_30_QA === "true";
@@ -292,6 +292,119 @@ test("email flag off keeps the scoped inbox working and blocks capture", { skip:
     await assert.rejects(captureUrgentEmail30QA(app, {
       recipientUid: accounts.B.uid, mode: "patient", id,
     }), { code: "failed-precondition" });
+  } finally {
+    await adminApps.deleteApp(app);
+  }
+});
+
+const remindersEnabled = process.env.ENABLE_NOTIFICATION_CENTER_30_REMINDERS_QA === "true";
+const minute = 60_000;
+const alertAt = 1700000000000;
+
+test("urgent reminder clock, replay, policy snapshots and live authorization", { skip: !enabled || !emailEnabled || !remindersEnabled }, async () => {
+  const app = await seedFollowup();
+  const db = adminFirestore.getFirestore(app);
+  const policy = db.doc("runtime_controls/notification_center_30_reminders");
+  const emit = (eventId, mode = "psychologist", recipient = mode === "psychologist" ? "A" : "B") =>
+    enqueueNotification30QA(app, {
+      eventId, recipientUid: accounts[recipient].uid, mode,
+      priority: "urgent", therapyId: "b-active",
+    }, alertAt);
+  const tick = (id, minutes, opts = {}, who = "A", mode = "psychologist") =>
+    tickUrgentReminder30QA(app, { id, recipientUid: accounts[who].uid, mode }, {
+      clock: () => alertAt + minutes * minute, ...opts,
+    });
+  const notice = id => db.doc(`notification_center_qa/${accounts.A.uid}/roles/psychologist/items/${id}`);
+  const state = id => notice(id).collection("reminder_state").doc("urgent").get();
+  const captures = id => notice(id).collection("email_captures").get();
+  const audit = (id, seq) => notice(id).collection("email_outbox").doc(`reminder-${seq}`).get();
+  const review = id => httpCall("A", "confirmNotificationCenter30Review", { mode: "psychologist", id });
+  try {
+    const { id } = await emit("cadence");
+    assert.deepEqual(await tick(id, 15 - 1 / minute), { status: "not_due" });
+    assert.equal((await state(id)).get("policy.version"), "default-v1");
+    await httpCall("A", "markNotificationCenter30Read", { mode: "psychologist", id });
+    await assert.rejects(tick(id, 15, {}, "B", "patient"), { code: "permission-denied" });
+    assert.deepEqual(await tick(id, 15, {}, "D"), { status: "not_queued" });
+    const first = await Promise.all([tick(id, 15), tick(id, 15), tick(id, 15)]);
+    assert.equal(first.filter(x => x.status === "captured").length, 1);
+    assert.equal((await captures(id)).size, 1);
+    assert.equal((await audit(id, 1)).get("scheduledForMs"), alertAt + 15 * minute);
+    assert.equal((await audit(id, 1)).get("updatedAt") instanceof adminFirestore.Timestamp, true);
+    assert.deepEqual(await tick(id, 59), { status: "not_due" });
+    assert.deepEqual(await tick(id, 60), { status: "captured" });
+    assert.deepEqual(await tick(id, 299), { status: "not_due" });
+    assert.deepEqual(await tick(id, 1200), { status: "captured" });
+    assert.deepEqual(await tick(id, 1200), { status: "not_due" });
+    assert.equal((await state(id)).get("dueAtMs"), alertAt + 1440 * minute);
+    assert.equal((await captures(id)).size, 3);
+
+    const late = (await emit("first-late")).id;
+    assert.deepEqual(await tick(late, 120), { status: "captured" });
+    assert.deepEqual(await tick(late, 120), { status: "not_due" });
+    assert.equal((await state(late)).get("dueAtMs"), alertAt + 165 * minute);
+
+    await policy.set({ version: "v2" });
+    const next = (await emit("new-policy")).id;
+    await assert.rejects(tick(next, 10), { code: "failed-precondition" });
+    assert.equal((await state(next)).exists, false);
+    const v2 = { version: "v2", firstMinutes: 10, secondMinutes: 40, repeatMinutes: 180 };
+    const v2Ref = policy.collection("versions").doc("v2");
+    await v2Ref.set({ ...v2, secondMinutes: 9 });
+    await assert.rejects(tick(next, 10), { code: "failed-precondition" });
+    assert.equal((await captures(next)).empty, true);
+    await v2Ref.set(v2);
+    assert.deepEqual(await tick(next, 9), { status: "not_due" });
+    assert.equal((await state(next)).get("policy.version"), "v2");
+    await policy.set({ version: "v3" });
+    await policy.collection("versions").doc("v3").set({ ...v2, version: "v3", firstMinutes: 20 });
+    assert.deepEqual(await tick(next, 10, { simulateFailure: true }), { status: "retryable" });
+    assert.deepEqual(await tick(next, 10, { simulateFailure: true }), { status: "not_due" });
+    assert.deepEqual(await tick(next, 11), { status: "captured" });
+    assert.equal((await audit(next, 1)).get("attempts"), 2);
+    assert.equal((await audit(next, 1)).get("policyVersion"), "v2");
+    assert.equal((await state(next)).get("dueAtMs"), alertAt + 41 * minute);
+    assert.equal((await state(id)).get("policy.version"), "default-v1");
+
+    const cancelled = (await emit("reviewed-retry")).id;
+    assert.deepEqual(await tick(cancelled, 20, { simulateFailure: true }), { status: "retryable" });
+    await review(cancelled);
+    assert.deepEqual(await tick(cancelled, 21), { status: "stopped" });
+    assert.equal((await audit(cancelled, 1)).get("status"), "suppressed");
+    assert.equal((await state(cancelled)).get("suppression"), "already_reviewed");
+    assert.equal((await captures(cancelled)).empty, true);
+
+    const racing = (await emit("concurrent")).id;
+    await Promise.all([review(racing), tick(racing, 20), tick(racing, 20)]);
+    assert.deepEqual(await tick(racing, 240), { status: "stopped" });
+    assert.ok((await captures(racing)).size <= 1);
+    const blocked = (await emit("blocked-reminder")).id;
+    await db.doc(`privacy_17_patients/${accounts.B.uid}/blocked/therapist-a`).set({ blocked: true });
+    assert.deepEqual(await tick(blocked, 20), { status: "stopped" });
+    assert.equal((await state(blocked)).get("suppression"), "authorization_changed");
+    await db.doc(`privacy_17_patients/${accounts.B.uid}/blocked/therapist-a`).delete();
+    assert.deepEqual(await tick(blocked, 21), { status: "stopped" });
+    const moved = (await emit("moved-reminder")).id;
+    await db.doc("terapias/b-active").update({ terapeutaId: "therapist-d" });
+    assert.deepEqual(await tick(moved, 20), { status: "stopped" });
+    assert.equal((await captures(moved)).empty, true);
+  } finally {
+    await adminApps.deleteApp(app);
+  }
+});
+
+test("reminder flag off leaves the urgent email capture available", { skip: !enabled || !emailEnabled || remindersEnabled }, async () => {
+  const app = await seedFollowup();
+  try {
+    const { id } = await enqueueNotification30QA(app, {
+      eventId: "reminder-off", recipientUid: accounts.A.uid, mode: "psychologist",
+      priority: "urgent", therapyId: "b-active",
+    }, alertAt);
+    const subject = { id, recipientUid: accounts.A.uid, mode: "psychologist" };
+    await assert.rejects(tickUrgentReminder30QA(app, subject), { code: "failed-precondition" });
+    const db = adminFirestore.getFirestore(app);
+    assert.equal((await db.doc(`notification_center_qa/${accounts.A.uid}/roles/psychologist/items/${id}/reminder_state/urgent`).get()).exists, false);
+    assert.deepEqual(await captureUrgentEmail30QA(app, subject), { status: "captured" });
   } finally {
     await adminApps.deleteApp(app);
   }
