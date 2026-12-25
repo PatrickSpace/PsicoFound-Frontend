@@ -68,7 +68,9 @@ async function writeSessionBudget(tx, db, event, useTransactionOrder = false) {
     if (prior?.revokedBy) return "unchanged";
     tx.set(session, {...prior, revokedBy: kind});
     if (current?.sessionId === sessionId) {
-      tx.update(balance, {remainingBudgetMicros: 0, status: "revoked"});
+      tx.update(balance, {
+        remainingBudgetMicros: 0, heldBudgetMicros: 0, status: "revoked",
+      });
     }
     return "revoked";
   }
@@ -89,6 +91,7 @@ async function writeSessionBudget(tx, db, event, useTransactionOrder = false) {
     sessionId,
     confirmationOrder,
     configuration: SESSION_BUDGET_V1,
+    heldBudgetMicros: 0,
     remainingBudgetMicros: prior?.revokedBy ?
       0 : SESSION_BUDGET_V1.budgetMicros,
     status: prior?.revokedBy ? "revoked" : "active",
@@ -98,4 +101,5 @@ async function writeSessionBudget(tx, db, event, useTransactionOrder = false) {
 
 module.exports = {
   applySessionBudget, localLumisEnabled, SESSION_BUDGET_V1, syncSessionBudgetQA,
+  validId,
 };

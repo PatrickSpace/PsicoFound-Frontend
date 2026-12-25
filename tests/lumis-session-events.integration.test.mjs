@@ -7,6 +7,7 @@ import { httpCall, seedPatient, seedSlots } from "./helpers/patient-http.mjs";
 const require = createRequire(import.meta.url);
 const { applyProviderPayment } = require("../functions/src/payments/paymentAutomation");
 const { localLumisEnabled } = require("../functions/src/lumis/sessionBudget");
+const { reserveLumisUsage, settleLumisUsage } = require("../functions/src/lumis/usageLedger");
 const therapyId = "b-active";
 let app, db, balance;
 
@@ -57,16 +58,25 @@ test("the synthetic booking callable grants once, preserves a reschedule and rev
   assert.equal((await state()).remainingBudgetMicros, 2_000_000);
 
   await balance.update({ remainingBudgetMicros: 750_000 });
+  const scope = { uid: "patient-b", therapyId, sessionId, operationId: "hold-real-session-qa" };
+  const usage = { input: 125_000, cachedInput: 0, output: 0, reasoning: 0 };
+  assert.equal((await reserveLumisUsage(app, scope, usage)).status, "reserved");
+  assert.deepEqual(await call("getPatientLumisBalance", { therapyId }),
+    { version: 1, status: "available", lumis: 25, percent: 25 });
   const reschedule = { appointmentId: sessionId, availabilitySlotId: "review-fourteen" };
   const quote = await call("getReschedulePaymentPreview", reschedule);
   const prepared = await call("manageRescheduleQA", { ...reschedule, action: "prepare", requestId: "lumis-reschedule", quoteId: quote.quoteId });
   assert.equal((await call("manageRescheduleQA", { action: "simulate_payment", attemptId: prepared.attemptId })).status, "confirmed_simulated");
   assert.equal((await state()).sessionId, sessionId);
   assert.equal((await state()).remainingBudgetMicros, 750_000);
+  assert.equal((await state()).heldBudgetMicros, 250_000);
 
   await Promise.all([cancel(sessionId, "lumis-cancel"), cancel(sessionId, "lumis-cancel")]);
   assert.equal((await state()).remainingBudgetMicros, 0);
   assert.equal((await state()).status, "revoked");
+  assert.equal((await state()).heldBudgetMicros, 0);
+  assert.deepEqual(await settleLumisUsage(app, scope, { outcome: "completed", usage }),
+    { status: "closed", heldMicros: 250_000, chargedMicros: 0 });
   assert.equal((await balance.collection("sessions").doc(sessionId).get()).data().revokedBy, "cancelled");
 
   await wallet.set({ currency: "PEN", availableMinor: 12000, heldMinor: 0, version: 9 });

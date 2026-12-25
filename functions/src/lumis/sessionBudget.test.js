@@ -118,7 +118,8 @@ test("direct client access to ledger is denied", {skip}, async () => {
   const headers = {
     "Authorization": `Bearer ${idToken}`, "Content-Type": "application/json",
   };
-  for (const url of [root, `${root}/sessions/session-a`]) {
+  const usage = firestore + "/databases/(default)/documents/lumis_usage_qa/a";
+  for (const url of [root, `${root}/sessions/session-a`, usage]) {
     assert.equal((await fetch(url, {headers})).status, 403);
     const patch = await fetch(url, {method: "PATCH", headers, body: "{}"});
     assert.equal(patch.status, 403);

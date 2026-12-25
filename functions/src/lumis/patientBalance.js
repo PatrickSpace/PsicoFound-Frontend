@@ -8,16 +8,18 @@ const VERSION = 1;
 function projectBalance(balance) {
   if (!balance) return {version: VERSION, status: "no_grant"};
   const {status, configuration, remainingBudgetMicros} = balance;
+  const held = balance.heldBudgetMicros ?? 0;
   if (configuration?.version !== SESSION_BUDGET_V1.version ||
       configuration.lumis !== SESSION_BUDGET_V1.lumis ||
       configuration.budgetMicros !== SESSION_BUDGET_V1.budgetMicros ||
       !["active", "revoked"].includes(status) ||
       !Number.isSafeInteger(remainingBudgetMicros) ||
-      remainingBudgetMicros < 0 ||
+      !Number.isSafeInteger(held) || held < 0 ||
+      remainingBudgetMicros < held ||
       remainingBudgetMicros > SESSION_BUDGET_V1.budgetMicros) {
     return {version: VERSION, status: "unavailable"};
   }
-  const remaining = status === "revoked" ? 0 : remainingBudgetMicros;
+  const remaining = status === "revoked" ? 0 : remainingBudgetMicros - held;
   const total = SESSION_BUDGET_V1.budgetMicros;
   return {
     version: VERSION,
