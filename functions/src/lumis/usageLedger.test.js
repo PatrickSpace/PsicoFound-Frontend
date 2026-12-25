@@ -1,13 +1,25 @@
 const assert = require("node:assert/strict");
 const {after, test} = require("node:test");
 const {initializeApp, deleteApp} = require("firebase-admin/app");
-const {getFirestore} = require("firebase-admin/firestore");
+const {FieldValue, getFirestore} = require("firebase-admin/firestore");
 const {applySessionBudget, localLumisEnabled} = require("./sessionBudget");
 const {SYNTHETIC_TARIFF_V1, usageCost} = require("./usageCost");
-const {reserveLumisUsage, settleLumisUsage} = require("./usageLedger");
+const {
+  reserveLumisUsage, settleLumisUsage, claimLumisUsage,
+  recoverLumisUsage, recoverDueLumisUsage,
+} = require("./usageLedger");
 
 const count = (input) => ({input, cachedInput: 0, output: 0, reasoning: 0});
 const tariff = SYNTHETIC_TARIFF_V1;
+const plan = (inputTokens, maxOutputTokens = 0) =>
+  ({provider: "fixture-v1", inputTokens, maxOutputTokens});
+const completed = (scope, input) => ({
+  outcome: "completed", usage: count(input),
+  evidence: {
+    provider: "fixture-v1", operationId: scope.operationId,
+    receiptId: `receipt-${scope.operationId}`,
+  },
+});
 
 test("weighted counters count cache and reasoning subsets once", () => {
   const usage = {input: 10, cachedInput: 4, output: 8, reasoning: 3};
@@ -79,7 +91,10 @@ test("concurrent holds respect one budget", {skip}, async () => {
   await assert.rejects(
       reserveLumisUsage(app, chargedScope, count(700_001)), /estimate/,
   );
-  const finish = {outcome: "completed", usage: count(950_000)};
+  const claim = () => claimLumisUsage(app, chargedScope, plan(700_000));
+  const claims = await Promise.all([claim(), claim()]);
+  assert.equal(claims.filter((item) => item.claimed).length, 1);
+  const finish = completed(chargedScope, 950_000);
   const [a, b] = await Promise.all([
     settleLumisUsage(app, chargedScope, finish),
     settleLumisUsage(app, chargedScope, finish),
@@ -89,6 +104,7 @@ test("concurrent holds respect one budget", {skip}, async () => {
   const auditRef = db.doc(`lumis_usage_qa/${chargedScope.operationId}`);
   const audit = await auditRef.get();
   assert.equal(audit.data().uncoveredMicros, 500_000);
+  assert.equal(audit.data().limitExceeded, true);
   assert.equal(audit.data().budgetVersion, 1);
   assert.equal(audit.data().tariff.version, 1);
   assert.equal((await balance.get()).data().remainingBudgetMicros, 600_000);
@@ -104,7 +120,7 @@ test("failure and out of order events", {skip}, async () => {
   assert.equal((await settleLumisUsage(app, op, fail)).status, "failed");
   assert.equal((await settleLumisUsage(app, op, fail)).status, "failed");
   await assert.rejects(
-      settleLumisUsage(app, op, {outcome: "completed", usage: count(1)}),
+      settleLumisUsage(app, op, completed(op, 1)),
       /replay/,
   );
   assert.equal((await balance.get()).data().remainingBudgetMicros, 2_000_000);
@@ -115,6 +131,7 @@ test("late settlement leaves a fresh grant untouched", {skip}, async () => {
   const {scope, balance, confirm, therapyId, sessionId} = await fixture("late");
   const old = scope("old");
   await reserveLumisUsage(app, old, count(300_000));
+  await claimLumisUsage(app, old, plan(300_000));
   await Promise.all([
     applySessionBudget(app, {therapyId, sessionId, kind: "cancelled"}),
     confirm("session-late-next", 2),
@@ -125,9 +142,7 @@ test("late settlement leaves a fresh grant untouched", {skip}, async () => {
       reserveLumisUsage(app, {...next, operationId: old.operationId}, count(1)),
       /scope/,
   );
-  const final = await settleLumisUsage(app, old, {
-    outcome: "completed", usage: count(100),
-  });
+  const final = await settleLumisUsage(app, old, completed(old, 100));
   assert.equal(final.status, "closed");
   assert.equal(final.chargedMicros, 0);
   assert.equal((await balance.get()).data().remainingBudgetMicros, 2_000_000);
@@ -141,16 +156,81 @@ test("profile revocation survives reopening", {skip}, async () => {
   assert.equal((await reserveLumisUsage(app, {
     ...scope("foreign"), uid: "another-patient",
   }, count(1))).status, "unavailable");
+  await claimLumisUsage(app, op, plan(500_000));
   const profile = db.doc(`privacy_17_patients/${uid}`);
   await profile.set({status: "suspended"});
   assert.equal((await reserveLumisUsage(app, scope("b"), count(1))).status,
       "unavailable");
   await profile.update({status: "active"});
-  const final = await settleLumisUsage(app, op, {
-    outcome: "completed", usage: count(50),
-  });
+  const final = await settleLumisUsage(app, op, completed(op, 50));
   assert.equal(final.status, "closed");
   assert.equal(final.chargedMicros, 0);
   assert.equal((await balance.get()).data().remainingBudgetMicros, 2_000_000);
+  assert.equal((await balance.get()).data().heldBudgetMicros, 0);
+});
+
+test("abandoned reservations expire once", {skip}, async () => {
+  const {scope, balance} = await fixture("expire");
+  const op = scope("a");
+  const start = 1_700_000_000_000;
+  const reserve = await reserveLumisUsage(app, op, count(100), start);
+  assert.equal(reserve.created, true);
+  const due = start + 120_000;
+  assert.deepEqual(await recoverDueLumisUsage(app, due - 1), []);
+  const batches = await Promise.all([
+    recoverDueLumisUsage(app, due), recoverDueLumisUsage(app, due),
+  ]);
+  assert.ok(batches.flat().some(({status}) => status === "expired"));
+  assert.equal((await claimLumisUsage(app, op, plan(100), due)).claimed, false);
+  assert.equal((await recoverLumisUsage(app, op, due)).status, "expired");
+  assert.equal((await balance.get()).data().heldBudgetMicros, 0);
+});
+
+test("timeout keeps the hold until matching evidence", {skip}, async () => {
+  const {scope, balance, db} = await fixture("unknown");
+  const op = scope("a");
+  const start = 1_700_000_000_000;
+  await reserveLumisUsage(app, op, count(1_000), start);
+  await assert.rejects(claimLumisUsage(app, op, {
+    ...plan(20), provider: "unknown",
+  }, start), /No enforceable/);
+  await assert.rejects(
+      claimLumisUsage(app, op, plan(999, 1), start), /exceeds/,
+  );
+  assert.equal((await claimLumisUsage(app, op, plan(900, 10), start)).claimed,
+      true);
+  const due = start + 300_000;
+  assert.equal((await recoverLumisUsage(app, op, due - 1)).status, "in_flight");
+  assert.equal((await recoverLumisUsage(app, op, due)).status,
+      "billing_unknown");
+  assert.equal((await claimLumisUsage(app, op, plan(10), due)).claimed, false);
+  await assert.rejects(settleLumisUsage(app, op, {outcome: "failed"}),
+      /evidence/);
+  const wrong = completed(scope("different"), 1);
+  await assert.rejects(settleLumisUsage(app, op, wrong), /evidence/);
+  assert.equal((await balance.get()).data().heldBudgetMicros, 2_000);
+  const evidence = completed(op, 50);
+  assert.equal((await settleLumisUsage(app, op, evidence)).chargedMicros, 100);
+  assert.equal((await settleLumisUsage(app, op, evidence)).chargedMicros, 100);
+  assert.equal((await balance.get()).data().remainingBudgetMicros, 1_999_900);
+  assert.equal((await balance.get()).data().heldBudgetMicros, 0);
+  const audit = await db.doc(`lumis_usage_qa/${op.operationId}`).get();
+  assert.equal(audit.data().receipt, evidence.evidence.receiptId);
+  assert.ok(audit.data().recoveredAt);
+});
+
+test("ambiguous legacy holds are retained", {skip}, async () => {
+  const {scope, balance, db} = await fixture("legacy");
+  const op = scope("a");
+  await reserveLumisUsage(app, op, count(100));
+  await db.doc(`lumis_usage_qa/${op.operationId}`).update({
+    recoveryAtMs: FieldValue.delete(),
+  });
+  assert.equal((await recoverLumisUsage(app, op)).status, "billing_unknown");
+  assert.equal((await balance.get()).data().heldBudgetMicros, 200);
+  const {evidence} = completed(op, 0);
+  assert.equal((await settleLumisUsage(app, op, {
+    outcome: "failed", evidence,
+  })).status, "failed");
   assert.equal((await balance.get()).data().heldBudgetMicros, 0);
 });

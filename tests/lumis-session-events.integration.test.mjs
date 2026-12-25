@@ -7,7 +7,7 @@ import { httpCall, seedPatient, seedSlots } from "./helpers/patient-http.mjs";
 const require = createRequire(import.meta.url);
 const { applyProviderPayment } = require("../functions/src/payments/paymentAutomation");
 const { localLumisEnabled } = require("../functions/src/lumis/sessionBudget");
-const { reserveLumisUsage, settleLumisUsage } = require("../functions/src/lumis/usageLedger");
+const { reserveLumisUsage, claimLumisUsage, settleLumisUsage } = require("../functions/src/lumis/usageLedger");
 const therapyId = "b-active";
 let app, db, balance;
 
@@ -61,6 +61,9 @@ test("the synthetic booking callable grants once, preserves a reschedule and rev
   const scope = { uid: "patient-b", therapyId, sessionId, operationId: "hold-real-session-qa" };
   const usage = { input: 125_000, cachedInput: 0, output: 0, reasoning: 0 };
   assert.equal((await reserveLumisUsage(app, scope, usage)).status, "reserved");
+  assert.equal((await claimLumisUsage(app, scope, {
+    provider: "fixture-v1", inputTokens: 125_000, maxOutputTokens: 0,
+  })).claimed, true);
   assert.deepEqual(await call("getPatientLumisBalance", { therapyId }),
     { version: 1, status: "available", lumis: 25, percent: 25 });
   const reschedule = { appointmentId: sessionId, availabilitySlotId: "review-fourteen" };
@@ -75,7 +78,10 @@ test("the synthetic booking callable grants once, preserves a reschedule and rev
   assert.equal((await state()).remainingBudgetMicros, 0);
   assert.equal((await state()).status, "revoked");
   assert.equal((await state()).heldBudgetMicros, 0);
-  assert.deepEqual(await settleLumisUsage(app, scope, { outcome: "completed", usage }),
+  assert.deepEqual(await settleLumisUsage(app, scope, {
+    outcome: "completed", usage,
+    evidence: { provider: "fixture-v1", operationId: scope.operationId, receiptId: "cancelled-session-fixture" },
+  }),
     { status: "closed", heldMicros: 250_000, chargedMicros: 0 });
   assert.equal((await balance.collection("sessions").doc(sessionId).get()).data().revokedBy, "cancelled");
 
