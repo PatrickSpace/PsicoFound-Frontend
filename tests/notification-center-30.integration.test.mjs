@@ -6,7 +6,7 @@ import { adminApps, adminFirestore } from "./helpers/admin-sdk.mjs";
 import { httpCall } from "./helpers/patient-http.mjs";
 
 const require = createRequire(import.meta.url);
-const { enqueueNotification30QA, localInbox30Enabled } =
+const { enqueueNotification30QA, localInbox30Enabled, captureUrgentEmail30QA } =
   require("../functions/src/notifications/inbox30");
 
 const enabled = process.env.ENABLE_NOTIFICATION_CENTER_30_QA === "true";
@@ -101,7 +101,7 @@ test("QA notification inbox: ordering, pagination, permissions and one-way read 
   }
 });
 
-test("flag off closes both callables and the internal generator", { skip: enabled }, async () => {
+test("inbox flag off closes all callables and both internal operations", { skip: enabled }, async () => {
   const app = await seedFollowup();
   try {
     await assert.rejects(httpCall("B", "listNotificationCenter30", { mode: "patient" }),
@@ -112,6 +112,9 @@ test("flag off closes both callables and the internal generator", { skip: enable
       { code: "failed-precondition" });
     await assert.rejects(enqueueNotification30QA(app, {
       eventId: "disabled", recipientUid: accounts.B.uid, mode: "patient", priority: "urgent",
+    }), { code: "failed-precondition" });
+    await assert.rejects(captureUrgentEmail30QA(app, {
+      recipientUid: accounts.B.uid, mode: "patient", id: "a".repeat(64),
     }), { code: "failed-precondition" });
     const db = adminFirestore.getFirestore(app);
     const items = await db.collection("notification_center_qa/patient-b/roles/patient/items").get();
@@ -175,6 +178,120 @@ test("only the assigned psychologist can confirm a scoped urgent review", { skip
     assert.equal((await ref.get()).data().reviewedAt.toMillis(), first.reviewedAtMs);
     const pendingRow = await ref.parent.doc(pending.id).get();
     assert.equal(pendingRow.get("reviewedAt"), undefined);
+  } finally {
+    await adminApps.deleteApp(app);
+  }
+});
+
+const emailEnabled = process.env.ENABLE_NOTIFICATION_CENTER_30_URGENT_EMAIL_QA === "true";
+
+test("urgent demo outbox captures safe templates and rechecks the live assignment", { skip: !enabled || !emailEnabled }, async () => {
+  const app = await seedFollowup();
+  const db = adminFirestore.getFirestore(app);
+  const emit = (eventId, who = "B", mode = "patient", extra = {}) =>
+    enqueueNotification30QA(app, {
+      eventId, recipientUid: accounts[who].uid, mode,
+      priority: "urgent", therapyId: "b-active", ...extra,
+    }, 1700000000000);
+  const capture = (id, who = "B", mode = "patient", options) =>
+    captureUrgentEmail30QA(app, { id, recipientUid: accounts[who].uid, mode }, options);
+  const record = (id, name, who = "B", mode = "patient") =>
+    db.doc(`notification_center_qa/${accounts[who].uid}/roles/${mode}/items/${id}/${name}/urgent`).get();
+  try {
+    const cohort = await Promise.all([emit("shared-event"), emit("shared-event")]);
+    const [{ id }] = cohort;
+    assert.equal(cohort.filter(item => item.created).length, 1);
+    await assert.rejects(emit("wrong-patient", "C"), { code: "permission-denied" });
+    await assert.rejects(emit("wrong-professional", "D", "psychologist"), { code: "permission-denied" });
+    await assert.rejects(emit("different-therapy", "B", "patient", { therapyId: "a-personal" }), { code: "permission-denied" });
+    await assert.rejects(emit("injected-template", "B", "patient", { body: "not accepted" }), /Invalid/);
+    assert.deepEqual(await capture(id, "C"), { status: "not_queued" });
+    assert.deepEqual(await capture(id, "A", "patient"), { status: "not_queued" });
+    assert.equal((await record(id, "email_outbox")).get("status"), "pending");
+    assert.deepEqual(await capture(id, "B", "patient", { simulateFailure: true }), { status: "retryable" });
+    assert.equal((await record(id, "email_captures")).exists, false);
+    await httpCall("B", "markNotificationCenter30Read", { mode: "patient", id });
+    const results = await Promise.all([capture(id), capture(id)]);
+    assert.deepEqual(results, [{ status: "captured" }, { status: "captured" }]);
+    assert.equal((await record(id, "email_outbox")).get("attempts"), 2);
+    const message = (await record(id, "email_captures")).data();
+    assert.deepEqual(Object.keys(message).sort(), ["body", "link", "occurredAt", "reference", "subject"]);
+    assert.equal(message.subject, "Tienes un aviso urgente");
+    assert.equal(message.occurredAt.toMillis(), 1700000000000);
+    assert.match(message.reference, /^[a-f0-9-]{36}$/);
+    assert.equal(message.link, "http://127.0.0.1:5178/sesiones");
+    const view = await httpCall("B", "listNotificationCenter30", { mode: "patient" });
+    assert.equal(view.items[0].readAtMs > 0, true);
+    assert.equal(view.items[0].reviewedAtMs, null);
+    assert.equal(JSON.stringify(view).includes(message.reference), false);
+    const { id: otherProfile } = await emit("shared-event", "A", "psychologist");
+    assert.deepEqual(await capture(otherProfile, "A", "psychologist"), { status: "captured" });
+    const professional = (await record(otherProfile, "email_captures", "A", "psychologist")).data();
+    assert.notEqual(professional.reference, message.reference);
+    assert.equal(professional.link, "http://127.0.0.1:5178/psicologo/sesiones");
+
+    for (const priority of ["important", "general", "urgent"]) {
+      const item = await emit(priority, "B", "patient", { priority, therapyId: undefined });
+      assert.deepEqual(await capture(item.id), { status: "not_queued" });
+    }
+    const exhausted = await emit("exhausted");
+    for (const status of ["retryable", "retryable", "failed"]) {
+      assert.deepEqual(await capture(exhausted.id, "B", "patient", { simulateFailure: true }), { status });
+    }
+    assert.deepEqual(await capture(exhausted.id), { status: "failed" });
+    assert.equal((await record(exhausted.id, "email_captures")).exists, false);
+
+    const reviewed = await emit("reviewed", "A", "psychologist");
+    await httpCall("A", "confirmNotificationCenter30Review", { mode: "psychologist", id: reviewed.id });
+    assert.deepEqual(await capture(reviewed.id, "A", "psychologist"), { status: "suppressed" });
+    assert.equal((await record(reviewed.id, "email_outbox", "A", "psychologist")).get("suppression"), "already_reviewed");
+    assert.equal((await record(reviewed.id, "email_captures", "A", "psychologist")).exists, false);
+
+    const blocked = await emit("blocked");
+    await db.doc(`privacy_17_patients/${accounts.B.uid}/blocked/therapist-a`).set({ blocked: true });
+    assert.deepEqual(await capture(blocked.id), { status: "suppressed" });
+    await db.doc(`privacy_17_patients/${accounts.B.uid}/blocked/therapist-a`).set({ blocked: false });
+    assert.deepEqual(await capture(blocked.id), { status: "suppressed" });
+
+    const moved = await emit("moved");
+    const suspended = await emit("suspended", "A", "psychologist");
+    await db.doc("terapias/b-active").update({ terapeutaId: "therapist-d" });
+    assert.deepEqual(await capture(moved.id), { status: "suppressed" });
+    await db.doc("terapias/b-active").update({ terapeutaId: "therapist-a" });
+    await db.doc(`privacy_17_patients/${accounts.B.uid}`).set({ status: "suspended" });
+    assert.deepEqual(await capture(suspended.id, "A", "psychologist"), { status: "suppressed" });
+
+    const login = await fetch("http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=synthetic", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: accounts.B.uid + "@example.test", password, returnSecureToken: true }),
+    });
+    assert.equal(login.status, 200);
+    const { idToken } = await login.json();
+    for (const name of ["email_outbox", "email_captures"]) {
+      const direct = `http://127.0.0.1:8080/v1/projects/${projectId}/databases/(default)/documents/notification_center_qa/${accounts.B.uid}/roles/patient/items/${id}/${name}/urgent`;
+      const headers = { Authorization: `Bearer ${idToken}`, "Content-Type": "application/json" };
+      assert.equal((await fetch(direct, { headers })).status, 403);
+      assert.equal((await fetch(direct, { method: "PATCH", headers, body: "{}" })).status, 403);
+    }
+  } finally {
+    await adminApps.deleteApp(app);
+  }
+});
+
+test("email flag off keeps the scoped inbox working and blocks capture", { skip: !enabled || emailEnabled }, async () => {
+  const app = await seedFollowup();
+  try {
+    const { id } = await enqueueNotification30QA(app, {
+      eventId: "web-only-scoped", recipientUid: accounts.B.uid, mode: "patient",
+      priority: "urgent", therapyId: "b-active",
+    });
+    const inbox = await httpCall("B", "listNotificationCenter30", { mode: "patient" });
+    assert.equal(inbox.items[0].id, id);
+    const db = adminFirestore.getFirestore(app);
+    assert.equal((await db.doc(`notification_center_qa/${accounts.B.uid}/roles/patient/items/${id}/email_outbox/urgent`).get()).exists, false);
+    await assert.rejects(captureUrgentEmail30QA(app, {
+      recipientUid: accounts.B.uid, mode: "patient", id,
+    }), { code: "failed-precondition" });
   } finally {
     await adminApps.deleteApp(app);
   }

@@ -9,9 +9,9 @@ El generador interno `enqueueNotification30QA` usa plantillas fijas de prioridad
 
 - `confirmNotificationCenter30Review` recibe `{mode:"psychologist", id}`. El aviso debe ser urgente y pertenecer al psicólogo autenticado y al vínculo activo de terapia que fijó el generador QA. El servidor verifica de nuevo el perfil profesional y la asignación dentro de la transacción. Guarda el primer sello de revisión y el actor en el aviso privado. Los reintentos devuelven el mismo sello. No cambia la lectura ni el estado de entrega.
 
-No hay callable para crear avisos. Los urgentes existentes sin terapia vinculada conservan el estado pendiente y no ofrecen confirmación. La proyección de bandeja comunica solo el estado de revisión. No devuelve la terapia, el identificador del profesional ni el actor. Seguimiento y cierre requieren transiciones clínicas explícitas en un bloque futuro. Las alertas clínicas y los envíos quedan pendientes.
+No hay callable para crear avisos. Los urgentes existentes sin terapia vinculada conservan el estado pendiente y no ofrecen confirmación. La proyección de bandeja comunica solo el estado de revisión. No devuelve la terapia, el identificador del profesional ni el actor. Seguimiento y cierre requieren transiciones clínicas explícitas en un bloque futuro. Las alertas clínicas y los envíos reales quedan pendientes.
 
-El caso `tests/notification-center-30.integration.test.mjs` usa Auth, Firestore y Functions locales. Inicia sesiones sintéticas de paciente y psicólogo y llama a las dos funciones mediante su protocolo HTTP real. Con el proyecto demo, las políticas QA de Web App y la flag activa, ejecutar `node --test tests/notification-center-30.integration.test.mjs` dentro de `firebase emulators:exec --config firebase.followup-test.json --project demo-lurems-followup --only auth,firestore,functions`.
+El caso `tests/notification-center-30.integration.test.mjs` usa Auth, Firestore y Functions locales. Inicia sesiones sintéticas de paciente y psicólogo y llama a las funciones públicas mediante su protocolo HTTP real. Con el proyecto demo, las políticas QA de Web App y la flag activa, ejecutar `node --test tests/notification-center-30.integration.test.mjs` dentro de `firebase emulators:exec --config firebase.followup-test.json --project demo-lurems-followup --only auth,firestore,functions`.
 
 ## Campana QA y pruebas locales
 
@@ -35,6 +35,7 @@ export COMMERCIAL_POLICY_JSON="$(node --input-type=module -e 'import {syntheticC
 export PRIVACY_POLICY_JSON="$(node --input-type=module -e 'import {syntheticPrivacy} from "./tests/helpers/pilot-policy.mjs"; console.log(JSON.stringify(syntheticPrivacy))')"
 firebase emulators:exec --config firebase.followup-test.json --project "$GCLOUD_PROJECT" \
   --only auth,firestore,functions 'bash -e -c "
+    export FUNCTIONS_EMULATOR=true
     node --test tests/notification-center-30.integration.test.mjs
     for flag in true false; do
       export VITE_ENABLE_NOTIFICATION_CENTER_30_QA=\$flag
@@ -52,3 +53,14 @@ firebase emulators:exec --config firebase.followup-test.json --project "$GCLOUD_
 
 
 El recorrido `assigned psychologist explicitly confirms review` comprueba en escritorio y móvil que abrir la sesión no revisa el urgente, que un fallo permite reintentar y que la revisión persiste al recargar. El caso HTTP verifica concurrencia, recibo idempotente, destinatarios y perfiles ajenos, cambios en la asignación y altas de avisos compatibles con datos anteriores. Para comprobar las tres callables con flag de servidor apagada, ejecutar el mismo caso HTTP en emuladores nuevos sin `ENABLE_NOTIFICATION_CENTER_30_QA`.
+
+## Correo urgente simulado
+
+`ENABLE_NOTIFICATION_CENTER_30_URGENT_EMAIL_QA=true` agrega la cola de correo al modo QA de la bandeja. Ambas flags deben estar activas y la ejecución debe usar el proyecto demo y sus emuladores locales. Cada aviso urgente nuevo con `therapyId` y un destinatario autorizado crea su trabajo de correo en la misma transacción que el aviso. Los avisos importantes, generales, los urgentes sin vínculo y los avisos anteriores siguen disponibles únicamente en la bandeja. Repetir un evento conserva su aviso y su trabajo originales.
+
+`captureUrgentEmail30QA` es una función interna invocada por los casos de prueba. No hay callable, temporizador ni proveedor de correo. Consulta el aviso, la asignación exacta de terapia, ambos perfiles y el bloqueo #17 en la transacción de entrega. Si alguien ya confirmó la revisión del aviso, el vínculo cambió o dejó de estar autorizado, registra `suppressed`. La lectura no detiene la captura. Los eventos de este bloque son ficticios y no usan datos sujetos a consentimiento de diario.
+
+- Inspecciona el trabajo en `notification_center_qa/{uid}/roles/{mode}/items/{id}/email_outbox/urgent` desde un cliente administrativo del emulador. Los estados son `pending`, `retryable`, `failed`, `suppressed` y `captured`. El caso de prueba inyecta un fallo sintético y prueba el límite de tres intentos. Un error de Firestore no confirma una captura parcial.
+- Inspecciona el mensaje simulado bajo el mismo aviso en `email_captures/urgent`. Contiene asunto y texto fijos, hora del aviso, referencia opaca y URL local de la ruta autenticada del perfil. La referencia no autoriza acceso ni se envía en la URL. Firestore deniega lectura y escritura directa a los clientes.
+- Repite los comandos de «Campana QA y pruebas locales» tras exportar `ENABLE_NOTIFICATION_CENTER_30_URGENT_EMAIL_QA=true`. El caso de integración comprueba cola, reintentos, aislamiento y supresión. Chromium abre el enlace capturado sin sesión, verifica el paso por login y comprueba la campana como paciente y psicólogo.
+- Para probar la compatibilidad de la bandeja con la cola desactivada, quita únicamente `ENABLE_NOTIFICATION_CENTER_30_URGENT_EMAIL_QA`, reinicia los emuladores y repite el comando de integración.

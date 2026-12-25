@@ -1,8 +1,9 @@
-const {createHash} = require("node:crypto");
+const {createHash, randomUUID} = require("node:crypto");
 const {getApp} = require("firebase-admin/app");
 const {getFirestore, Timestamp} = require("firebase-admin/firestore");
 const {HttpsError} = require("firebase-functions/v2/https");
 const {requirePatientRole} = require("../accounts/accessPolicy");
+const {blockRef} = require("../accounts/privacy17Gate");
 const {rolesOf} = require("../accounts/rolesOf");
 
 const PROJECT = "demo-lurems-followup";
@@ -16,6 +17,8 @@ const SESSION_PATH = {
   patient: "/sesiones", psychologist: "/psicologo/sesiones",
 };
 const PAGE_SIZE = 25;
+const MAX_EMAIL_ATTEMPTS = 3;
+const QA_WEB_ORIGIN = "http://127.0.0.1:5178";
 const MAX_MS = 8_640_000_000_000_000;
 
 function localInbox30Enabled(env = process.env) {
@@ -35,6 +38,10 @@ function inbox(app) {
     throw new HttpsError("failed-precondition", "Bandeja solo en QA local.");
   }
   return getFirestore(app);
+}
+
+function urgentEmailEnabled() {
+  return process.env.ENABLE_NOTIFICATION_CENTER_30_URGENT_EMAIL_QA === "true";
 }
 
 function items(db, uid, mode) {
@@ -70,8 +77,8 @@ function isDocId(value) {
     !/^__.*__$/.test(value);
 }
 
-async function reviewAssignment(tx, db, uid, therapyId) {
-  const therapy = (await tx.get(db.doc(`terapias/${therapyId}`))).data();
+async function reviewAssignment(tx, db, uid, therapyId, therapy) {
+  therapy ??= (await tx.get(db.doc(`terapias/${therapyId}`))).data();
   const therapistId = therapy?.terapeutaId;
   if (therapy?.estado !== "activo" || !isDocId(therapistId)) throw denied();
   const [professionalDoc, profileDoc] = await tx.getAll(
@@ -85,6 +92,31 @@ async function reviewAssignment(tx, db, uid, therapyId) {
     throw denied();
   }
   return {therapyId, therapistId};
+}
+
+async function requireEmailAssignment(tx, db, uid, mode, therapyId) {
+  const therapy = (await tx.get(db.doc(`terapias/${therapyId}`))).data();
+  const {pacienteUid, terapeutaId} = therapy || {};
+  if (therapy?.estado !== "activo" || !isDocId(pacienteUid) ||
+      !isDocId(terapeutaId) || (mode === "patient" && pacienteUid !== uid)) {
+    throw denied();
+  }
+  const [professional, block] = await tx.getAll(
+      db.doc(`therapists/${terapeutaId}`),
+      blockRef(db, pacienteUid, terapeutaId),
+  );
+  const professionalUid = professional.get("uid");
+  if (!isDocId(professionalUid) || block.get("blocked") === true ||
+      (mode === "psychologist" && professionalUid !== uid)) throw denied();
+  await requireInboxRole(tx, db, pacienteUid, "patient");
+  await requireInboxRole(tx, db, professionalUid, "psychologist");
+  await reviewAssignment(tx, db, professionalUid, therapyId, therapy);
+  return {therapyId, patientUid: pacienteUid, therapistId: terapeutaId,
+    professionalUid};
+}
+
+function emailRecord(notice, collection) {
+  return notice.collection(collection).doc("urgent");
 }
 
 function orderKey(rank, createdAtMs, id) {
@@ -117,7 +149,7 @@ async function enqueueNotification30QA(app, data, nowMs = Date.now()) {
   ];
   if (Object.keys(data).some((key) => !allowedKeys.includes(key)) ||
       (therapyId !== undefined && (!isDocId(therapyId) ||
-        mode !== "psychologist" || priority !== "urgent")) ||
+        priority !== "urgent")) ||
       typeof eventId !== "string" ||
       !/^[A-Za-z0-9_-]{1,128}$/.test(eventId) ||
       typeof priority !== "string" || !Object.hasOwn(TEMPLATES, priority) ||
@@ -131,19 +163,95 @@ async function enqueueNotification30QA(app, data, nowMs = Date.now()) {
     const prior = (await tx.get(ref)).data();
     if (prior) {
       if (prior.priority !== priority ||
-          prior.reviewScope?.therapyId !== therapyId) {
+          (prior.reviewScope?.therapyId ?? prior.therapyId) !== therapyId) {
         throw new Error("Conflicting notification event replay.");
       }
       return {id, created: false};
     }
-    const reviewScope = therapyId === undefined ? null :
-      await reviewAssignment(tx, db, recipientUid, therapyId);
+    const queueEmail = therapyId !== undefined && urgentEmailEnabled();
+    const scopedPatient = mode === "patient" && therapyId !== undefined;
+    const emailScope = (queueEmail || scopedPatient) ?
+      await requireEmailAssignment(tx, db, recipientUid, mode, therapyId) :
+      null;
+    const reviewScope = mode === "psychologist" && therapyId !== undefined ?
+      (emailScope ? {therapyId, therapistId: emailScope.therapistId} :
+        await reviewAssignment(tx, db, recipientUid, therapyId)) : null;
     tx.create(ref, {
       ...(reviewScope ? {reviewScope} : {}),
+      ...(mode === "patient" && emailScope ? {therapyId} : {}),
       priority, createdAt: Timestamp.fromMillis(nowMs), readAt: null,
       orderKey: orderKey(TEMPLATES[priority].rank, nowMs, id),
     });
+    if (queueEmail) {
+      tx.create(emailRecord(ref, "email_outbox"), {
+        scope: emailScope, reference: randomUUID(),
+        status: "pending", attempts: 0,
+      });
+    }
     return {id, created: true};
+  });
+}
+
+// Internal simulator. The capture and receipt commit together; no transport.
+async function captureUrgentEmail30QA(app, {recipientUid, mode, id},
+    {simulateFailure = false} = {}) {
+  const db = inbox(app);
+  if (!urgentEmailEnabled()) {
+    throw new HttpsError("failed-precondition", "Correo simulado desactivado.");
+  }
+  validateScope(recipientUid, mode);
+  if (typeof id !== "string" || !/^[a-f0-9]{64}$/.test(id)) {
+    throw new HttpsError("invalid-argument", "Identificador inválido.");
+  }
+  const ref = items(db, recipientUid, mode).doc(id);
+  const jobRef = emailRecord(ref, "email_outbox");
+  return db.runTransaction(async (tx) => {
+    const [noticeDoc, jobDoc] = await tx.getAll(ref, jobRef);
+    const job = jobDoc.data();
+    if (!job) return {status: "not_queued"};
+    if (!["pending", "retryable"].includes(job.status)) {
+      return {status: job.status};
+    }
+    const notice = noticeDoc.data();
+    let suppression;
+    if (notice?.priority !== "urgent") suppression = "notice_unavailable";
+    else if (notice.reviewedAt) suppression = "already_reviewed";
+    else {
+      try {
+        const scope = await requireEmailAssignment(
+            tx, db, recipientUid, mode, job.scope.therapyId,
+        );
+        if (scope.patientUid !== job.scope.patientUid ||
+            scope.therapistId !== job.scope.therapistId ||
+            scope.professionalUid !== job.scope.professionalUid) {
+          suppression = "authorization_changed";
+        }
+      } catch (error) {
+        if (!(error instanceof HttpsError) ||
+            error.code !== "permission-denied") throw error;
+        suppression = "authorization_changed";
+      }
+    }
+    const updatedAt = Timestamp.now();
+    if (suppression) {
+      tx.update(jobRef, {status: "suppressed", suppression, updatedAt});
+      return {status: "suppressed"};
+    }
+    const attempts = job.attempts + 1;
+    if (simulateFailure) {
+      const status = attempts >= MAX_EMAIL_ATTEMPTS ? "failed" : "retryable";
+      tx.update(jobRef, {status, attempts, updatedAt});
+      return {status};
+    }
+    tx.create(emailRecord(ref, "email_captures"), {
+      subject: "Tienes un aviso urgente",
+      body: "Inicia sesión y abre Notificaciones para consultar tu aviso.",
+      occurredAt: notice.createdAt,
+      reference: job.reference,
+      link: new URL(SESSION_PATH[mode], QA_WEB_ORIGIN).href,
+    });
+    tx.update(jobRef, {status: "captured", attempts, updatedAt});
+    return {status: "captured"};
   });
 }
 
@@ -243,7 +351,7 @@ async function confirmNotificationCenter30Review(request) {
 }
 
 module.exports = {
-  localInbox30Enabled, enqueueNotification30QA,
+  localInbox30Enabled, enqueueNotification30QA, captureUrgentEmail30QA,
   listNotificationCenter30, markNotificationCenter30Read,
   confirmNotificationCenter30Review,
 };

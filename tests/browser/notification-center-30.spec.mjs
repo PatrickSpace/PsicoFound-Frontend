@@ -146,3 +146,40 @@ test("assigned psychologist explicitly confirms review after opening an urgent n
   await page.getByRole("button", { name: "Notificaciones, 0 sin leer" }).click();
   await expect(page.getByRole("listitem").filter({ hasText: "Aviso urgente de prueba" })).toContainText("Revisada ·");
 });
+
+test("captured urgent links require login and lead to the correct private inbox", async ({ page }) => {
+  test.skip(!enabled || process.env.ENABLE_NOTIFICATION_CENTER_30_URGENT_EMAIL_QA !== "true");
+  const { captureUrgentEmail30QA } = require("../../functions/src/notifications/inbox30");
+  const app = await seedFollowup();
+  const db = adminFirestore.getFirestore(app);
+  for (const [mode, who, route] of [
+    ["patient", "B", "/sesiones"],
+    ["psychologist", "A", "/psicologo/sesiones"],
+  ]) {
+    const recipientUid = accounts[who].uid;
+    const { id } = await enqueueNotification30QA(app, {
+      eventId: "browser-email", priority: "urgent", therapyId: "b-active",
+      recipientUid, mode,
+    });
+    expect(await captureUrgentEmail30QA(app, { recipientUid, mode, id })).toEqual({ status: "captured" });
+    const capture = await db.doc(`notification_center_qa/${recipientUid}/roles/${mode}/items/${id}/email_captures/urgent`).get();
+    const context = await page.context().browser().newContext({ viewport: page.viewportSize() });
+    try {
+      const recipientPage = await context.newPage();
+      await recipientPage.goto(capture.get("link"));
+      await expect(recipientPage).toHaveURL(/\/login/);
+      await signIn(recipientPage, who, mode);
+      await recipientPage.goto(capture.get("link"));
+      await expect(recipientPage).toHaveURL("http://127.0.0.1:5178" + route);
+      await recipientPage.getByRole("button", { name: "Notificaciones, 1 sin leer" }).click();
+      const rows = recipientPage.getByRole("dialog", { name: "Notificaciones" }).getByRole("listitem");
+      await expect(rows).toHaveCount(1);
+      await expect(rows).toContainText("Aviso urgente de prueba");
+      await expect(rows).toContainText("Pendiente de revisión");
+      await expect(rows).toContainText("Sin leer");
+      await expect(rows.getByRole("button", { name: "Confirmar revisión" })).toHaveCount(mode === "psychologist" ? 1 : 0);
+    } finally {
+      await context.close();
+    }
+  }
+});
