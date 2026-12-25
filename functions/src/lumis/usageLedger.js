@@ -4,6 +4,7 @@ const {
 } = require("./sessionBudget");
 const {validBudgetSnapshot} = require("./budgetPolicy");
 const {SYNTHETIC_TARIFF_V1, usageCost} = require("./usageCost");
+const {reportReservation, reportTransition} = require("./reportProjection");
 
 const FIXTURE = "fixture-v1";
 const CLAIM_WINDOW_MS = 120_000;
@@ -144,8 +145,12 @@ async function reserveLumisUsage(app, scope, estimate, nowMs = Date.now()) {
       chargedMicros: 0,
       reservedAt: FieldValue.serverTimestamp(),
     };
+    const update = {heldBudgetMicros: held + cost.micros};
+    const reportId = reportReservation(tx, refs.db, balance, update,
+        cost.micros, nowMs);
+    if (reportId) record.reportId = reportId;
     tx.create(refs.operation, record);
-    tx.update(refs.balance, {heldBudgetMicros: held + cost.micros});
+    tx.update(refs.balance, update);
     return {...operationResult(record), created: true};
   });
 }
@@ -208,6 +213,8 @@ async function claimLumisUsage(app, scope, plan, nowMs = Date.now()) {
         operation.heldMicros > balanceHold(balance.data())) {
       throw new Error("Lumis limit exceeds the reserved budget.");
     }
+    reportTransition(tx, refs, balance.data(), operation,
+        {status: "in_flight"}, nowMs);
     tx.update(refs.operation, {
       status: "in_flight",
       limit: {provider: FIXTURE, inputTokens, maxOutputTokens, maximum},
@@ -236,6 +243,8 @@ async function recoverLumisUsage(app, scope, nowMs = Date.now()) {
     if (next === "expired" && matchesGrant(balance.data(), operation)) {
       releaseHold(tx, refs.balance, balance.data(), operation, 0);
     }
+    reportTransition(tx, refs, balance.data(), operation,
+        {status: next}, nowMs);
     tx.update(refs.operation, {
       status: next,
       recoveredAt: FieldValue.serverTimestamp(),
@@ -334,6 +343,7 @@ async function settleLumisUsage(app, scope, {outcome, usage, evidence}) {
     if (sameGrant) {
       releaseHold(tx, refs.balance, balance, operation, chargedMicros);
     }
+    reportTransition(tx, refs, balance, operation, record, Date.now());
     tx.update(refs.operation, record);
     return operationResult({...operation, ...record});
   });

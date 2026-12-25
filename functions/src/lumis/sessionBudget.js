@@ -1,6 +1,9 @@
 const {getFirestore} = require("firebase-admin/firestore");
 
 const {SESSION_BUDGET_V1, readBudgetForGrant} = require("./budgetPolicy");
+const {
+  reportingEnabled, grantMovement, retireGrant,
+} = require("./reportProjection");
 
 function localLumisEnabled(env = process.env) {
   return env.ENABLE_LUMIS_28_QA === "true" &&
@@ -63,8 +66,10 @@ async function writeSessionBudget(tx, db, event, useTransactionOrder = false) {
     if (prior?.revokedBy) return "unchanged";
     tx.set(session, {...prior, revokedBy: kind});
     if (current?.sessionId === sessionId) {
+      retireGrant(tx, db, current, "voided", Date.now());
       tx.update(balance, {
         remainingBudgetMicros: 0, heldBudgetMicros: 0, status: "revoked",
+        ...(current.reportHolds ? {reportHolds: {}} : {}),
       });
     }
     return "revoked";
@@ -85,12 +90,17 @@ async function writeSessionBudget(tx, db, event, useTransactionOrder = false) {
     return "unchanged";
   }
   const configuration = await readBudgetForGrant(tx, db);
+  const nowMs = Date.now();
+  retireGrant(tx, db, current, "expired", nowMs);
+  const reporting = !prior?.revokedBy && reportingEnabled(db);
+  if (reporting) grantMovement(tx, db, configuration, nowMs);
   tx.set(session, {...prior, confirmationOrder, configuration});
   tx.set(balance, {
     sessionId,
     confirmationOrder,
     configuration,
     heldBudgetMicros: 0,
+    ...(reporting ? {reportHolds: {}} : {}),
     remainingBudgetMicros: prior?.revokedBy ?
       0 : configuration.budgetMicros,
     status: prior?.revokedBy ? "revoked" : "active",

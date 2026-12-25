@@ -6,7 +6,8 @@ import { accounts, password, projectId } from "./helpers/followup-fixtures.mjs";
 import { httpCall, seedPatient, seedSlots } from "./helpers/patient-http.mjs";
 
 const require = createRequire(import.meta.url);
-const { reserveLumisUsage } = require("../functions/src/lumis/usageLedger");
+const { reserveLumisUsage, recoverLumisUsage, claimLumisUsage, settleLumisUsage } =
+  require("../functions/src/lumis/usageLedger");
 const { applySessionBudget, localLumisEnabled } = require("../functions/src/lumis/sessionBudget");
 const therapyId = "b-active";
 
@@ -102,6 +103,54 @@ test("Web App observes the published policy only for new grants", async () => {
     assert.deepEqual(await call("getPatientLumisBalance", { therapyId }),
       { version: 1, status: "available", lumis: 80, percent: 80 });
     await assert.rejects(call("getPatientLumisBalance", { therapyId }, "A"), { code: "permission-denied" });
+    const reporting = process.env.ENABLE_LUMIS_31_REPORT_QA === "true";
+    const projected = () => db.collection("lumis_31_qa_events").get();
+    if (reporting) {
+      const rows = (await projected()).docs.map((doc) => doc.data());
+      assert.equal(rows.filter((row) => row.movement === "granted").length, 2);
+      assert.equal(rows.find((row) => row.movement === "voided").lumis, 100);
+      const op = rows.find((row) => row.kind === "usage");
+      assert.deepEqual(Object.keys(op).sort(), [
+        "cached", "crisis", "date", "input", "kind", "model", "observedPenMicros", "output",
+        "patientDebitPenMicros", "reasoning", "reservedPenMicros", "schemaVersion", "state", "synthetic",
+      ]);
+      assert.equal(op.model, null);
+      assert.equal(op.crisis, null);
+      assert.equal(op.reservedPenMicros, 514000);
+
+      await claimLumisUsage(app, scope, {provider:"fixture-v1", inputTokens:257000, maxOutputTokens:0});
+      const result = {outcome:"completed",usage:{input:128500,cachedInput:0,output:0,reasoning:0},
+        evidence:{provider:"fixture-v1",operationId:scope.operationId,receiptId:"fixture-policy-report"}};
+      await Promise.all([settleLumisUsage(app, scope, result), settleLumisUsage(app, scope, result)]);
+      const next = {...scope, operationId:"report-expiry"};
+      const expiredAt = Date.now();
+      await reserveLumisUsage(app, next, {input:100,cachedInput:0,output:0,reasoning:0}, expiredAt - 120000);
+      await recoverLumisUsage(app, next, expiredAt);
+
+      const finalRows = (await projected()).docs.map((doc) => doc.data());
+      const terminal = finalRows.find((row) => row.state === "settled");
+      assert.equal(terminal.observedPenMicros, 257000);
+      assert.equal(terminal.patientDebitPenMicros, 257000);
+      assert.equal(terminal.reservedPenMicros, 0);
+      assert.equal(finalRows.filter((row) => row.movement === "used").length, 1);
+      assert.equal(finalRows.find((row) => row.movement === "used").lumis, 10);
+      assert.equal(finalRows.find((row) => row.state === "error").reservedPenMicros, 0);
+      assert.equal(finalRows.some((row) => row.pool === "free"), false);
+      await publishFixture(2, permitted(2, 257));
+      for (const order of [1, 2, 2]) {
+        await applySessionBudget(app, {
+          therapyId:"synthetic-expiry-only", sessionId:"report-grant-" + order,
+          kind:"confirmed", confirmationOrder:order,
+        });
+      }
+      const afterReplacement = (await projected()).docs.map((doc) => doc.data());
+      assert.deepEqual(afterReplacement.filter((row) => row.movement === "expired")
+        .map((row) => row.lumis), [100]);
+      assert.equal(afterReplacement.filter((row) => row.movement === "granted").length, 4);
+    } else {
+      assert.equal((await projected()).size, 0);
+    }
+
 
     const login = await fetch("http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=synthetic-only", {
       method: "POST", headers: { "Content-Type": "application/json" },
@@ -110,7 +159,7 @@ test("Web App observes the published policy only for new grants", async () => {
     assert.equal(login.status, 200);
     const { idToken } = await login.json();
     const base = `http://127.0.0.1:8080/v1/projects/${projectId}/databases/(default)/documents`;
-    for (const path of ["lumis_31_demo/current", "lumis_31_demo/current/versions/2"]) {
+    for (const path of ["lumis_31_demo/current", "lumis_31_demo/current/versions/2", "lumis_31_qa_events/blocked"]) {
       const headers = { Authorization: `Bearer ${idToken}`, "Content-Type": "application/json" };
       assert.equal((await fetch(`${base}/${path}`, { headers })).status, 403);
       assert.equal((await fetch(`${base}/${path}`, { method: "PATCH", headers, body: "{}" })).status, 403);
