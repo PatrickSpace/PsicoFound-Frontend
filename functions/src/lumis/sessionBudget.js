@@ -1,0 +1,80 @@
+const {getFirestore} = require("firebase-admin/firestore");
+
+const SESSION_BUDGET_V1 = Object.freeze({
+  version: 1,
+  currency: "PEN",
+  lumis: 100,
+  budgetMicros: 2_000_000,
+});
+
+function localLumisEnabled(env = process.env) {
+  return env.ENABLE_LUMIS_28_QA === "true" &&
+    env.FUNCTIONS_EMULATOR === "true" &&
+    /^demo-[a-z0-9-]+$/.test(env.GCLOUD_PROJECT || "") &&
+    /^127\.0\.0\.1:[0-9]+$/.test(env.FIRESTORE_EMULATOR_HOST || "") &&
+    /^127\.0\.0\.1:[0-9]+$/.test(env.FIREBASE_AUTH_EMULATOR_HOST || "");
+}
+
+function validId(value) {
+  return typeof value === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(value) &&
+    !/^__.*__$/.test(value);
+}
+
+// Internal QA entry point. The caller must supply the stable session ID and
+// confirmation order from a trusted source, never from a client or slot date.
+async function applySessionBudget(app, event) {
+  const projectId = app?.options?.projectId;
+  if (!localLumisEnabled() || projectId !== process.env.GCLOUD_PROJECT) {
+    throw new Error("Lumis requires the local demo emulators.");
+  }
+  const {therapyId, sessionId, kind, confirmationOrder} = event;
+  if (!validId(therapyId) || !validId(sessionId) ||
+      !["confirmed", "rescheduled", "cancelled", "refunded"].includes(kind) ||
+      (kind === "confirmed" && (!Number.isSafeInteger(confirmationOrder) ||
+        confirmationOrder <= 0))) {
+    throw new TypeError("Invalid Lumis session event.");
+  }
+  if (kind === "rescheduled") return "unchanged";
+
+  const db = getFirestore(app);
+  const balance = db.doc(`therapy_lumis_qa/${therapyId}`);
+  const session = balance.collection("sessions").doc(sessionId);
+  return db.runTransaction(async (tx) => {
+    const [balanceSnapshot, sessionSnapshot] =
+      await tx.getAll(balance, session);
+    const current = balanceSnapshot.data();
+    const prior = sessionSnapshot.data();
+    if (kind !== "confirmed") {
+      if (prior?.revokedBy) return "unchanged";
+      tx.set(session, {...prior, revokedBy: kind});
+      if (current?.sessionId === sessionId) {
+        tx.update(balance, {remainingBudgetMicros: 0, status: "revoked"});
+      }
+      return "revoked";
+    }
+
+    if (prior?.confirmationOrder) {
+      if (prior.confirmationOrder !== confirmationOrder) {
+        throw new Error("Conflicting Lumis session confirmation.");
+      }
+      return "unchanged";
+    }
+    if (current?.confirmationOrder === confirmationOrder) {
+      throw new Error("Conflicting Lumis confirmation order.");
+    }
+    const newest = !current || confirmationOrder > current.confirmationOrder;
+    tx.set(session, {...prior, confirmationOrder});
+    if (!newest) return "unchanged";
+    tx.set(balance, {
+      sessionId,
+      confirmationOrder,
+      configuration: SESSION_BUDGET_V1,
+      remainingBudgetMicros: prior?.revokedBy ?
+        0 : SESSION_BUDGET_V1.budgetMicros,
+      status: prior?.revokedBy ? "revoked" : "active",
+    });
+    return prior?.revokedBy ? "revoked" : "granted";
+  });
+}
+
+module.exports = {applySessionBudget, localLumisEnabled, SESSION_BUDGET_V1};
