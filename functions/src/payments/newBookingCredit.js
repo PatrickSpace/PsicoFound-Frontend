@@ -1,4 +1,5 @@
 /* eslint-disable max-len */
+const {syncSessionBudgetQA} = require("../lumis/sessionBudget");
 const {FieldValue}=require("firebase-admin/firestore");
 const {rescheduleCreditEnabled,settleNewBookingWallet,classifyCreditDifference}=require("./rescheduleCredit");
 const {replaceAppointmentSummary,isOpenAppointment}=require("../appointments/appointmentDomain");
@@ -56,6 +57,9 @@ async function settleNewBookingCredit(db,{id,uid,action,payment,config,now=Date.
     const stamp=FieldValue.serverTimestamp();
     const confirm=outcome.action==="confirm" && ownsHold && slot.therapistId===appointment.terapeutaId && validTherapy &&
       professionalReady && !existingAppointment && !existingPayment;
+    if (confirm) {
+      await syncSessionBudgetQA(tx, db, therapyRef.id, appointmentRef.id, "confirmed");
+    }
     const reviewed=outcome.action==="confirm" && !confirm;
     if(reviewed) tx.set(db.doc(`reschedule_credit_demo_review/${id}_${payment.id}`),
       {attemptId:id,paymentId:String(payment.id),reason:wouldExceedTherapyCapacity ? "active-therapy-limit" : "reservation_inconsistent"});

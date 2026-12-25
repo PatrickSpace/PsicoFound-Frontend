@@ -1,3 +1,4 @@
+const {syncSessionBudgetQA} = require("../lumis/sessionBudget");
 const {enforcePrivacyBooking} = require("../accounts/privacy17Gate");
 /* eslint-disable max-len */
 const {assertReceptionAllowed, usableSlots} = require("../onboarding/professionalSetup");
@@ -477,6 +478,7 @@ async function reserveAppointment(request, deps = {}) {
       }
       // The fully covered booking consumes only the wallet and never calls Checkout.
       if (paymentQuote?.creditDemo) {
+        await syncSessionBudgetQA(transaction, db, therapyRef.id, appointmentRef.id, "confirmed");
         transaction.set(demoWalletRef,spendNewBookingCredit(demoWallet,paymentQuote));
         const id=appointmentRef.id;
         transaction.create(db.doc(`reschedule_credit_demo_fundings/${id}`),{
@@ -1072,6 +1074,9 @@ async function changeAppointmentStatus(request) {
         await transaction.get(db.doc(`payment_operations/${cleanId(current.paymentOperationId, "pago")}`)) : null;
       const obligationRef = current.paymentOperationId ? db.doc(`professional_obligations/${current.paymentOperationId}`) : null;
       const obligationSnapshot = requestedStatus === "cancelada" && obligationRef ? await transaction.get(obligationRef) : null;
+      if (requestedStatus === "cancelada") {
+        await syncSessionBudgetQA(transaction, db, therapyRef.id, appointmentId, "cancelled");
+      }
       const now = FieldValue.serverTimestamp();
       const next = {
         ...current,

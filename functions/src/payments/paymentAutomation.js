@@ -1,4 +1,5 @@
 /* eslint-disable max-len */
+const {syncSessionBudgetQA} = require("../lumis/sessionBudget");
 const {getFirestore, FieldValue, Timestamp, FieldPath} = require("firebase-admin/firestore");
 const {HttpsError} = require("firebase-functions/v2/https");
 const {requirePatientAccess} = require("../accounts/accessPolicy");
@@ -101,6 +102,19 @@ async function applyProviderPayment(db, payment, config) {
     if (status === "refunded" && amountMinor(payment.transaction_amount_refunded) === operation.amountMinor) nextStatus = "refunded";
     else if (status === "approved" && !partialRefund && operation.status === "pending" && timely && open && ownsSlot && canAttend) nextStatus = "confirmed";
     const reason = nextStatus === "refund_review" ? (status === "charged_back" ? "provider_chargeback" : partialRefund ? "partial_refund" : !canAttend ? "professional_unavailable" : "late_or_closed_payment") : "";
+    // Apply the same verified QA transition in the same Firestore commit.
+    // A receipt for an earlier payment must not target a replaced operation.
+    if (policy.status === "synthetic" && config.mode === "test" &&
+        operation.providerMode === "test" && payment.live_mode === false &&
+        context.appointment.paymentOperationId === operationId &&
+        context.therapyRef.id === operation.therapyId &&
+        context.appointment.pacienteUid === operation.patientUid &&
+        context.appointment.terapeutaId === operation.therapistId &&
+        context.therapy.pacienteUid === operation.patientUid &&
+        context.therapy.terapeutaId === operation.therapistId) {
+      const kind = nextStatus === "refund_review" ? (open ? "cancelled" : null) : nextStatus;
+      if (kind) await syncSessionBudgetQA(tx, db, context.therapyRef.id, context.appointmentRef.id, kind);
+    }
     const now = FieldValue.serverTimestamp();
     if (!previousReceipt) tx.create(receipt, {operationId, kind: "payment", createdAt: now});
     tx.update(ref, {status: nextStatus, providerStatus: status, providerStateFingerprint, providerReference: paymentId, paymentReference: paymentId,

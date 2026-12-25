@@ -21,3 +21,13 @@ ENABLE_LUMIS_28_QA=true firebase emulators:exec \
 Para la regresión de #23, usa las políticas sintéticas de `tests/helpers/pilot-policy.mjs` y los comandos del runner `tests/run-patient-isolated.mjs`. El recorrido del paciente está en `tests/browser/payment-deadline.spec.mjs`.
 
 La siguiente pieza es conectar una fuente sintética de confirmación/cancelación que verifique vínculo, procedencia y orden en servidor. El consumo por tarifas ponderadas, la reserva gratuita de crisis, la UI, la IA y el enlace a pagos reales quedan pendientes.
+
+## Enlace con las sesiones QA de #23
+
+Los puntos de entrada existentes conservan los controles de #23. Una reserva nueva cubierta con saldo demo solo genera Lumis al confirmar el débito del monedero. Si hay una diferencia, `manageRescheduleQA` obtiene el resultado sintético en servidor y la liquidación de la reserva valida importe, titular y recibo antes de acreditar. La conciliación automática se integra solo si la política, la operación y el recibo corresponden a pruebas y coinciden cita, pago y participantes. Las notificaciones del cliente y los estados pendientes no generan saldo.
+
+La confirmación y la actualización de Lumis se escriben en la misma transacción. Firestore serializa el orden en el documento de saldo de la terapia. La cancelación autorizada de la cita por Web App y la devolución verificada del pago QA asociado ponen a cero su saldo activo. Una revisión de devolución solo lo anula cuando el flujo vigente cancela efectivamente la cita. Una reprogramación, un cambio de asistencia, un cierre de terapia y el reintento de un recibo no recargan el saldo.
+
+Activa `ENABLE_LUMIS_28_QA=true` junto con `ENABLE_RESCHEDULE_PENALTY_PREVIEW=true` y `ENABLE_RESCHEDULE_CREDIT_DEMO=true` para el recorrido de monedero en los emuladores. Con las políticas sintéticas de `tests/helpers/pilot-policy.mjs`, ejecuta `FUNCTIONS_EMULATOR=true node --test tests/lumis-session-events.integration.test.mjs` dentro de `firebase emulators:exec`. La prueba usa las funciones de reserva, confirmación demo, reprogramación y cancelación que llama la Web App.
+
+Esta integración cubre las transacciones de Web App y conciliación automática sintética. La conciliación manual y las cancelaciones de LuremsAdmin requieren su propio contrato si se incorporan más adelante. No hay migración retroactiva ni ruta de lectura de saldo para el cliente. La siguiente pieza de Web App es mostrar el saldo autorizado al paciente por terapia.

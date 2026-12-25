@@ -37,44 +37,65 @@ async function applySessionBudget(app, event) {
   if (kind === "rescheduled") return "unchanged";
 
   const db = getFirestore(app);
-  const balance = db.doc(`therapy_lumis_qa/${therapyId}`);
-  const session = balance.collection("sessions").doc(sessionId);
-  return db.runTransaction(async (tx) => {
-    const [balanceSnapshot, sessionSnapshot] =
-      await tx.getAll(balance, session);
-    const current = balanceSnapshot.data();
-    const prior = sessionSnapshot.data();
-    if (kind !== "confirmed") {
-      if (prior?.revokedBy) return "unchanged";
-      tx.set(session, {...prior, revokedBy: kind});
-      if (current?.sessionId === sessionId) {
-        tx.update(balance, {remainingBudgetMicros: 0, status: "revoked"});
-      }
-      return "revoked";
-    }
-
-    if (prior?.confirmationOrder) {
-      if (prior.confirmationOrder !== confirmationOrder) {
-        throw new Error("Conflicting Lumis session confirmation.");
-      }
-      return "unchanged";
-    }
-    if (current?.confirmationOrder === confirmationOrder) {
-      throw new Error("Conflicting Lumis confirmation order.");
-    }
-    const newest = !current || confirmationOrder > current.confirmationOrder;
-    tx.set(session, {...prior, confirmationOrder});
-    if (!newest) return "unchanged";
-    tx.set(balance, {
-      sessionId,
-      confirmationOrder,
-      configuration: SESSION_BUDGET_V1,
-      remainingBudgetMicros: prior?.revokedBy ?
-        0 : SESSION_BUDGET_V1.budgetMicros,
-      status: prior?.revokedBy ? "revoked" : "active",
-    });
-    return prior?.revokedBy ? "revoked" : "granted";
-  });
+  return db.runTransaction((tx) => writeSessionBudget(tx, db, event));
 }
 
-module.exports = {applySessionBudget, localLumisEnabled, SESSION_BUDGET_V1};
+// Only called inside a server transaction that verified the session event.
+// The balance document serializes confirmation order across paid sessions.
+async function syncSessionBudgetQA(tx, db, therapyId, sessionId, kind) {
+  if (!localLumisEnabled() || db.projectId !== process.env.GCLOUD_PROJECT) {
+    return;
+  }
+  if (!validId(therapyId) || !validId(sessionId)) return;
+  await writeSessionBudget(tx, db, {therapyId, sessionId, kind}, true);
+}
+
+async function writeSessionBudget(tx, db, event, useTransactionOrder = false) {
+  const {therapyId, sessionId, kind} = event;
+  const balance = db.doc(`therapy_lumis_qa/${therapyId}`);
+  const session = balance.collection("sessions").doc(sessionId);
+  const [balanceSnapshot, sessionSnapshot] =
+    await tx.getAll(balance, session);
+  const current = balanceSnapshot.data();
+  const prior = sessionSnapshot.data();
+  if (useTransactionOrder && !prior && kind !== "confirmed") {
+    return "unchanged";
+  }
+  const confirmationOrder = useTransactionOrder ?
+    prior?.confirmationOrder || (current?.confirmationOrder || 0) + 1 :
+    event.confirmationOrder;
+  if (kind !== "confirmed") {
+    if (prior?.revokedBy) return "unchanged";
+    tx.set(session, {...prior, revokedBy: kind});
+    if (current?.sessionId === sessionId) {
+      tx.update(balance, {remainingBudgetMicros: 0, status: "revoked"});
+    }
+    return "revoked";
+  }
+
+  if (prior?.confirmationOrder) {
+    if (prior.confirmationOrder !== confirmationOrder) {
+      throw new Error("Conflicting Lumis session confirmation.");
+    }
+    return "unchanged";
+  }
+  if (current?.confirmationOrder === confirmationOrder) {
+    throw new Error("Conflicting Lumis confirmation order.");
+  }
+  const newest = !current || confirmationOrder > current.confirmationOrder;
+  tx.set(session, {...prior, confirmationOrder});
+  if (!newest) return "unchanged";
+  tx.set(balance, {
+    sessionId,
+    confirmationOrder,
+    configuration: SESSION_BUDGET_V1,
+    remainingBudgetMicros: prior?.revokedBy ?
+      0 : SESSION_BUDGET_V1.budgetMicros,
+    status: prior?.revokedBy ? "revoked" : "active",
+  });
+  return prior?.revokedBy ? "revoked" : "granted";
+}
+
+module.exports = {
+  applySessionBudget, localLumisEnabled, SESSION_BUDGET_V1, syncSessionBudgetQA,
+};
