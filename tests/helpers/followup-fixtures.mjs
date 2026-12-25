@@ -2,7 +2,8 @@ import { adminApps, adminAuth, adminFirestore } from "./admin-sdk.mjs";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
-export const projectId = "demo-lurems-followup";
+export const projectId = process.env.ENABLE_LUMIS_31_WEB_QA === "true"
+  ? "demo-lurems-31" : "demo-lurems-followup";
 export const password = "SyntheticOnly-2026!";
 export const accounts = {
   A: { uid: "professional-a", nombre: "Profesional A", roles: ["patient", "psychologist"] },

@@ -1,11 +1,6 @@
 const {getFirestore} = require("firebase-admin/firestore");
 
-const SESSION_BUDGET_V1 = Object.freeze({
-  version: 1,
-  currency: "PEN",
-  lumis: 100,
-  budgetMicros: 2_000_000,
-});
+const {SESSION_BUDGET_V1, readBudgetForGrant} = require("./budgetPolicy");
 
 function localLumisEnabled(env = process.env) {
   return env.ENABLE_LUMIS_28_QA === "true" &&
@@ -85,15 +80,19 @@ async function writeSessionBudget(tx, db, event, useTransactionOrder = false) {
     throw new Error("Conflicting Lumis confirmation order.");
   }
   const newest = !current || confirmationOrder > current.confirmationOrder;
-  tx.set(session, {...prior, confirmationOrder});
-  if (!newest) return "unchanged";
+  if (!newest) {
+    tx.set(session, {...prior, confirmationOrder});
+    return "unchanged";
+  }
+  const configuration = await readBudgetForGrant(tx, db);
+  tx.set(session, {...prior, confirmationOrder, configuration});
   tx.set(balance, {
     sessionId,
     confirmationOrder,
-    configuration: SESSION_BUDGET_V1,
+    configuration,
     heldBudgetMicros: 0,
     remainingBudgetMicros: prior?.revokedBy ?
-      0 : SESSION_BUDGET_V1.budgetMicros,
+      0 : configuration.budgetMicros,
     status: prior?.revokedBy ? "revoked" : "active",
   });
   return prior?.revokedBy ? "revoked" : "granted";

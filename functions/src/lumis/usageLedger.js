@@ -1,7 +1,8 @@
 const {FieldValue, getFirestore} = require("firebase-admin/firestore");
 const {
-  localLumisEnabled, SESSION_BUDGET_V1, validId,
+  localLumisEnabled, validId,
 } = require("./sessionBudget");
+const {validBudgetSnapshot} = require("./budgetPolicy");
 const {SYNTHETIC_TARIFF_V1, usageCost} = require("./usageCost");
 
 const FIXTURE = "fixture-v1";
@@ -120,9 +121,7 @@ async function reserveLumisUsage(app, scope, estimate, nowMs = Date.now()) {
 
     const configuration = balance?.configuration;
     if (balance?.status !== "active" || balance.sessionId !== scope.sessionId ||
-        configuration?.version !== SESSION_BUDGET_V1.version ||
-        configuration.currency !== SESSION_BUDGET_V1.currency ||
-        configuration.budgetMicros !== SESSION_BUDGET_V1.budgetMicros ||
+        !validBudgetSnapshot(configuration) ||
         !Number.isSafeInteger(balance.confirmationOrder)) {
       return {status: "unavailable"};
     }

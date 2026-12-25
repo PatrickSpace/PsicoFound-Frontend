@@ -1,7 +1,9 @@
 const {getFirestore} = require("firebase-admin/firestore");
 const {HttpsError} = require("firebase-functions/v2/https");
 const {requirePatientAccess} = require("../accounts/accessPolicy");
-const {localLumisEnabled, SESSION_BUDGET_V1} = require("./sessionBudget");
+const {localLumisEnabled} = require("./sessionBudget");
+
+const {validBudgetSnapshot} = require("./budgetPolicy");
 
 const VERSION = 1;
 
@@ -9,23 +11,22 @@ function projectBalance(balance) {
   if (!balance) return {version: VERSION, status: "no_grant"};
   const {status, configuration, remainingBudgetMicros} = balance;
   const held = balance.heldBudgetMicros ?? 0;
-  if (configuration?.version !== SESSION_BUDGET_V1.version ||
-      configuration.lumis !== SESSION_BUDGET_V1.lumis ||
-      configuration.budgetMicros !== SESSION_BUDGET_V1.budgetMicros ||
+  if (!validBudgetSnapshot(configuration) ||
       !["active", "revoked"].includes(status) ||
       !Number.isSafeInteger(remainingBudgetMicros) ||
       !Number.isSafeInteger(held) || held < 0 ||
       remainingBudgetMicros < held ||
-      remainingBudgetMicros > SESSION_BUDGET_V1.budgetMicros) {
+      remainingBudgetMicros > configuration.budgetMicros) {
     return {version: VERSION, status: "unavailable"};
   }
   const remaining = status === "revoked" ? 0 : remainingBudgetMicros - held;
-  const total = SESSION_BUDGET_V1.budgetMicros;
+  const basis = BigInt(remaining) * 100n;
+  const percent = Number(basis / BigInt(configuration.budgetMicros));
   return {
     version: VERSION,
     status: "available",
-    lumis: Math.floor(remaining * SESSION_BUDGET_V1.lumis / total),
-    percent: Math.floor(remaining * 100 / total),
+    lumis: percent,
+    percent,
   };
 }
 
