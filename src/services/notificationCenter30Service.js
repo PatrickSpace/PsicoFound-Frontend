@@ -15,3 +15,7 @@ export function listNotificationCenter(mode, { priority, cursor } = {}) {
 export function markNotificationCenterRead(mode, id) {
   return callFollowup("markNotificationCenter30Read", { mode, id });
 }
+
+export function confirmNotificationCenterReview(mode, id) {
+  return callFollowup("confirmNotificationCenter30Review", { mode, id });
+}

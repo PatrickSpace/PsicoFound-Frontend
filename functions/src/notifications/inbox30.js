@@ -65,6 +65,28 @@ async function requireInboxRole(tx, db, uid, mode) {
   }
 }
 
+function isDocId(value) {
+  return typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value) &&
+    !/^__.*__$/.test(value);
+}
+
+async function reviewAssignment(tx, db, uid, therapyId) {
+  const therapy = (await tx.get(db.doc(`terapias/${therapyId}`))).data();
+  const therapistId = therapy?.terapeutaId;
+  if (therapy?.estado !== "activo" || !isDocId(therapistId)) throw denied();
+  const [professionalDoc, profileDoc] = await tx.getAll(
+      db.doc(`therapists/${therapistId}`),
+      db.doc(`privacy_17_professionals/${therapistId}`),
+  );
+  const professional = professionalDoc.data();
+  const profile = profileDoc.data();
+  if (professional?.uid !== uid || professional.activo === false ||
+      (profile && !["active", "closing"].includes(profile.status))) {
+    throw denied();
+  }
+  return {therapyId, therapistId};
+}
+
 function orderKey(rank, createdAtMs, id) {
   return `${rank}-${String(MAX_MS - createdAtMs).padStart(16, "0")}-${id}`;
 }
@@ -78,16 +100,25 @@ function present(doc, mode) {
       SESSION_PATH[mode] : "/configuracion",
     createdAtMs: value.createdAt.toMillis(),
     readAtMs: value.readAt?.toMillis() ?? null,
-    requiresReview: value.priority === "urgent", reviewedAtMs: null,
+    requiresReview: value.priority === "urgent",
+    canConfirmReview: mode === "psychologist" && value.priority === "urgent" &&
+      Boolean(value.reviewScope) && !value.reviewedAt,
+    reviewedAtMs: value.reviewedAt?.toMillis() ?? null,
   };
 }
 
 // Internal synthetic generator. No public callable and no free-text payload.
 async function enqueueNotification30QA(app, data, nowMs = Date.now()) {
   const db = inbox(app);
-  const {eventId, recipientUid, mode, priority} = data;
+  const {eventId, recipientUid, mode, priority, therapyId} = data;
   validateScope(recipientUid, mode);
-  if (Object.keys(data).length !== 4 || typeof eventId !== "string" ||
+  const allowedKeys = [
+    "eventId", "recipientUid", "mode", "priority", "therapyId",
+  ];
+  if (Object.keys(data).some((key) => !allowedKeys.includes(key)) ||
+      (therapyId !== undefined && (!isDocId(therapyId) ||
+        mode !== "psychologist" || priority !== "urgent")) ||
+      typeof eventId !== "string" ||
       !/^[A-Za-z0-9_-]{1,128}$/.test(eventId) ||
       typeof priority !== "string" || !Object.hasOwn(TEMPLATES, priority) ||
       !Number.isSafeInteger(nowMs) || nowMs < 0 || nowMs > 253402300799999) {
@@ -99,12 +130,16 @@ async function enqueueNotification30QA(app, data, nowMs = Date.now()) {
     await requireInboxRole(tx, db, recipientUid, mode);
     const prior = (await tx.get(ref)).data();
     if (prior) {
-      if (prior.priority !== priority) {
+      if (prior.priority !== priority ||
+          prior.reviewScope?.therapyId !== therapyId) {
         throw new Error("Conflicting notification event replay.");
       }
       return {id, created: false};
     }
+    const reviewScope = therapyId === undefined ? null :
+      await reviewAssignment(tx, db, recipientUid, therapyId);
     tx.create(ref, {
+      ...(reviewScope ? {reviewScope} : {}),
       priority, createdAt: Timestamp.fromMillis(nowMs), readAt: null,
       orderKey: orderKey(TEMPLATES[priority].rank, nowMs, id),
     });
@@ -159,13 +194,18 @@ async function listNotificationCenter30(request) {
   }, {readOnly: true});
 }
 
-async function markNotificationCenter30Read(request) {
+function noticeScope(request) {
   const {uid, mode, data} = requestScope(request, "id");
   if (typeof data.id !== "string" || !/^[a-f0-9]{64}$/.test(data.id)) {
     throw new HttpsError("invalid-argument", "Identificador inválido.");
   }
+  return {uid, mode, id: data.id};
+}
+
+async function markNotificationCenter30Read(request) {
+  const {uid, mode, id} = noticeScope(request);
   const db = inbox(getApp());
-  const ref = items(db, uid, mode).doc(data.id);
+  const ref = items(db, uid, mode).doc(id);
   return db.runTransaction(async (tx) => {
     await requireInboxRole(tx, db, uid, mode);
     const doc = await tx.get(ref);
@@ -178,7 +218,32 @@ async function markNotificationCenter30Read(request) {
   });
 }
 
+async function confirmNotificationCenter30Review(request) {
+  const {uid, mode, id} = noticeScope(request);
+  if (mode !== "psychologist") throw denied();
+  const db = inbox(getApp());
+  const ref = items(db, uid, mode).doc(id);
+  return db.runTransaction(async (tx) => {
+    await requireInboxRole(tx, db, uid, mode);
+    const notice = (await tx.get(ref)).data();
+    const scope = notice?.reviewScope;
+    if (notice?.priority !== "urgent" || !isDocId(scope?.therapyId)) {
+      throw denied();
+    }
+    const current = await reviewAssignment(tx, db, uid, scope.therapyId);
+    if (scope.therapistId !== current.therapistId) throw denied();
+    if (notice.reviewedAt) return {reviewedAtMs: notice.reviewedAt.toMillis()};
+    const reviewedAt = Timestamp.now();
+    tx.update(ref, {
+      reviewedAt,
+      reviewedBy: {uid, mode, therapistId: current.therapistId},
+    });
+    return {reviewedAtMs: reviewedAt.toMillis()};
+  });
+}
+
 module.exports = {
   localInbox30Enabled, enqueueNotification30QA,
   listNotificationCenter30, markNotificationCenter30Read,
+  confirmNotificationCenter30Review,
 };

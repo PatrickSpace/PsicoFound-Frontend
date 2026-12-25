@@ -108,12 +108,73 @@ test("flag off closes both callables and the internal generator", { skip: enable
       { code: "failed-precondition" });
     await assert.rejects(httpCall("B", "markNotificationCenter30Read", { mode: "patient", id: "a".repeat(64) }),
       { code: "failed-precondition" });
+    await assert.rejects(httpCall("A", "confirmNotificationCenter30Review", { mode: "psychologist", id: "a".repeat(64) }),
+      { code: "failed-precondition" });
     await assert.rejects(enqueueNotification30QA(app, {
       eventId: "disabled", recipientUid: accounts.B.uid, mode: "patient", priority: "urgent",
     }), { code: "failed-precondition" });
     const db = adminFirestore.getFirestore(app);
     const items = await db.collection("notification_center_qa/patient-b/roles/patient/items").get();
     assert.equal(items.empty, true);
+  } finally {
+    await adminApps.deleteApp(app);
+  }
+});
+
+test("only the assigned psychologist can confirm a scoped urgent review", { skip: !enabled }, async () => {
+  const app = await seedFollowup();
+  const db = adminFirestore.getFirestore(app);
+  const functionName = "confirmNotificationCenter30Review";
+  const confirm = (who, id, mode = "psychologist", extras = {}) =>
+    httpCall(who, functionName, { id, mode, ...extras });
+  const emit = (eventId, extras = {}) => enqueueNotification30QA(app, {
+    eventId, recipientUid: accounts.A.uid, mode: "psychologist", priority: "urgent",
+    therapyId: "b-active", ...extras,
+  });
+  try {
+    const { id } = await emit("urgent-scoped");
+    const unscoped = await enqueueNotification30QA(app, {
+      eventId: "urgent-unscoped", recipientUid: accounts.A.uid, mode: "psychologist", priority: "urgent",
+    });
+    await assert.rejects(emit("urgent-scoped", { therapyId: "b-old" }), /Conflicting/);
+    await assert.rejects(emit("cross-therapy", { recipientUid: accounts.D.uid }), { code: "permission-denied" });
+    await assert.rejects(emit("not-urgent", { priority: "important" }), /Invalid/);
+    await assert.rejects(confirm("A", id, "patient"), { code: "permission-denied" });
+    await assert.rejects(confirm("B", id), { code: "permission-denied" });
+    await assert.rejects(confirm("D", id), { code: "permission-denied" });
+    await assert.rejects(confirm("A", unscoped.id), { code: "permission-denied" });
+    await assert.rejects(confirm("A", id, "psychologist", { therapyId: "b-active" }), { code: "invalid-argument" });
+
+    const ref = db.doc(`notification_center_qa/${accounts.A.uid}/roles/psychologist/items/${id}`);
+    const [first, retry] = await Promise.all([confirm("A", id), confirm("A", id)]);
+    assert.ok(first.reviewedAtMs >= Date.now() - 30000 && first.reviewedAtMs <= Date.now());
+    assert.deepEqual(first, retry);
+    assert.deepEqual(await confirm("A", id), first);
+    const review = (await ref.get()).data();
+    assert.deepEqual(review.reviewedBy, { uid: accounts.A.uid, mode: "psychologist", therapistId: "therapist-a" });
+    assert.equal(review.readAt, null);
+    assert.equal(Object.hasOwn(review, "deliveredAt"), false);
+    assert.equal((await emit("urgent-scoped")).created, false);
+    await httpCall("A", "markNotificationCenter30Read", { id, mode: "psychologist" });
+    const page = await httpCall("A", "listNotificationCenter30", { mode: "psychologist" });
+    const notice = page.items.find(item => item.id === id);
+    assert.equal(notice.reviewedAtMs, first.reviewedAtMs);
+    assert.equal(notice.canConfirmReview, false);
+    assert.equal(Object.hasOwn(notice, "reviewScope"), false);
+    assert.equal(Object.hasOwn(notice, "reviewedBy"), false);
+    assert.ok(notice.readAtMs);
+
+    const pending = await emit("therapy-transfer");
+    const profile = db.doc("privacy_17_professionals/therapist-a");
+    await profile.set({ status: "closed" });
+    await assert.rejects(confirm("A", pending.id), { code: "permission-denied" });
+    await profile.delete();
+    await db.doc("terapias/b-active").update({ terapeutaId: "therapist-d" });
+    await assert.rejects(confirm("A", pending.id), { code: "permission-denied" });
+    await assert.rejects(confirm("A", id), { code: "permission-denied" });
+    assert.equal((await ref.get()).data().reviewedAt.toMillis(), first.reviewedAtMs);
+    const pendingRow = await ref.parent.doc(pending.id).get();
+    assert.equal(pendingRow.get("reviewedAt"), undefined);
   } finally {
     await adminApps.deleteApp(app);
   }

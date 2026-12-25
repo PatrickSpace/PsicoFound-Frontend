@@ -5,15 +5,17 @@ Primer bloque de servidor. `ENABLE_NOTIFICATION_CENTER_30_QA=true` tiene efecto 
 El generador interno `enqueueNotification30QA` usa plantillas fijas de prioridad y destino. El evento es un identificador opaco sintético. Cada combinación de evento y destinatario por perfil se crea una sola vez en una transacción. Los reintentos mantienen fecha y contenido. Un reintento con prioridad contradictoria falla. La ruta se decide en el servidor a partir de la plantilla y del perfil; la pantalla de destino conserva sus controles habituales.
 
 - `listNotificationCenter30` recibe `{mode, cursor?, priority?}`. El perfil debe pertenecer a la cuenta autenticada. Devuelve páginas de hasta 25 avisos, con urgentes antes que importantes y generales. Dentro de cada prioridad, los más recientes van primero. El contador de no leídos cubre todas las páginas del perfil aunque se filtre por prioridad.
-- `markNotificationCenter30Read` recibe `{mode, id}`. Solo establece la primera fecha de lectura de un aviso del propio perfil. Los urgentes pueden requerir revisión, cuyo estado permanece independiente.
+- `markNotificationCenter30Read` recibe `{mode, id}`. Solo establece la primera fecha de lectura de un aviso del propio perfil. Los urgentes pueden requerir revisión. Esta acción no altera la revisión.
 
-No hay callable para crear avisos. La confirmación de revisión, las alertas clínicas y el envío simulado quedan para bloques posteriores.
+- `confirmNotificationCenter30Review` recibe `{mode:"psychologist", id}`. El aviso debe ser urgente y pertenecer al psicólogo autenticado y al vínculo activo de terapia que fijó el generador QA. El servidor verifica de nuevo el perfil profesional y la asignación dentro de la transacción. Guarda el primer sello de revisión y el actor en el aviso privado. Los reintentos devuelven el mismo sello. No cambia la lectura ni el estado de entrega.
+
+No hay callable para crear avisos. Los urgentes existentes sin terapia vinculada conservan el estado pendiente y no ofrecen confirmación. La proyección de bandeja comunica solo el estado de revisión. No devuelve la terapia, el identificador del profesional ni el actor. Seguimiento y cierre requieren transiciones clínicas explícitas en un bloque futuro. Las alertas clínicas y los envíos quedan pendientes.
 
 El caso `tests/notification-center-30.integration.test.mjs` usa Auth, Firestore y Functions locales. Inicia sesiones sintéticas de paciente y psicólogo y llama a las dos funciones mediante su protocolo HTTP real. Con el proyecto demo, las políticas QA de Web App y la flag activa, ejecutar `node --test tests/notification-center-30.integration.test.mjs` dentro de `firebase emulators:exec --config firebase.followup-test.json --project demo-lurems-followup --only auth,firestore,functions`.
 
 ## Campana QA y pruebas locales
 
-Con `VITE_ENABLE_NOTIFICATION_CENTER_30_QA=true`, `VITE_USE_FIREBASE_EMULATORS=true` y proyecto cliente `demo-lurems-followup`, la campana usa la bandeja del perfil activo. El contador se consulta al montar la campana y al abrirla. El diálogo tiene filtros, paginación y control explícito de lectura. Abrir un enlace interno válido registra lectura y conserva la revisión urgente pendiente. Una solicitud fallida muestra un error y permite reintentar. Con la flag cliente apagada se usa el feed anterior.
+Con `VITE_ENABLE_NOTIFICATION_CENTER_30_QA=true`, `VITE_USE_FIREBASE_EMULATORS=true` y proyecto cliente `demo-lurems-followup`, la campana usa la bandeja del perfil activo. El contador se consulta al montar la campana y al abrirla. El diálogo tiene filtros, paginación y control explícito de lectura. Abrir un enlace interno válido registra lectura y conserva la revisión urgente pendiente. En el perfil del psicólogo, los urgentes vinculados a una terapia ofrecen el botón «Confirmar revisión». Un cambio de asignación o la baja profesional bloquean la escritura aunque el botón siga visible hasta recargar la bandeja. Una solicitud fallida muestra un error y permite reintentar. Con la flag cliente apagada se usa el feed anterior.
 
 Usar un entorno aislado, emuladores y cuentas sintéticas. En la raíz de Web App, con Firebase CLI, el JAR y Chromium preparados:
 
@@ -47,3 +49,6 @@ firebase emulators:exec --config firebase.followup-test.json --project "$GCLOUD_
     done
   "'
 ```
+
+
+El recorrido `assigned psychologist explicitly confirms review` comprueba en escritorio y móvil que abrir la sesión no revisa el urgente, que un fallo permite reintentar y que la revisión persiste al recargar. El caso HTTP verifica concurrencia, recibo idempotente, destinatarios y perfiles ajenos, cambios en la asignación y altas de avisos compatibles con datos anteriores. Para comprobar las tres callables con flag de servidor apagada, ejecutar el mismo caso HTTP en emuladores nuevos sin `ENABLE_NOTIFICATION_CENTER_30_QA`.

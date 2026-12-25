@@ -46,6 +46,7 @@ test("patient bell counts and filters the entire inbox and reading is not review
   const urgent = dialog.getByRole("listitem");
   await expect(urgent).toHaveCount(1);
   await expect(urgent).toContainText("Pendiente de revisión");
+  await expect(urgent.getByRole("button", { name: "Confirmar revisión" })).toHaveCount(0);
   await urgent.getByRole("button", { name: "Marcar como leída" }).click();
   await expect(urgent).toContainText("Leída");
   await expect(urgent).toContainText("Pendiente de revisión");
@@ -111,4 +112,37 @@ test("flag off retains the legacy bell and never invokes the QA functions", asyn
   await expect(page.getByText("Aviso anterior")).toBeVisible();
   await expect(page.getByRole("group", { name: "Filtrar por prioridad" })).toHaveCount(0);
   expect(calls).toEqual([]);
+});
+
+test("assigned psychologist explicitly confirms review after opening an urgent notice", async ({ page }) => {
+  test.skip(!enabled);
+  const app = await seedFollowup();
+  await enqueueNotification30QA(app, {
+    eventId: "urgent-therapy-review", recipientUid: accounts.A.uid, mode: "psychologist",
+    priority: "urgent", therapyId: "b-active",
+  });
+  await signIn(page, "A", "psychologist");
+  await page.goto("/psicologo/sesiones");
+  await page.getByRole("link", { name: "Configuración", exact: true }).first().click();
+  await page.getByRole("button", { name: "Notificaciones, 1 sin leer" }).click();
+  const dialog = page.getByRole("dialog", { name: "Notificaciones" });
+  await expect(dialog.getByText("Pendiente de revisión")).toBeVisible();
+  await dialog.getByRole("button", { name: "Ir a sesiones" }).click();
+  await expect(page).toHaveURL(/\/psicologo\/sesiones$/);
+  await page.getByRole("button", { name: "Notificaciones, 0 sin leer" }).click();
+  const row = dialog.getByRole("listitem");
+  await expect(row).toContainText("Leída");
+  await expect(row).toContainText("Pendiente de revisión");
+
+  await page.route("**/confirmNotificationCenter30Review", route => route.abort(), { times: 1 });
+  await row.getByRole("button", { name: "Confirmar revisión" }).click();
+  await expect(dialog.getByText("No pudimos confirmar la revisión. Intenta de nuevo.")).toBeVisible();
+  await expect(row).toContainText("Pendiente de revisión");
+  await row.getByRole("button", { name: "Confirmar revisión" }).click();
+  await expect(row).toContainText("Revisada ·");
+  await expect(row.getByRole("button", { name: "Confirmar revisión" })).toHaveCount(0);
+  await expect(dialog.getByText("0 sin leer en total")).toBeVisible();
+  await page.reload();
+  await page.getByRole("button", { name: "Notificaciones, 0 sin leer" }).click();
+  await expect(page.getByRole("listitem").filter({ hasText: "Aviso urgente de prueba" })).toContainText("Revisada ·");
 });

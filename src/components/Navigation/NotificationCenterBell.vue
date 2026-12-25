@@ -54,17 +54,24 @@
               </time>
             </div>
             <p class="text-body-2 font-weight-bold mt-2 mb-0">{{ notice.title }}</p>
-            <p v-if="notice.requiresReview && !notice.reviewedAtMs" class="text-caption mt-1 mb-0">
-              Pendiente de revisión
+            <p v-if="notice.requiresReview" class="text-caption mt-1 mb-0">
+              {{ notice.reviewedAtMs ? "Revisada · " + dateFormat.format(notice.reviewedAtMs) : "Pendiente de revisión" }}
             </p>
             <div class="inbox-actions">
+              <v-btn v-if="notice.canConfirmReview && !notice.reviewedAtMs" size="small"
+                color="secondary" variant="tonal"
+                :loading="busyId === notice.id && pendingAction === 'review'"
+                :disabled="loading || Boolean(busyId)"
+                @click="confirmReview(notice)">
+                Confirmar revisión
+              </v-btn>
               <v-btn v-if="notice.readAtMs === null" variant="text" size="small"
-                :loading="busyId === notice.id && !openingAction" :disabled="loading || Boolean(busyId)"
+                :loading="busyId === notice.id && pendingAction === 'read'" :disabled="loading || Boolean(busyId)"
                 @click="handleNotice(notice, false)">
                 Marcar como leída
               </v-btn>
               <v-btn v-if="safePath(notice.actionPath)" variant="text" color="secondary" size="small"
-                :loading="busyId === notice.id && openingAction" :disabled="loading || Boolean(busyId)"
+                :loading="busyId === notice.id && pendingAction === 'open'" :disabled="loading || Boolean(busyId)"
                 @click="handleNotice(notice, true)">
                 {{ notice.actionPath === "/configuracion" ? "Ir a configuración" : "Ir a sesiones" }}
               </v-btn>
@@ -84,7 +91,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
-import { listNotificationCenter, markNotificationCenterRead } from "@/services/notificationCenter30Service";
+import { confirmNotificationCenterReview, listNotificationCenter, markNotificationCenterRead } from "@/services/notificationCenter30Service";
 
 const props = defineProps({ mode: { type: String, required: true } });
 const router = useRouter();
@@ -98,7 +105,7 @@ const loadError = ref("");
 const actionError = ref("");
 const retryPage = ref(false);
 const busyId = ref("");
-const openingAction = ref(false);
+const pendingAction = ref("");
 let request = 0;
 let mounted = true;
 
@@ -160,7 +167,7 @@ function select(value) {
 async function handleNotice(notice, navigate) {
   if (loading.value || busyId.value || (navigate && !safePath(notice.actionPath))) return;
   busyId.value = notice.id;
-  openingAction.value = navigate;
+  pendingAction.value = navigate ? "open" : "read";
   actionError.value = "";
   try {
     if (notice.readAtMs === null) {
@@ -175,6 +182,24 @@ async function handleNotice(notice, navigate) {
     }
   } catch {
     if (mounted) actionError.value = "No pudimos completar la acción. Intenta de nuevo.";
+  } finally {
+    if (mounted) busyId.value = "";
+  }
+}
+
+async function confirmReview(notice) {
+  if (loading.value || busyId.value || !notice.canConfirmReview || notice.reviewedAtMs) return;
+  busyId.value = notice.id;
+  pendingAction.value = "review";
+  actionError.value = "";
+  try {
+    const { reviewedAtMs } = await confirmNotificationCenterReview(props.mode, notice.id);
+    if (mounted) {
+      notice.reviewedAtMs = reviewedAtMs;
+      notice.canConfirmReview = false;
+    }
+  } catch {
+    if (mounted) actionError.value = "No pudimos confirmar la revisión. Intenta de nuevo.";
   } finally {
     if (mounted) busyId.value = "";
   }
