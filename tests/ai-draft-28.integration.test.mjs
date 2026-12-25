@@ -1,0 +1,187 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createRequire } from "node:module";
+import { accounts, password, projectId } from "./helpers/followup-fixtures.mjs";
+import { seedPrivacy17 } from "./helpers/privacy17-fixtures.mjs";
+import { adminApps, adminAuth, adminFirestore } from "./helpers/admin-sdk.mjs";
+import { httpCall } from "./helpers/patient-http.mjs";
+
+const require = createRequire(import.meta.url);
+const { expireAiDrafts28QA, manageAiDraft28 } = require("../functions/src/therapy/aiDraft28");
+const enabled = process.env.ENABLE_AI_DRAFT_28_QA === "true";
+const therapyId = "b-active";
+const draft = (action, data = {}, who = "B") =>
+  httpCall(who, "manageAiDraft28", { therapyId, action, ...data });
+const consent = (action, revision, therapyId = "b-active") =>
+  httpCall("B", "manageAiContextConsent28", { therapyId, action, revision, confirm: action === "grant" });
+const deny = promise => assert.rejects(promise, { code: "permission-denied" });
+const marker = "Texto personal de prueba PARA NO COMPARTIR";
+const content = (draftId, version = 0, operationId = "ask-private-qa-1", text = marker) =>
+  ({ draftId, version, operationId, text });
+
+async function credentials(app, who) {
+  assert.equal(process.env.FIREBASE_AUTH_EMULATOR_HOST, "127.0.0.1:9099");
+  const login = await fetch("http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=synthetic", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email: accounts[who].uid + "@example.test", password, returnSecureToken: true }),
+  });
+  assert.equal(login.status, 200);
+  const { idToken } = await login.json();
+  const token = await adminAuth.getAuth(app).verifyIdToken(idToken);
+  return { auth: { uid: token.uid, token }, idToken };
+}
+
+async function open(operationId, overrides = {}) {
+  const { generation, consentRevision } = await draft("resume", overrides);
+  return draft("create", { generation, consentRevision, operationId, ...overrides });
+}
+
+test("draft callable isolates ownership, persists one turn per version and archives only metadata", { skip: !enabled }, async () => {
+  const app = await seedPrivacy17({ currentShared: false });
+  const db = adminFirestore.getFirestore(app);
+  const ref = db.doc("therapy_ai_drafts_qa/b-active");
+  try {
+    await deny(draft("resume"));
+    await consent("grant", 0);
+    await deny(draft("resume", {}, "A"));
+    await deny(draft("resume", {}, "C"));
+    await deny(draft("resume", { therapyId: "b-old" }));
+    await deny(draft("resume", { therapyId: "b-other" }));
+    await db.doc(`users/${accounts.C.uid}`).update({ roles: ["admin"] });
+    await adminAuth.getAuth(app).setCustomUserClaims(accounts.C.uid, { roles: ["admin"] });
+    await deny(draft("resume", {}, "C"));
+
+    const start = await draft("resume");
+    assert.deepEqual(start, { state: "empty", generation: 0, consentRevision: 1 });
+    const create = { generation: 0, consentRevision: 1, operationId: "start-draft-qa-1" };
+    const [created, replay] = await Promise.all([draft("create", create), draft("create", create)]);
+    assert.deepEqual(created, replay);
+    assert.deepEqual(created.turns, []);
+    assert.equal(created.version, 0);
+    const stored = (await ref.get()).data();
+    assert.equal(stored.expiresAt.toMillis() - stored.createdAt.toMillis(), 24 * 60 * 60 * 1000);
+    await assert.rejects(draft("append", content(created.draftId, 0, "too-long-qa-1", "x".repeat(1201))),
+      { code: "invalid-argument" });
+    await assert.rejects(draft("append", { ...content(created.draftId), answer: "injected" }),
+      { code: "invalid-argument" });
+
+    const input = content(created.draftId);
+    const [first, repeated] = await Promise.all([draft("append", input), draft("append", input)]);
+    assert.deepEqual(first, { state: "saved", draftId: created.draftId, version: 1 });
+    assert.deepEqual(repeated, first);
+    assert.deepEqual(await draft("append", input), first);
+    await assert.rejects(draft("append", { ...input, text: "conflicting" }), { code: "already-exists" });
+    await assert.rejects(draft("append", content(created.draftId, 0, "different-op-qa-1")), { code: "aborted" });
+    const resumed = await draft("resume");
+    assert.equal(resumed.version, 1);
+    assert.equal(resumed.turns.length, 1);
+    assert.equal(resumed.turns[0].text, marker);
+    assert.equal(resumed.turns[0].answer, "Respuesta ficticia con contexto autorizado.");
+    assert.ok(Number.isFinite(resumed.turns[0].atMs));
+    assert.equal(resumed.expiresAtMs, created.expiresAtMs);
+    assert.equal(JSON.stringify(resumed).includes("QA-DIARIO-ACTUAL"), false);
+    await consent("grant", 0, "b-old");
+    assert.equal((await draft("resume", { therapyId: "b-old" })).state, "empty");
+    await assert.rejects(draft("append", { ...input, therapyId: "b-old" }), { code: "aborted" });
+
+    for (const who of ["B", "A", "C"]) {
+      const { idToken } = await credentials(app, who);
+      const url = `http://127.0.0.1:8080/v1/projects/${projectId}/databases/(default)/documents/therapy_ai_drafts_qa/b-active`;
+      const headers = { Authorization: `Bearer ${idToken}`, "Content-Type": "application/json" };
+      assert.equal((await fetch(url, { headers })).status, 403);
+      assert.equal((await fetch(url, { method: "PATCH", headers, body: "{}" })).status, 403);
+    }
+    const discard = { draftId: created.draftId, version: 1 };
+    assert.equal((await draft("discard", discard)).state, "empty");
+    assert.equal((await draft("discard", discard)).state, "empty");
+    const archived = (await ref.get()).data();
+    assert.equal(archived.reason, "discarded");
+    assert.equal(archived.state, "archived");
+    assert.equal(archived.turns, undefined);
+    assert.equal(archived.openOperationId, undefined);
+    assert.ok(archived.archivedAt.toMillis() >= archived.createdAt.toMillis());
+    await assert.rejects(draft("create", create), { code: "aborted" });
+    await assert.rejects(draft("append", input), { code: "aborted" });
+    const next = await open("start-draft-qa-2");
+    assert.notEqual(next.draftId, created.draftId);
+    assert.deepEqual(next.turns, []);
+    await draft("append", content(next.draftId, 0, "question-op-qa-1", "¿Pregunta sintética?"));
+    assert.deepEqual((await draft("resume")).turns.map(turn => turn.answer),
+      ["Pregunta ficticia con contexto autorizado."]);
+  } finally {
+    await adminApps.deleteApp(app);
+  }
+});
+
+test("revocation and reassignment fence a deferred write and expiry clears text", { skip: !enabled }, async () => {
+  const app = await seedPrivacy17({ currentShared: false });
+  const db = adminFirestore.getFirestore(app);
+  const ref = db.doc("therapy_ai_drafts_qa/b-active");
+  const therapy = db.doc("terapias/b-active");
+  const { auth } = await credentials(app, "B");
+  async function deferred(data, change) {
+    let enter, release;
+    const entered = new Promise(resolve => { enter = resolve; });
+    const released = new Promise(resolve => { release = resolve; });
+    const running = manageAiDraft28({ auth, data: { action: "append", therapyId, ...data } },
+      app, { waitForResponse: () => { enter(); return released; } });
+    await Promise.race([entered, running.then(() => { throw Error("Missing deferred work."); })]);
+    try { await change(); }
+    finally { release(); }
+    assert.deepEqual(await running, { state: "discarded" });
+  }
+  try {
+    await consent("grant", 0);
+    const start = await open("race-draft-qa-1");
+    await draft("append", content(start.draftId));
+    await deferred(content(start.draftId, 1, "race-turn-qa-1"), async () => {
+      await consent("revoke", 1);
+      assert.equal((await ref.get()).get("turns"), undefined);
+      assert.equal((await ref.get()).get("reason"), "consent_changed");
+      await deny(draft("resume"));
+      await consent("grant", 2);
+      assert.equal((await draft("resume")).state, "empty");
+    });
+    await assert.rejects(draft("append", content(start.draftId)), { code: "aborted" });
+    const next = await open("race-draft-qa-2");
+    await deferred(content(next.draftId), async () => {
+      await therapy.update({ terapeutaId: "therapist-d" });
+      await deny(draft("resume"));
+      await therapy.update({ terapeutaId: "therapist-a" });
+    });
+    assert.equal((await draft("resume")).state, "empty");
+    assert.equal((await ref.get()).get("reason"), "authority_changed");
+
+    const expiry = await open("expire-draft-qa-1");
+    await draft("append", content(expiry.draftId));
+    const expiredAt = Date.now() - 1_000;
+    await ref.update({ expiresAt: adminFirestore.Timestamp.fromMillis(expiredAt) });
+    await assert.rejects(draft("append", content(expiry.draftId)), { code: "aborted" });
+    assert.equal((await draft("resume")).state, "empty");
+    assert.equal((await ref.get()).get("reason"), "expired");
+    assert.equal((await ref.get()).get("turns"), undefined);
+
+    const cleanup = await open("expire-draft-qa-2");
+    await draft("append", content(cleanup.draftId));
+    const deadline = (await ref.get()).get("expiresAt").toMillis();
+    assert.deepEqual(await expireAiDrafts28QA(app, { nowMs: deadline - 1, limit: 1 }), { archived: 0, hasMore: false });
+    assert.deepEqual(await expireAiDrafts28QA(app, { nowMs: deadline, limit: 1 }), { archived: 1, hasMore: false });
+    assert.equal((await ref.get()).get("turns"), undefined);
+    assert.equal((await draft("resume")).state, "empty");
+  } finally {
+    await adminApps.deleteApp(app);
+  }
+});
+
+test("draft flag off leaves consent and the manual diary available", { skip: enabled }, async () => {
+  const app = await seedPrivacy17({ currentShared: false });
+  try {
+    await consent("grant", 0);
+    await assert.rejects(draft("resume"), { code: "failed-precondition" });
+    await assert.rejects(expireAiDrafts28QA(app), { code: "failed-precondition" });
+    assert.deepEqual((await httpCall("A", "readPrivacyProtectedTherapyPage", { therapyId, kind: "diary" })).items, []);
+    await consent("revoke", 1);
+  } finally {
+    await adminApps.deleteApp(app);
+  }
+});

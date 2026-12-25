@@ -207,6 +207,10 @@ const {
 const aiContext28Options = {localGate: localAiContext28Enabled, verifiedEmailRequired: true};
 exports.manageAiContextConsent28 = onCall(aiContext28Options, manageAiContextConsent28);
 exports.manageAiOrientation28 = onCall(aiContext28Options, manageAiOrientation28);
+const {localAiDraft28Enabled, manageAiDraft28} = require("./src/therapy/aiDraft28");
+exports.manageAiDraft28 = onCall(
+    {localGate: localAiDraft28Enabled, verifiedEmailRequired: true}, manageAiDraft28,
+);
 exports.manageDiaryEvolution =
   onCall({localGate: localPrivacyEnabled}, manageDiaryEvolution);
 exports.manageTherapyDiarySharing = onCall({localGate: localPrivacyEnabled}, manageTherapyDiarySharing);

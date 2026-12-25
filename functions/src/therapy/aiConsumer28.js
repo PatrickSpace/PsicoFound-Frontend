@@ -30,14 +30,14 @@ function contextDigest(context, sourceVersion) {
 }
 
 // Pure by construction: a Firestore transaction may retry this calculation.
-function fakeAnswer(context, sourceVersion) {
+function fakeAnswer(context, sourceVersion, prompt) {
   const hasContext = context.diary.length || context.goals.length ||
     context.survey || context.orientation;
-  return {
-    digest: contextDigest(context, sourceVersion),
-    answer: hasContext ? "Respuesta ficticia con contexto autorizado." :
-      "Respuesta ficticia sin contexto adicional.",
-  };
+  const label = prompt?.endsWith("?") ? "Pregunta" : "Respuesta";
+  const contextLabel = hasContext ?
+    "con contexto autorizado." : "sin contexto adicional.";
+  return {digest: contextDigest(context, sourceVersion),
+    answer: `${label} ficticia ${contextLabel}`};
 }
 
 async function prepareAiConsumption28QA(app, request, therapyId) {
@@ -50,7 +50,7 @@ async function prepareAiConsumption28QA(app, request, therapyId) {
 }
 
 async function consumeAiContext28QA(app, request, handle,
-    {waitForResponse = () => {}} = {}) {
+    {waitForResponse = () => {}, beforeContext, commit, prompt} = {}) {
   requireEmulatorConsumer();
   const operation = pending.get(handle);
   if (!operation || operation.app !== app ||
@@ -63,24 +63,32 @@ async function consumeAiContext28QA(app, request, handle,
   const candidate = await projectAiContextForUse28QA(
       app, request, operation.ticket, (context, sourceVersion) => {
         requireEmulatorConsumer();
-        return fakeAnswer(context, sourceVersion);
-      },
+        return fakeAnswer(context, sourceVersion, prompt);
+      }, {beforeContext},
   );
   try {
     await waitForResponse();
     requireEmulatorConsumer();
     await requireActiveAuth(app, operation.ticket.uid);
-    const current = await projectAiContextForUse28QA(
-        app, request, operation.ticket, contextDigest,
+    return await projectAiContextForUse28QA(
+        app, request, operation.ticket, contextDigest, {
+          afterContext: async (access, digest) => {
+            requireEmulatorConsumer();
+            if (candidate.digest !== digest) return {status: "discarded"};
+            if (commit) {
+              const receipt = await commit(access, candidate.answer);
+              return {status: "accepted", receipt};
+            }
+            return {status: "accepted", answer: candidate.answer};
+          },
+        },
     );
-    requireEmulatorConsumer();
-    if (candidate.digest === current) {
-      return {status: "accepted", answer: candidate.answer};
-    }
   } catch {
     // Discarded results never leak the response, context, digest or reason.
   }
   return {status: "discarded"};
 }
 
-module.exports = {prepareAiConsumption28QA, consumeAiContext28QA};
+module.exports = {
+  prepareAiConsumption28QA, consumeAiContext28QA, requireActiveAuth,
+};

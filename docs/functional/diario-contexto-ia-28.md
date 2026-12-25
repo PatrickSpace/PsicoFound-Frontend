@@ -33,3 +33,22 @@ node --test --test-concurrency=1 tests/ai-consumer-28.integration.test.mjs tests
 ```
 
 La primera ejecución usa identidades verificadas en Auth emulado, concede y revoca el permiso mediante Functions HTTP y prueba el trabajo interno entre transiciones reales de Firestore. La segunda comprueba que el consumidor queda cerrado con su flag apagada y que el consentimiento, el diario y #17 siguen operando. Este bloque no incorpora borradores privados ni resultados persistidos. Queda pendiente definir y probar su retención y revocación antes de incorporarlos.
+
+## Borrador personal en QA
+
+`manageAiDraft28` requiere `ENABLE_AI_DRAFT_28_QA=true`, además de las flags de consumidor y contexto. Solo funciona en Auth, Firestore y Functions de `demo-lurems-followup` en loopback. El paciente autenticado debe ser titular de una terapia activa y conservar el consentimiento, la cuenta y el vínculo válidos. El callable no permite especificar destinatario, pedir un borrador ajeno, suplantar roles ni guardar una respuesta del cliente. Firestore deniega el acceso directo a la colección.
+
+| Acción | Entrada además de `therapyId` y `action` | Resultado |
+| --- | --- | --- |
+| `resume` | Ninguna | Estado activo con turnos, ID, generación, versión y fecha límite, o estado vacío con generación y revisión del permiso. |
+| `create` | `generation`, `consentRevision` y `operationId` | Crea un borrador vacío o repite la apertura del mismo borrador vivo. Parte del estado vacío observado por el paciente. |
+| `append` | `draftId`, `version`, `operationId` y `text` | Recibo `saved` con ID y versión. Una respuesta diferida invalidada devuelve `discarded` sin contenido y sin guardar el turno. |
+| `discard` | `draftId` y `version` | Quita los turnos y devuelve un estado vacío. Repetir el descarte sobre ese mismo borrador es idempotente. |
+
+Se admite un borrador por terapia, hasta doce turnos y 1200 caracteres por mensaje del paciente. Las versiones comienzan en cero y avanzan con cada turno confirmado. Repetir un turno con el mismo identificador, versión original y texto devuelve su recibo. La comparación de versión impide que dos escrituras distintas ocupen el mismo turno. La simulación es pura y sin coste, por lo que una carrera puede evaluarla dos veces. La transacción de aceptación confirma como máximo una escritura por turno.
+
+La respuesta ficticia distingue una pregunta del resto del texto sin repetir lo que escribió el paciente ni devolver el contexto. El contexto de diario, encuesta, meta y orientación no se copia al borrador. La aceptación vuelve a validar la revisión del consentimiento, el vínculo, la versión del borrador y las fuentes. La persistencia se efectúa en esa misma transacción de Firestore. El callable de escritura devuelve solo un recibo. El contenido se obtiene mediante una lectura autorizada posterior.
+
+La fecha límite es fija a las 24 horas desde la creación. Al vencer deja de poder recuperarse o ampliarse. Una lectura autorizada lo archiva y limpia; el mantenimiento interno `expireAiDrafts28QA` también limpia vencidos en páginas de hasta 25. Retirar el consentimiento limpia el borrador en la transacción del retiro. Cambiar de vínculo o de revisión vigente impide retomar el borrador anterior, incluso al reautorizar. Las transiciones conservan solo un registro archivado por terapia con ID, propietario, versión, fechas y motivo. El texto, las respuestas y los IDs de operación se retiran del documento al archivarlo. El siguiente borrador reemplaza esa metadata. El QA local no instala TTL, cron ni borrado de cuentas. La limpieza por vencimiento de borradores abandonados requiere ejecutar el mantenimiento local; la política de retención de un futuro entorno alojado queda pendiente.
+
+En el mismo entorno sintético de los apartados anteriores, ejecuta `ENABLE_AI_DRAFT_28_QA=true node --test --test-concurrency=1 tests/ai-draft-28.integration.test.mjs tests/ai-consumer-28.integration.test.mjs` con las flags de contexto y consumidor activas. Repite `tests/ai-draft-28.integration.test.mjs` con la del borrador apagada. Las pruebas usan el callable HTTP de Firebase. Para controlar la espera de la respuesta ficticia, también usan el mismo manejador de servidor con una barrera interna y revocan el permiso por el callable real. No hay UI de conversación, guardado final ni permisos para compartir.

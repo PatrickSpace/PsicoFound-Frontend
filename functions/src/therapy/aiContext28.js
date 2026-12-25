@@ -6,6 +6,7 @@ const {requireVerifiedEmail, requirePatientRole} =
   require("../accounts/accessPolicy");
 const {rolesOf} = require("../accounts/rolesOf");
 const {diaryCollection, manualDiaryEnabled} = require("./manualDiary");
+const {draftRef, archiveDraft} = require("./aiDraftStorage28");
 const projectId = "demo-lurems-followup";
 const policyVersion = 1;
 
@@ -145,6 +146,7 @@ async function manageAiContextConsent28(request, app = getApp()) {
     if (grant === enabled && (grant || prior?.enabled !== true)) {
       return {enabled, revision};
     }
+    const draft = await tx.get(draftRef(db, ctx.therapyId));
     const next = {
       enabled: grant, revision: revision + 1, policyVersion,
       link: ctx.link, actorUid: request.auth.uid,
@@ -152,6 +154,7 @@ async function manageAiContextConsent28(request, app = getApp()) {
     };
     tx.set(ref, next);
     tx.create(ref.collection("revisions").doc(String(next.revision)), next);
+    archiveDraft(tx, draft, "consent_changed", next.updatedAt);
     return {enabled: next.enabled, revision: next.revision};
   });
 }
@@ -287,19 +290,32 @@ async function assemble(db, tx, ctx) {
   return {context, sourceVersion};
 }
 
-// This projection runs inside a retriable transaction. Transform must be
-// synchronous and pure. Never call a provider, write data or log here.
-async function projectAiContextForUse28QA(app, request, ticket, transform) {
+// Internal transaction gate. Callers can read or write only in this
+// transaction. Avoid external effects because Firestore can retry it.
+async function withAiContextAuthority28QA(app, request, therapyId, work,
+    ticket) {
   const db = qaDb(app);
-  if (!ticket || ticket.uid !== request.auth?.uid) throw denied();
+  if (ticket && ticket.uid !== request.auth?.uid) throw denied();
   return db.runTransaction(async (tx) => {
-    const {ctx, revision} =
-      await allowedContext(db, tx, request, ticket.therapyId);
-    if (ticket.revision !== revision ||
-        ticket.accessVersion !== ctx.accessVersion) throw denied();
-    const {context, sourceVersion} = await assemble(db, tx, ctx);
-    return transform(context, sourceVersion);
+    const {ctx, revision} = await allowedContext(db, tx, request, therapyId);
+    if (ticket && (ticket.revision !== revision ||
+        ticket.accessVersion !== ctx.accessVersion)) throw denied();
+    return work({db, tx, ctx, revision});
   });
+}
+
+async function projectAiContextForUse28QA(app, request, ticket, transform,
+    {beforeContext, afterContext} = {}) {
+  if (!ticket) throw denied();
+  return withAiContextAuthority28QA(
+      app, request, ticket.therapyId, async (access) => {
+        if (beforeContext) await beforeContext(access);
+        const {context, sourceVersion} =
+          await assemble(access.db, access.tx, access.ctx);
+        const result = transform(context, sourceVersion);
+        return afterContext ? afterContext(access, result) : result;
+      }, ticket,
+  );
 }
 
 function readAiContextForUse28QA(app, request, ticket) {
@@ -309,5 +325,5 @@ function readAiContextForUse28QA(app, request, ticket) {
 module.exports = {
   projectAiContextForUse28QA, localAiContext28Enabled,
   manageAiContextConsent28, manageAiOrientation28,
-  prepareAiContext28QA, readAiContextForUse28QA,
+  prepareAiContext28QA, readAiContextForUse28QA, withAiContextAuthority28QA,
 };
