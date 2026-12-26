@@ -8,8 +8,10 @@ export const therapyDiaryPrivacyQA = useEmulators &&
 export const manualDiaryQA = therapyDiaryPrivacyQA &&
   import.meta.env.VITE_ENABLE_DIARY_28_QA === "true";
 
-export function manageTherapyDiarySharing(therapyId, action, options = {}) {
-  return callFollowup("manageTherapyDiarySharing", { therapyId, action, ...options });
+export async function manageTherapyDiarySharing(therapyId, action, options = {}) {
+  const result = await callFollowup("manageTherapyDiarySharing", { therapyId, action, ...options });
+  if (action === "withdraw" || action === "share") notifyAiSharingChange();
+  return result;
 }
 
 export function getPrivacy17ContinuityLink(therapyId) {
@@ -31,8 +33,10 @@ export const aiContext28QA = manualDiaryQA &&
   import.meta.env.VITE_FIREBASE_PROJECT_ID === "demo-lurems-followup" &&
   import.meta.env.VITE_ENABLE_AI_CONTEXT_28_QA === "true";
 
-export function manageAiContextConsent28(therapyId, action, options = {}) {
-  return callFollowup("manageAiContextConsent28", { therapyId, action, ...options });
+export async function manageAiContextConsent28(therapyId, action, options = {}) {
+  const result = await callFollowup("manageAiContextConsent28", { therapyId, action, ...options });
+  if (action === "revoke" || action === "grant") notifyAiSharingChange();
+  return result;
 }
 
 export function manageAiOrientation28(therapyId, action, options = {}) {
@@ -51,4 +55,23 @@ export const aiSummary28QA = aiDraft28QA &&
 
 export function manageAiSummary28(therapyId, action, options = {}) {
   return callFollowup("manageAiSummary28", { therapyId, action, ...options });
+}
+
+export const aiShare28QA = aiSummary28QA &&
+  import.meta.env.VITE_ENABLE_AI_SHARE_28_QA === "true";
+
+export function manageAiShare28(therapyId, action, options = {}) {
+  return callFollowup("manageAiShare28", { therapyId, action, ...options });
+}
+
+export function aiSharingChannel() {
+  return aiShare28QA && typeof BroadcastChannel === "function"
+    ? new BroadcastChannel("lurems-ai-sharing-qa")
+    : null;
+}
+
+export function notifyAiSharingChange() {
+  const channel = aiSharingChannel();
+  channel?.postMessage("changed");
+  channel?.close();
 }

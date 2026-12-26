@@ -1,6 +1,6 @@
 const {createHash} = require("node:crypto");
 const {getApp} = require("firebase-admin/app");
-const {FieldValue} = require("firebase-admin/firestore");
+const {FieldPath, FieldValue} = require("firebase-admin/firestore");
 const {HttpsError} = require("firebase-functions/v2/https");
 const {rolesOf} = require("../accounts/rolesOf");
 const {localAiSummary28Enabled} = require("./aiSummary28");
@@ -14,6 +14,8 @@ const recordFields = ["therapyId", "ownerUid", "confirmedAt", "visibility",
   "accessVersion", "consentRevision"];
 const fields = {
   status: [],
+  check: [],
+  list: ["mode", "cursor"],
   read: ["resource"],
   set: ["revision", "authorityVersion", "summary", "conversation",
     "operationId", "confirm"],
@@ -31,15 +33,25 @@ function conflict() {
   return new HttpsError("aborted", "El permiso cambió. Vuelve a consultarlo.");
 }
 
+function professionalShareAction(data) {
+  return ["read", "check"].includes(data?.action) ||
+    (data?.action === "list" && data.mode === "psychologist");
+}
+
 function input(data) {
   const {action} = data || {};
   const id = (value) => typeof value === "string" &&
     /^[A-Za-z0-9_-]{12,64}$/.test(value) && !/^__.*__$/.test(value);
-  if (!Object.hasOwn(fields, action) || !id(data.recordId)) {
+  if (!Object.hasOwn(fields, action) ||
+      (action !== "list" && !id(data.recordId))) {
     throw new HttpsError("invalid-argument", "Solicitud de acceso inválida.");
   }
-  const keys = ["action", "therapyId", "recordId", ...fields[action]];
+  const keys = ["action", "therapyId", ...fields[action]];
+  if (action !== "list") keys.push("recordId");
   if (Object.keys(data).some((key) => !keys.includes(key)) ||
+      (action === "list" &&
+        (!["patient", "psychologist"].includes(data.mode) ||
+        (data.cursor !== undefined && !id(data.cursor)))) ||
       (action === "read" &&
         !["summary", "conversation"].includes(data.resource)) ||
       (action === "set" &&
@@ -155,6 +167,60 @@ async function read(tx, access, resource) {
   return {resource, confirmedAtMs, turns};
 }
 
+function visible(state) {
+  return state.summary || state.conversation;
+}
+
+async function list(access, uid, data, role) {
+  const {db, tx, ctx} = access;
+  const user = await tx.get(db.doc(`users/${uid}`));
+  if (isAdmin(user.data())) throw denied();
+  const professional = role === "psychologist";
+  const collection = professional ? shareCollection : summaryCollection;
+  const query = db.collection(collection)
+      .where("therapyId", "==", ctx.therapyId)
+      .where(professional ? "therapistId" : "ownerUid", "==",
+          professional ? ctx.terapeutaId : uid)
+      .orderBy(FieldPath.documentId())
+      .select()
+      .limit(11);
+  let cursor = data.cursor;
+  const records = [];
+  let sources;
+  const memo = {...access, sourceVersion: () =>
+    sources ??= access.sourceVersion()};
+  for (let batch = 0; batch < 5; batch++) {
+    const {docs} = await tx.get(cursor ? query.startAfter(cursor) : query);
+    const entries = await Promise.all(docs.map(async (doc) => {
+      try {
+        const {summaryDoc, state} = await authority(memo, uid, {
+          recordId: doc.id,
+        });
+        if (professional && !visible(state)) return null;
+        return {
+          recordId: doc.id,
+          confirmedAtMs: summaryDoc.get("confirmedAt").toMillis(),
+          summary: state.summary,
+          conversation: state.conversation,
+        };
+      } catch (error) {
+        if (error instanceof HttpsError && error.code === "permission-denied") {
+          return null;
+        }
+        throw error;
+      }
+    }));
+    records.push(...entries.filter(Boolean));
+    if (records.length > 10) {
+      return {records: records.slice(0, 10), nextCursor: records[9].recordId};
+    }
+    if (docs.length < 11) return {records, nextCursor: null};
+    cursor = docs.at(-1).id;
+  }
+  throw new HttpsError("resource-exhausted",
+      "No se pudo completar la consulta.");
+}
+
 async function manageAiShare28(request, app = getApp()) {
   if (!localAiShare28Enabled() ||
       app.options.projectId !== process.env.GCLOUD_PROJECT) {
@@ -164,11 +230,18 @@ async function manageAiShare28(request, app = getApp()) {
   const data = input(request.data);
   const claims = await requireActiveAuth(app, request.auth.uid);
   if (isAdmin(request.auth.token) || isAdmin(claims)) throw denied();
-  const role = data.action === "read" ? "psychologist" : "patient";
+  const role = professionalShareAction(data) ? "psychologist" : "patient";
   return withAiRecordAuthority28QA(
       app, request, data.therapyId, role, async (access) => {
+        if (data.action === "list") {
+          return list(access, request.auth.uid, data, role);
+        }
         const authorized = await authority(access, request.auth.uid, data);
         if (data.action === "status") return authorized.state;
+        if (data.action === "check") {
+          if (!visible(authorized.state)) throw denied();
+          return authorized.state;
+        }
         if (data.action === "set") return save(access, authorized, data);
         return read(access.tx, authorized, data.resource);
       },

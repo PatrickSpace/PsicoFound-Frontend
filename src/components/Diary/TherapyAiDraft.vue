@@ -70,7 +70,7 @@ import TherapyAiSummary from "@/components/Diary/TherapyAiSummary.vue";
 import { aiSummary28QA, manageAiDraft28 } from "@/services/therapyDiaryPrivacyService";
 
 const props = defineProps({ therapyId: { type: String, required: true } });
-const emit = defineEmits(["permission-changed"]);
+const emit = defineEmits(["permission-changed", "summary-saved"]);
 const available = ref(true);
 const draft = ref(null);
 const opened = ref(false);
@@ -211,6 +211,7 @@ function returnFromSummary(discarded = false) {
 
 function summarySaved() {
   showSummary.value = false;
+  emit("summary-saved");
   notice.value = "Ficha guardada. La ficha y la conversación siguen siendo privadas.";
   refresh(false, false, true);
 }

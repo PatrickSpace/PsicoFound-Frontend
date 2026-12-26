@@ -47,9 +47,14 @@
         :key="`${currentUser?.uid}-${isPsychologistMode}-${selectedDiary.id}`" :therapy-id="selectedDiary.id"
         :professional="isPsychologistMode">
         <template v-if="aiDraft28QA && isPatientMode" #default="{ revision, reloadConsent }">
-          <TherapyAiDraft :key="revision" :therapy-id="selectedDiary.id" @permission-changed="reloadConsent" />
+          <TherapyAiDraft :key="revision" :therapy-id="selectedDiary.id" @permission-changed="reloadConsent"
+            @summary-saved="aiSharingRefresh++" />
         </template>
       </TherapyAiContext>
+      <TherapyAiSharing v-if="aiShare28QA && (isPatientMode || isPsychologistMode) && selectedDiary?.estado === 'activo' && !loading && !errorMessage"
+        :key="`${currentUser?.uid}-${isPsychologistMode}-${selectedDiary.id}`"
+        :therapy-id="selectedDiary.id" :professional="isPsychologistMode"
+        :refresh-key="aiSharingRefresh" />
       <TherapyLumisBalance v-if="lumisBalanceQA && isPatientMode && activeTherapy"
         :key="activeTherapy.id" :therapy-id="activeTherapy.id" />
       <v-btn v-if="manualDiaryQA && isPatientMode && activeTherapy"
@@ -403,10 +408,11 @@ import {
 import DiaryEvolutionPanel from "@/components/Diary/DiaryEvolutionPanel.vue";
 import DiaryEntryControls from "@/components/Diary/DiaryEntryControls.vue";
 import TherapyAiDraft from "@/components/Diary/TherapyAiDraft.vue";
+import TherapyAiSharing from "@/components/Diary/TherapyAiSharing.vue";
 import TherapyAiContext from "@/components/Diary/TherapyAiContext.vue";
 import TherapyLumisBalance from "@/components/Diary/TherapyLumisBalance.vue";
 import {
-  aiContext28QA, aiDraft28QA, diaryEvolutionQA, manageDiaryEvolution, manualDiaryQA, therapyDiaryPrivacyQA,
+  aiContext28QA, aiDraft28QA, aiShare28QA, diaryEvolutionQA, manageDiaryEvolution, manualDiaryQA, therapyDiaryPrivacyQA,
 } from "@/services/therapyDiaryPrivacyService";
 import TherapySelect from "@/components/Terapias/TherapySelect.vue";
 import { formatTherapyDate } from "@/utils/therapyContext";
@@ -435,6 +441,7 @@ const diaryOptions = computed(() => diaryTherapies.value.map((therapy) => ({
 })));
 const selectedDiary = computed(() => diaryTherapies.value.find((therapy) => therapy.id === diaryTherapyId.value));
 const checkins = ref([]);
+const aiSharingRefresh = ref(0);
 const saveError = ref("");
 const editingEntry = ref(null);
 const archiveTarget = ref(null);

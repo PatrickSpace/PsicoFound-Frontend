@@ -5,36 +5,10 @@ import { seedPrivacy17 } from "./helpers/privacy17-fixtures.mjs";
 import { adminApps, adminAuth, adminFirestore } from "./helpers/admin-sdk.mjs";
 import { httpCall } from "./helpers/patient-http.mjs";
 
-const enabled = process.env.ENABLE_AI_SHARE_28_QA === "true";
-const therapyId = "b-active";
-const deny = promise => assert.rejects(promise, { code: "permission-denied" });
-const who = "B";
-const secretTurn = "Conversación sintética privada";
-const secretSummary = "Ficha sintética limitada";
-const context = (action, revision) => httpCall(who, "manageAiContextConsent28", {
-  therapyId, action, revision, confirm: action === "grant",
-});
-const diary = (action, revision) => httpCall(who, "manageTherapyDiarySharing", {
-  therapyId, action, revision, confirmShare: action === "share",
-});
+import { confirmed, context, diary, secretSummary, secretTurn, therapyId } from "./helpers/ai-share-28-fixtures.mjs";
 
-async function confirmed() {
-  await context("grant", 0);
-  const callDraft = (action, extra = {}) => httpCall("B", "manageAiDraft28", { therapyId, action, ...extra });
-  const { generation, consentRevision } = await callDraft("resume");
-  const { draftId, version } = await callDraft("create", { generation, consentRevision, operationId: "sharing-draft-qa-01" });
-  await callDraft("append", { draftId, version, operationId: "sharing-turn-qa-01", text: secretTurn });
-  const callSummary = (action, extra) => httpCall("B", "manageAiSummary28", { therapyId, action, draftId, draftVersion: 1, ...extra });
-  const preview = await callSummary("prepare");
-  const edited = await callSummary("edit", {
-    previewId: preview.previewId, revision: preview.revision, operationId: "sharing-edit-qa-01",
-    emotion: "Calma", intensity: 7, notes: secretSummary,
-  });
-  const { summaryId } = await callSummary("confirm", {
-    previewId: edited.previewId, revision: edited.revision, operationId: "sharing-confirm-qa-01", confirm: true,
-  });
-  return summaryId;
-}
+const enabled = process.env.ENABLE_AI_SHARE_28_QA === "true";
+const deny = promise => assert.rejects(promise, { code: "permission-denied" });
 
 function api(recordId) {
   const call = (action, data = {}, role = "B") =>
@@ -54,6 +28,15 @@ test("owner shares independently, with explicit opt-in and idempotent concurrenc
   try {
     const id = await confirmed();
     const { call, status, update, read } = api(id);
+    const list = (role, mode) => httpCall(role, "manageAiShare28", { therapyId, action: "list", mode });
+    const check = (role = "A") => call("check", {}, role);
+    assert.deepEqual(await list("A", "psychologist"), { records: [], nextCursor: null });
+    const privateList = await list("B", "patient");
+    assert.deepEqual(privateList.records.map(({ recordId, summary, conversation }) =>
+      [recordId, summary, conversation]), [[id, false, false]]);
+    await deny(list("D", "psychologist"));
+    await deny(list("C", "patient"));
+    await deny(check());
     const original = await status();
     assert.deepEqual({ ...original, authorityVersion: undefined }, {
       eligible: false, revision: 0, summary: false, conversation: false, authorityVersion: undefined,
@@ -79,6 +62,13 @@ test("owner shares independently, with explicit opt-in and idempotent concurrenc
     ]);
     assert.deepEqual(first, replay);
     assert.equal(first.revision, 1);
+    assert.deepEqual(await check(), first);
+    const sharedList = await list("A", "psychologist");
+    assert.deepEqual(sharedList.records.map(({ recordId, summary, conversation }) =>
+      [recordId, summary, conversation]), [[id, true, false]]);
+    assert.deepEqual(Object.keys(sharedList.records[0]).sort(),
+      ["confirmedAtMs", "conversation", "recordId", "summary"]);
+    await deny(check("B"));
     const sheet = await read("summary");
     assert.deepEqual(Object.keys(sheet).sort(), ["confirmedAtMs", "emotion", "intensity", "notes", "resource"]);
     assert.equal(sheet.notes, secretSummary);
@@ -111,6 +101,8 @@ test("owner shares independently, with explicit opt-in and idempotent concurrenc
     await adminAuth.getAuth(app).setCustomUserClaims(accounts.A.uid, { roles: ["admin", "psychologist"] });
     await deny(read("summary", "A"));
     await deny(read("conversation", "A"));
+    await deny(list("A", "psychologist"));
+    await deny(check());
     await adminAuth.getAuth(app).setCustomUserClaims(accounts.A.uid, {});
     const none = await update(both, false, false, "sharing-none-qa-02");
     assert.deepEqual([none.summary, none.conversation], [false, false]);
