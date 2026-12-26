@@ -4,8 +4,11 @@ const {HttpsError} = require("firebase-functions/v2/https");
 const {localLumisEnabled, validId} = require("../lumis/sessionBudget");
 const {
   reserveLumisUsage, claimLumisUsage, recoverLumisUsage,
-  settleLumisUsageInTransaction,
+  settleLumisUsageInTransaction, CRISIS_BUDGET, validPoolConfiguration,
+  localCrisisLumisEnabled,
 } = require("../lumis/usageLedger");
+
+const {projectBalance} = require("../lumis/patientBalance");
 
 const provider = "fixture-v1";
 const cachedPrefix = 64;
@@ -81,4 +84,30 @@ async function claimDraftLumis28QA(app, uid, data, fixtureReply) {
   };
 }
 
-module.exports = {claimDraftLumis28QA};
+// Call only inside the transaction that verifies the current draft and consent.
+async function readDraftLumis28QA({db, tx, ctx}, draftId) {
+  if (process.env.ENABLE_AI_DRAFT_BALANCE_28_QA !== "true" ||
+      process.env.ENABLE_AI_DRAFT_LUMIS_28_QA !== "true" ||
+      !localLumisEnabled() || db.projectId !== process.env.GCLOUD_PROJECT) {
+    return null;
+  }
+  const balance = db.doc(`therapy_lumis_qa/${ctx.therapyId}`);
+  const showCrisis = localCrisisLumisEnabled();
+  const refs = [balance];
+  if (showCrisis && draftId) {
+    refs.push(balance.collection("crisis").doc(draftId));
+  }
+  const [regular, reserve] = await tx.getAll(...refs);
+  const limits = {regular: projectBalance(regular.data())};
+  if (showCrisis) {
+    const {status, lumis} = projectBalance(reserve?.data(), {
+      maxLumis: CRISIS_BUDGET.lumis,
+      validConfiguration: (value) => validPoolConfiguration(value, true),
+    });
+    limits.crisis = {status, maxLumis: CRISIS_BUDGET.lumis,
+      ...(status === "available" ? {lumis} : {})};
+  }
+  return limits;
+}
+
+module.exports = {claimDraftLumis28QA, readDraftLumis28QA};

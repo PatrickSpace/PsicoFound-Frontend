@@ -7,11 +7,12 @@ const {validBudgetSnapshot} = require("./budgetPolicy");
 
 const VERSION = 1;
 
-function projectBalance(balance) {
+function projectBalance(balance, {maxLumis = 100,
+  validConfiguration = validBudgetSnapshot} = {}) {
   if (!balance) return {version: VERSION, status: "no_grant"};
   const {status, configuration, remainingBudgetMicros} = balance;
   const held = balance.heldBudgetMicros ?? 0;
-  if (!validBudgetSnapshot(configuration) ||
+  if (!validConfiguration(configuration) ||
       !["active", "revoked"].includes(status) ||
       !Number.isSafeInteger(remainingBudgetMicros) ||
       !Number.isSafeInteger(held) || held < 0 ||
@@ -25,7 +26,8 @@ function projectBalance(balance) {
   return {
     version: VERSION,
     status: "available",
-    lumis: percent,
+    lumis: Number(BigInt(remaining) * BigInt(maxLumis) /
+      BigInt(configuration.budgetMicros)),
     percent,
   };
 }
@@ -60,4 +62,4 @@ async function getPatientLumisBalance(request) {
   }, {readOnly: true});
 }
 
-module.exports = {getPatientLumisBalance};
+module.exports = {getPatientLumisBalance, projectBalance};

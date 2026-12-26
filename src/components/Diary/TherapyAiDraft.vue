@@ -1,10 +1,16 @@
 <template>
   <section v-if="available" class="ai-draft mt-4 pa-4" aria-labelledby="ai-draft-title">
-    <h3 id="ai-draft-title" class="text-h6 mb-1">Borrador privado</h3>
+    <div class="d-flex align-center justify-space-between flex-wrap ga-2 mb-1">
+      <h3 id="ai-draft-title" class="text-h6">Borrador privado</h3>
+      <v-btn v-if="aiDraftBalance28QA && (opened || loadingConversation)"
+        variant="text" size="small" @click="closeChat">Cerrar chat</v-btn>
+    </div>
     <p class="text-body-2 mb-3">
       Conversación simulada con respuestas ficticias. Usa ejemplos de prueba.
       No es terapia ni un servicio de emergencia.
     </p>
+    <TherapyAiDraftBalances v-if="draft?.balances || supportMessage"
+      :balances="draft?.balances" :support-message="supportMessage" />
     <v-alert v-if="notice" type="info" variant="tonal" density="compact" class="mb-3" role="status">
       {{ notice }}
     </v-alert>
@@ -66,8 +72,9 @@
 <script setup>
 import { onBeforeUnmount, onMounted, ref } from "vue";
 import { createOperationId } from "@/services/citaService";
+import TherapyAiDraftBalances from "@/components/Diary/TherapyAiDraftBalances.vue";
 import TherapyAiSummary from "@/components/Diary/TherapyAiSummary.vue";
-import { aiSummary28QA, manageAiDraft28 } from "@/services/therapyDiaryPrivacyService";
+import { aiDraftBalance28QA, aiSummary28QA, manageAiDraft28 } from "@/services/therapyDiaryPrivacyService";
 
 const props = defineProps({ therapyId: { type: String, required: true } });
 const emit = defineEmits(["permission-changed", "summary-saved"]);
@@ -78,8 +85,10 @@ const showSummary = ref(false);
 const summaryAvailable = ref(true);
 const message = ref("");
 const busy = ref("");
+const loadingConversation = ref(false);
 const quiet = ref(false);
 const notice = ref("");
+const supportMessage = ref("");
 const confirmDiscard = ref(false);
 const questions = ["¿Cómo describo un día difícil?", "¿Qué emoción registré hoy?"];
 const formatDate = new Intl.DateTimeFormat("es-PE", {
@@ -93,6 +102,17 @@ function call(action, options) {
   return manageAiDraft28(props.therapyId, action, options);
 }
 
+function resume() {
+  return call("resume", aiDraftBalance28QA ? { withBalances: true } : undefined);
+}
+
+function balanceFeedback(error) {
+  return {
+    lumis_insufficient: "No quedan suficientes Lumis para este mensaje. El diario manual sigue disponible.",
+    lumis_no_grant: "Esta terapia todavía no tiene una recarga de Lumis disponible.",
+  }[error?.details?.reason];
+}
+
 function conceal({ clearMessage = true } = {}) {
   draft.value = null;
   opened.value = false;
@@ -103,6 +123,7 @@ function conceal({ clearMessage = true } = {}) {
 }
 
 function apply(snapshot, show) {
+  supportMessage.value = snapshot.balances?.supportMessage ?? "";
   if (snapshot.state === "active" && snapshot.expiresAtMs <= Date.now()) {
     notice.value = "Este borrador ya venció. Actualiza la vista para continuar.";
     return;
@@ -114,6 +135,7 @@ function apply(snapshot, show) {
     expiryTimer = window.setTimeout(() => {
       ++scope;
       busy.value = "";
+      loadingConversation.value = false;
       quiet.value = false;
       conceal();
       notice.value = "El borrador venció.";
@@ -126,6 +148,7 @@ async function run(label, work, { show = false, background = false, keepNotice =
   if (busy.value || !available.value) return;
   const token = ++scope;
   busy.value = label;
+  loadingConversation.value = show;
   quiet.value = background;
   if (!keepNotice) notice.value = "";
   conceal({ clearMessage: !background });
@@ -138,10 +161,9 @@ async function run(label, work, { show = false, background = false, keepNotice =
   } catch (error) {
     if (token !== scope) return;
     conceal();
-    if (error?.details?.reason === "lumis_insufficient") {
-      notice.value = "No quedan suficientes Lumis para este mensaje. El diario manual sigue disponible.";
-    } else if (error?.details?.reason === "lumis_no_grant") {
-      notice.value = "Esta terapia todavía no tiene una recarga de Lumis disponible.";
+    const feedback = balanceFeedback(error);
+    if (feedback) {
+      notice.value = feedback;
     } else if (["functions/failed-precondition", "functions/not-found"].includes(error?.code)) {
       available.value = false;
     } else if (["functions/permission-denied", "functions/unauthenticated"].includes(error?.code)) {
@@ -155,14 +177,18 @@ async function run(label, work, { show = false, background = false, keepNotice =
       notice.value = "No pudimos confirmar el cambio. Actualiza el borrador para comprobarlo.";
     }
   } finally {
-    if (token === scope) { busy.value = ""; quiet.value = false; }
+    if (token === scope) {
+      busy.value = "";
+      loadingConversation.value = false;
+      quiet.value = false;
+    }
   }
 }
 
 function refresh(show = false, background = false, keepNotice = false) {
   const previous = draft.value;
   return run("Comprobando el borrador…", async () => {
-    const snapshot = await call("resume");
+    const snapshot = await resume();
     if (show && background &&
         (snapshot.draftId !== previous?.draftId || snapshot.version !== previous?.version)) {
       return { snapshot, reveal: false, clearMessage: true,
@@ -176,12 +202,25 @@ function openDraft() {
   return refresh(true);
 }
 
+function closeChat() {
+  ++scope;
+  busy.value = "";
+  loadingConversation.value = false;
+  quiet.value = false;
+  notice.value = "";
+  conceal();
+  refresh(false, true);
+}
+
 function createDraft() {
   if (busy.value || draft.value?.state !== "empty") return;
   const { generation, consentRevision } = draft.value;
-  return run("Creando borrador…", async () => ({
-    snapshot: await call("create", { generation, consentRevision, operationId: createOperationId("ai-draft") }),
-  }), { show: true });
+  return run("Creando borrador…", async () => {
+    const created = await call("create", { generation, consentRevision, operationId: createOperationId("ai-draft") });
+    if (!aiDraftBalance28QA) return { snapshot: created };
+    const snapshot = await resume();
+    return { snapshot, reveal: snapshot.draftId === created.draftId };
+  }, { show: true });
 }
 
 function send() {
@@ -189,9 +228,19 @@ function send() {
   const { draftId, version } = draft.value;
   const text = message.value.trim();
   return run("Guardando el turno…", async () => {
-    const result = await call("append", { draftId, version, text, operationId: createOperationId("ai-turn") });
-    const snapshot = await call("resume");
-    if (result.state === "support") return { snapshot, feedback: result.message };
+    let result;
+    try {
+      result = await call("append", { draftId, version, text, operationId: createOperationId("ai-turn") });
+    } catch (error) {
+      const feedback = aiDraftBalance28QA && balanceFeedback(error);
+      if (!feedback) throw error;
+      const snapshot = await resume();
+      return { snapshot, feedback, reveal: snapshot.draftId === draftId };
+    }
+    const snapshot = await resume();
+    if (result.state === "support" && snapshot.draftId === draftId) {
+      return { snapshot, feedback: result.message };
+    }
     if (result.state !== "saved" || snapshot.draftId !== draftId) {
       return { snapshot, reveal: false, feedback: "La respuesta simulada no se guardó. Comprueba el borrador antes de continuar." };
     }
@@ -204,7 +253,7 @@ function discard() {
   const { draftId, version } = draft.value;
   return run("Descartando borrador…", async () => {
     await call("discard", { draftId, version });
-    return { snapshot: await call("resume"), feedback: "Borrador descartado." };
+    return { snapshot: await resume(), feedback: "Borrador descartado." };
   });
 }
 
@@ -239,6 +288,7 @@ function onVisibility() {
     if (busy.value || opened.value) {
       ++scope;
       busy.value = "";
+      loadingConversation.value = false;
       quiet.value = false;
       conceal();
     }

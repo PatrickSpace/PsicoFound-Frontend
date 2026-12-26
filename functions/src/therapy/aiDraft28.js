@@ -10,7 +10,7 @@ const {
 } = require("./aiConsumer28");
 const {getCrisisResult} = require("../safety/suicideRisk");
 const {localCrisisLumisEnabled} = require("../lumis/usageLedger");
-const {claimDraftLumis28QA} = require("./aiDraftLumis28");
+const {claimDraftLumis28QA, readDraftLumis28QA} = require("./aiDraftLumis28");
 const {draftRef, archiveDraft} = require("./aiDraftStorage28");
 
 const lifetimeMs = 24 * 60 * 60 * 1000;
@@ -23,7 +23,7 @@ const fixedSupport =
   "profesional de salud. Este chat simulado no es terapia ni un canal " +
   "de emergencias y nadie lo supervisa en tiempo real.";
 const fields = {
-  resume: [],
+  resume: ["withBalances"],
   create: ["generation", "consentRevision", "operationId"],
   append: ["draftId", "version", "operationId", "text"],
   discard: ["draftId", "version"],
@@ -53,7 +53,11 @@ function input(data) {
     !["action", "therapyId", ...fields[action]].includes(key))) {
     throw new HttpsError("invalid-argument", "Acción de borrador inválida.");
   }
-  const required = fields[action];
+  if (action === "resume" && data.withBalances !== undefined &&
+      typeof data.withBalances !== "boolean") {
+    throw new HttpsError("invalid-argument", "Consulta de saldo inválida.");
+  }
+  const required = action === "resume" ? [] : fields[action];
   if (required.some((field) => {
     const value = data[field];
     if (["generation", "consentRevision", "version"].includes(field)) {
@@ -233,7 +237,17 @@ async function manageAiDraft28(request, app = getApp(),
       app, request, data.therapyId, async (access) => {
         requireQa(app);
         const snap = await access.tx.get(draftRef(access.db, data.therapyId));
-        return openDraft(access, snap, data, Timestamp.now());
+        const now = Timestamp.now();
+        let balances;
+        if (data.action === "resume" && data.withBalances === true) {
+          const row = snap.data();
+          const draftId = row?.state === "active" &&
+            !inactiveReason(row, access, now) ? row.id : null;
+          balances = await readDraftLumis28QA(access, draftId);
+        }
+        const result = openDraft(access, snap, data, now);
+        if (balances?.crisis) balances.supportMessage = fixedSupport;
+        return balances ? {...result, balances} : result;
       },
   );
 }

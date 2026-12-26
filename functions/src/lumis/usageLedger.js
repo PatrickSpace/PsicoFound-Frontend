@@ -417,4 +417,5 @@ module.exports = {
   reserveLumisUsage, claimLumisUsage, settleLumisUsage,
   settleLumisUsageInTransaction,
   recoverLumisUsage, recoverDueLumisUsage, localCrisisLumisEnabled,
+  CRISIS_BUDGET, validPoolConfiguration,
 };

@@ -209,3 +209,122 @@ test("crisis fallback displays human support without balance or ledger use", asy
     await adminApps.deleteApp(app);
   }
 });
+
+test("chat balances stay separate from free human help and manual diary", async ({ page }) => {
+  test.skip(!enabled || process.env.PLAYWRIGHT_CHAT_BALANCE_QA !== "true");
+  test.setTimeout(100_000);
+  const flag = process.env.VITE_ENABLE_AI_DRAFT_BALANCE_28_QA === "true";
+  const app = await seedPrivacy17();
+  const db = adminFirestore.getFirestore(app);
+  const therapyId = "b-active";
+  const sessionId = "chat-balance-browser-session";
+  const balance = db.doc(`therapy_lumis_qa/${therapyId}`);
+  const requestOptions = [];
+  const button = name => page.getByRole("button", { name, exact: true });
+  const panel = page.getByRole("region", { name: "Lumis de esta conversación" });
+  const messages = page.getByRole("list", { name: "Conversación del borrador" });
+  const call = (action, data = {}) => httpCall("B", "manageAiDraft28", { therapyId, action, ...data });
+  const send = async (text) => {
+    await page.getByRole("textbox", { name: "Mensaje de prueba" }).fill(text);
+    await button("Enviar y guardar en borrador").click();
+  };
+  try {
+    await db.doc(`terapias/${therapyId}`).update({ fechaCreacion: "2026-08-14" });
+    await db.doc(`citas/${sessionId}`).set({
+      pacienteUid: accounts.B.uid, terapiaId: therapyId, estado: "confirmada", paymentStatus: "confirmed",
+    });
+    await applySessionBudget(app, { therapyId, sessionId, kind: "confirmed", confirmationOrder: 1 });
+    await balance.update({ remainingBudgetMicros: 1_000_000 });
+    await httpCall("B", "manageAiContextConsent28", { therapyId, action: "grant", revision: 0, confirm: true });
+    page.on("request", request => {
+      if (request.method() === "POST" && request.url().endsWith("/manageAiDraft28")) {
+        requestOptions.push(request.postDataJSON().data);
+      }
+    });
+    await signIn(page);
+    await chooseDiary(page);
+    await expect(button("Crear borrador")).toBeVisible();
+    if (flag) {
+      await expect(panel).toContainText("50 Lumis · 50%");
+      await expect(panel).toContainText("Hasta 50 Lumis por conversación");
+      await expect(panel).toContainText("Sin deuda ni descuentos al saldo ordinario");
+    } else {
+      await expect(panel).toHaveCount(0);
+      await expect(button("Cerrar chat")).toHaveCount(0);
+    }
+    await button("Crear borrador").click();
+    await send("Mensaje ordinario de QA");
+    await expect(messages.getByText("Mensaje ordinario de QA")).toBeVisible();
+    if (flag) {
+      await expect(panel).toContainText("49 Lumis · 49%");
+      await send("Pienso quitarme la vida");
+      await expect(messages.getByText(/servicios de emergencia de tu localidad/)).toBeVisible();
+      await expect(panel).toContainText("49 Lumis · 49%");
+      await expect(panel).toContainText("49 de 50 Lumis disponibles");
+      const { draftId } = await call("resume");
+      const reserve = balance.collection("crisis").doc(draftId);
+      await balance.update({ remainingBudgetMicros: 0 });
+      await reserve.update({ remainingBudgetMicros: 0 });
+      await button("Cerrar chat").click();
+      await expect(messages).toHaveCount(0);
+      await expect(panel).toContainText("0 Lumis · 0%");
+      await expect(panel).toContainText("0 de 50 Lumis disponibles");
+      await panel.getByText("Opciones de ayuda humana sin saldo", { exact: true }).click();
+      await expect(panel.getByText(/alguien de confianza/)).toBeVisible();
+
+      await button("Retomar borrador").click();
+      await send("Mensaje ordinario sin saldo");
+      await expect(page.getByText(/No quedan suficientes Lumis/)).toBeVisible();
+      await send("Pienso quitarme la vida");
+      await expect(page.getByRole("status").filter({ hasText: "servicios de emergencia de tu localidad" })).toBeVisible();
+      await expect(button("Terminar y preparar ficha")).toBeEnabled();
+      await expect(button("Cerrar chat")).toBeEnabled();
+      expect((await db.collection("lumis_usage_qa").get()).size).toBe(2);
+
+      const reached = latch();
+      const release = latch();
+      const requestPattern = "**/manageAiDraft28";
+      await page.route(requestPattern, async route => {
+        const post = route.request().method() === "POST" && route.request().postDataJSON()?.data;
+        if (post?.action !== "append") return route.continue();
+        const response = await route.fetch();
+        expect(response.ok()).toBe(true);
+        reached.resolve();
+        await release.promise;
+        await route.fulfill({ response });
+      });
+      try {
+        await send("Pienso quitarme la vida");
+        await reached.promise;
+        await button("Cerrar chat").click();
+        await expect(button("Retomar borrador")).toBeVisible();
+      } finally {
+        release.resolve();
+        await page.unrouteAll({ behavior: "wait" });
+      }
+      await expect(messages).toHaveCount(0);
+      await expect(panel).toContainText("0 de 50 Lumis disponibles");
+      await expect(page.getByRole("status").filter({ hasText: "servicios de emergencia de tu localidad" })).toHaveCount(0);
+      await button("Retirar permiso de contexto IA").click();
+      await expect(page.getByText("Contexto IA desactivado", { exact: true })).toBeVisible();
+      await expect(panel).toHaveCount(0);
+      await expect(messages).toHaveCount(0);
+      expect(requestOptions.some(options => options.action === "resume" && options.withBalances === true)).toBe(true);
+    } else {
+      await expect(panel).toHaveCount(0);
+      expect(requestOptions.some(options => Object.hasOwn(options, "withBalances"))).toBe(false);
+    }
+
+    await button("Agregar registro").click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("button", { name: "Triste", exact: true }).click();
+    await dialog.getByRole("textbox", { name: "¿Qué pasó? (opcional)" }).fill("Registro manual sintético");
+    await dialog.getByRole("button", { name: "Guardar registro" }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByText("Registro manual sintético", { exact: true })).toBeVisible();
+    expect((await db.collection("lumis_usage_qa").get()).size).toBe(flag ? 2 : 1);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  } finally {
+    await adminApps.deleteApp(app);
+  }
+});

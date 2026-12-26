@@ -46,6 +46,9 @@ export function manageAiOrientation28(therapyId, action, options = {}) {
 export const aiDraft28QA = aiContext28QA &&
   import.meta.env.VITE_ENABLE_AI_DRAFT_28_QA === "true";
 
+export const aiDraftBalance28QA = aiDraft28QA &&
+  import.meta.env.VITE_ENABLE_AI_DRAFT_BALANCE_28_QA === "true";
+
 export function manageAiDraft28(therapyId, action, options = {}) {
   return callFollowup("manageAiDraft28", { therapyId, action, ...options });
 }

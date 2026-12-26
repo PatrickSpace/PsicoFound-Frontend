@@ -571,3 +571,48 @@ test("crisis flag off leaves the ordinary budget path and creates no crisis reco
     await adminApps.deleteApp(app);
   }
 });
+
+test("only the current authorized draft can opt into separate public balance projections", {
+  skip: !enabled || !metered,
+}, async () => {
+  const app = await seedPrivacy17();
+  const db = adminFirestore.getFirestore(app);
+  const balanceOn = process.env.ENABLE_AI_DRAFT_BALANCE_28_QA === "true";
+  try {
+    await consent("grant", 0);
+    const balance = await grantSession(app, therapyId, "balance-projection-session");
+    await balance.update({ remainingBudgetMicros: 1_000_000, heldBudgetMicros: 200_000 });
+    const start = await open("balance-projection-qa");
+    const scope = { withBalances: true };
+    await deny(draft("resume", scope, "A"));
+    await deny(draft("resume", scope, "C"));
+    await assert.rejects(draft("resume", { withBalances: "true" }), { code: "invalid-argument" });
+    assert.equal((await draft("resume")).balances, undefined);
+    const initial = await draft("resume", scope);
+    if (!balanceOn) {
+      assert.equal(initial.balances, undefined);
+      return;
+    }
+    assert.deepEqual(initial.balances.regular, { status: "available", version: 1, lumis: 40, percent: 40 });
+    if (crisisEnabled) {
+      assert.deepEqual(initial.balances.crisis, { status: "no_grant", maxLumis: 50 });
+      assert.match(initial.balances.supportMessage, /alguien de confianza/);
+      const reserve = balance.collection("crisis").doc(start.draftId);
+      await reserve.set({
+        status: "active", configuration: { currency: "PEN", version: 1, lumis: 50, budgetMicros: 1_000_000 },
+        remainingBudgetMicros: 500_000, heldBudgetMicros: 100_000,
+      });
+      const before = await reserve.get();
+      const next = await draft("resume", scope);
+      assert.deepEqual(next.balances.crisis, { status: "available", maxLumis: 50, lumis: 20 });
+      assert.ok((await reserve.get()).updateTime.isEqual(before.updateTime));
+      assert.equal((await db.collection("lumis_usage_qa").get()).empty, true);
+    } else {
+      assert.equal(initial.balances.crisis, undefined);
+    }
+    await consent("revoke", 1);
+    await deny(draft("resume", scope));
+  } finally {
+    await adminApps.deleteApp(app);
+  }
+});

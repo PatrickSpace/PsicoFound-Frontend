@@ -55,7 +55,7 @@
         :key="`${currentUser?.uid}-${isPsychologistMode}-${selectedDiary.id}`"
         :therapy-id="selectedDiary.id" :professional="isPsychologistMode"
         :refresh-key="aiSharingRefresh" />
-      <TherapyLumisBalance v-if="lumisBalanceQA && isPatientMode && activeTherapy"
+      <TherapyLumisBalance v-if="lumisBalanceQA && !aiDraftBalance28QA && isPatientMode && activeTherapy"
         :key="activeTherapy.id" :therapy-id="activeTherapy.id" />
       <v-btn v-if="manualDiaryQA && isPatientMode && activeTherapy"
         variant="text" class="mb-4" :to="{
@@ -412,7 +412,7 @@ import TherapyAiSharing from "@/components/Diary/TherapyAiSharing.vue";
 import TherapyAiContext from "@/components/Diary/TherapyAiContext.vue";
 import TherapyLumisBalance from "@/components/Diary/TherapyLumisBalance.vue";
 import {
-  aiContext28QA, aiDraft28QA, aiShare28QA, diaryEvolutionQA, manageDiaryEvolution, manualDiaryQA, therapyDiaryPrivacyQA,
+  aiContext28QA, aiDraft28QA, aiDraftBalance28QA, aiShare28QA, diaryEvolutionQA, manageDiaryEvolution, manualDiaryQA, therapyDiaryPrivacyQA,
 } from "@/services/therapyDiaryPrivacyService";
 import TherapySelect from "@/components/Terapias/TherapySelect.vue";
 import { formatTherapyDate } from "@/utils/therapyContext";
