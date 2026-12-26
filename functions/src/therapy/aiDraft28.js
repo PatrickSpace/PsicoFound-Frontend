@@ -1,6 +1,6 @@
 const {randomUUID} = require("node:crypto");
 const {getApp} = require("firebase-admin/app");
-const {getFirestore, Timestamp} = require("firebase-admin/firestore");
+const {Timestamp} = require("firebase-admin/firestore");
 const {HttpsError} = require("firebase-functions/v2/https");
 const {
   localAiContext28Enabled, withAiContextAuthority28QA,
@@ -8,7 +8,7 @@ const {
 const {
   prepareAiConsumption28QA, consumeAiContext28QA, requireActiveAuth,
 } = require("./aiConsumer28");
-const {draftCollection, draftRef, archiveDraft} = require("./aiDraftStorage28");
+const {draftRef, archiveDraft} = require("./aiDraftStorage28");
 
 const lifetimeMs = 24 * 60 * 60 * 1000;
 const maxTurns = 12;
@@ -191,34 +191,4 @@ async function manageAiDraft28(request, app = getApp(),
   );
 }
 
-// Explicit emulator maintenance only. The query and transaction read metadata.
-async function expireAiDrafts28QA(app, {nowMs = Date.now(), limit = 25} = {}) {
-  requireQa(app);
-  if (!Number.isSafeInteger(nowMs) || nowMs < 0 ||
-      !Number.isInteger(limit) || limit < 1 || limit > 25) {
-    throw new TypeError("Invalid QA retention page.");
-  }
-  const db = getFirestore(app);
-  const now = Timestamp.fromMillis(nowMs);
-  const page = await db.collection(draftCollection)
-      .where("expiresAt", "<=", now).orderBy("expiresAt")
-      .select("expiresAt").limit(limit + 1).get();
-  let archived = 0;
-  for (const doc of page.docs.slice(0, limit)) {
-    archived += await db.runTransaction(async (tx) => {
-      const [current] = await tx.getAll(doc.ref, {
-        fieldMask: ["state", "id", "generation", "ownerUid", "version",
-          "createdAt", "expiresAt"],
-      });
-      if (current.get("state") !== "active" ||
-          current.get("expiresAt").toMillis() > nowMs) return 0;
-      archiveDraft(tx, current, "expired", now);
-      return 1;
-    });
-  }
-  return {archived, hasMore: page.size > limit};
-}
-
-module.exports = {
-  localAiDraft28Enabled, manageAiDraft28, expireAiDrafts28QA, inactiveReason,
-};
+module.exports = {localAiDraft28Enabled, manageAiDraft28, inactiveReason};

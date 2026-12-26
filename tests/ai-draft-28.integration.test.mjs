@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { createRequire } from "node:module";
 import { accounts, password, projectId } from "./helpers/followup-fixtures.mjs";
 import { seedPrivacy17 } from "./helpers/privacy17-fixtures.mjs";
@@ -7,7 +9,13 @@ import { adminApps, adminAuth, adminFirestore } from "./helpers/admin-sdk.mjs";
 import { httpCall } from "./helpers/patient-http.mjs";
 
 const require = createRequire(import.meta.url);
-const { expireAiDrafts28QA, manageAiDraft28 } = require("../functions/src/therapy/aiDraft28");
+const { manageAiDraft28 } = require("../functions/src/therapy/aiDraft28");
+const { runAiDraftCleanup28QA } = require("../functions/src/therapy/aiDraftCleanup28");
+const cleanupEnabled = process.env.ENABLE_AI_DRAFT_CLEANUP_28_QA === "true";
+const exec = promisify(execFile);
+const runCli = (enabled) => exec(process.execPath, ["functions/scripts/ai-draft-28-cleanup.js", "--once"], {
+  env: { ...process.env, ENABLE_AI_DRAFT_CLEANUP_28_QA: String(enabled) },
+});
 const enabled = process.env.ENABLE_AI_DRAFT_28_QA === "true";
 const therapyId = "b-active";
 const draft = (action, data = {}, who = "B") =>
@@ -161,13 +169,6 @@ test("revocation and reassignment fence a deferred write and expiry clears text"
     assert.equal((await ref.get()).get("reason"), "expired");
     assert.equal((await ref.get()).get("turns"), undefined);
 
-    const cleanup = await open("expire-draft-qa-2");
-    await draft("append", content(cleanup.draftId));
-    const deadline = (await ref.get()).get("expiresAt").toMillis();
-    assert.deepEqual(await expireAiDrafts28QA(app, { nowMs: deadline - 1, limit: 1 }), { archived: 0, hasMore: false });
-    assert.deepEqual(await expireAiDrafts28QA(app, { nowMs: deadline, limit: 1 }), { archived: 1, hasMore: false });
-    assert.equal((await ref.get()).get("turns"), undefined);
-    assert.equal((await draft("resume")).state, "empty");
   } finally {
     await adminApps.deleteApp(app);
   }
@@ -178,9 +179,113 @@ test("draft flag off leaves consent and the manual diary available", { skip: ena
   try {
     await consent("grant", 0);
     await assert.rejects(draft("resume"), { code: "failed-precondition" });
-    await assert.rejects(expireAiDrafts28QA(app), { code: "failed-precondition" });
+    await assert.rejects(runAiDraftCleanup28QA(app), { code: "failed-precondition" });
     assert.deepEqual((await httpCall("A", "readPrivacyProtectedTherapyPage", { therapyId, kind: "diary" })).items, []);
     await consent("revoke", 1);
+  } finally {
+    await adminApps.deleteApp(app);
+  }
+});
+
+test("periodic cleanup pages by therapy, preserves ownership and confirmed records, and replays safely", {
+  skip: !enabled || !cleanupEnabled,
+}, async () => {
+  const app = await seedPrivacy17();
+  const db = adminFirestore.getFirestore(app);
+  const current = db.doc("therapy_ai_drafts_qa/b-active");
+  const other = db.doc("therapy_ai_drafts_qa/b-old");
+  const timestamp = adminFirestore.Timestamp;
+  const prepare = (action, data) =>
+    httpCall("B", "manageAiSummary28", { therapyId, action, ...data });
+  try {
+    await consent("grant", 0);
+    await consent("grant", 0, "b-old");
+    const first = await open("retention-active-1");
+    const second = await open("retention-other-01", { therapyId: "b-old" });
+    await draft("append", content(first.draftId));
+    await draft("append", { ...content(second.draftId), therapyId: "b-old" });
+    const until = Date.now() + 60_000;
+    await current.update({ expiresAt: timestamp.fromMillis(until) });
+    const previous = await current.get();
+    await assert.rejects(runCli(false), { code: 1 });
+    assert.ok((await current.get()).updateTime.isEqual(previous.updateTime));
+    assert.deepEqual(await runAiDraftCleanup28QA(app, { nowMs: until - 1, limit: 1 }),
+      { scanned: 1, archived: 0, nextCursor: "b-active" });
+
+    await db.doc("terapias/b-old").update({ terapeutaId: "therapist-d" });
+    const page = await runAiDraftCleanup28QA(app, { nowMs: until, limit: 1 });
+    assert.deepEqual(page, { scanned: 1, archived: 1, nextCursor: "b-active" });
+    assert.equal((await current.get()).get("reason"), "expired");
+    assert.equal((await other.get()).get("state"), "active");
+    const rest = await runAiDraftCleanup28QA(app, { nowMs: until, cursor: page.nextCursor, limit: 1 });
+    assert.deepEqual(rest, { scanned: 1, archived: 1, nextCursor: null });
+    const archived = await other.get();
+    assert.equal(archived.get("reason"), "authority_changed");
+    assert.equal(archived.get("ownerUid"), accounts.B.uid);
+    assert.equal(archived.get("id"), second.draftId);
+    assert.equal(archived.get("turns"), undefined);
+    assert.equal(archived.get("summaryPreview"), undefined);
+    assert.deepEqual(await runAiDraftCleanup28QA(app), { scanned: 0, archived: 0, nextCursor: null });
+    assert.ok((await other.get()).updateTime.isEqual(archived.updateTime));
+
+    const audit = current.collection("retention").doc(first.draftId);
+    const confirmable = await open("retention-confirm");
+    assert.deepEqual(Object.keys((await audit.get()).data()).sort(),
+      ["archivedAt", "generation", "reason", "version"]);
+    assert.equal((await audit.get()).get("reason"), "expired");
+    await draft("append", content(confirmable.draftId));
+    const ids = { draftId: confirmable.draftId, draftVersion: 1 };
+    const preview = await prepare("prepare", ids);
+    const edited = await prepare("edit", {
+      ...ids, previewId: preview.previewId, revision: preview.revision,
+      operationId: "retention-edit-01", emotion: "Calma", intensity: 4, notes: "Ficha sintética",
+    });
+    const [saved] = await Promise.all([
+      prepare("confirm", {
+        ...ids, previewId: edited.previewId, revision: edited.revision,
+        operationId: "retention-save-01", confirm: true,
+      }),
+      runAiDraftCleanup28QA(app),
+    ]);
+    const savedRefs = [db.doc(`therapy_ai_summaries_qa/${saved.summaryId}`),
+      db.doc(`therapy_ai_conversations_qa/${saved.summaryId}`)];
+    const snapshots = await db.getAll(...savedRefs);
+    assert.ok(snapshots.every(snapshot => snapshot.exists));
+
+    const expiring = await open("retention-resume-01");
+    await draft("append", content(expiring.draftId));
+    await current.update({ expiresAt: timestamp.fromMillis(Date.now() - 1) });
+    const [resumed] = await Promise.all([
+      draft("resume"),
+      runAiDraftCleanup28QA(app),
+      runAiDraftCleanup28QA(app),
+    ]);
+    assert.equal(resumed.state, "empty");
+    assert.equal((await current.get()).get("reason"), "expired");
+    assert.equal((await current.get()).get("turns"), undefined);
+
+    const revoked = await open("retention-revoke-01");
+    await draft("append", content(revoked.draftId));
+    await Promise.all([consent("revoke", 1), runAiDraftCleanup28QA(app)]);
+    assert.equal((await current.get()).get("reason"), "consent_changed");
+    await consent("grant", 2);
+    assert.equal((await draft("resume")).state, "empty");
+
+    const pending = await open("retention-cli-01");
+    await draft("append", content(pending.draftId));
+    await current.update({ expiresAt: timestamp.fromMillis(Date.now() - 1) });
+    await db.doc("runtime_controls/privacy_17").update({ enabled: false });
+    const suspended = await current.get();
+    assert.deepEqual(await runAiDraftCleanup28QA(app), { scanned: 1, archived: 0, nextCursor: null });
+    assert.ok((await current.get()).updateTime.isEqual(suspended.updateTime));
+    await db.doc("runtime_controls/privacy_17").update({ enabled: true });
+    assert.deepEqual(JSON.parse((await runCli(true)).stdout), { scanned: 1, archived: 1, more: false });
+    assert.deepEqual(JSON.parse((await runCli(true)).stdout), { scanned: 0, archived: 0, more: false });
+    const traces = (await current.collection("retention").get()).docs.map(doc => doc.id);
+    assert.ok(traces.includes(first.draftId) && traces.includes(pending.draftId));
+    assert.ok(traces.every(id => [first.draftId, expiring.draftId, pending.draftId].includes(id)));
+    const finalSnapshots = await db.getAll(...savedRefs);
+    assert.ok(finalSnapshots.every((row, i) => row.updateTime.isEqual(snapshots[i].updateTime)));
   } finally {
     await adminApps.deleteApp(app);
   }

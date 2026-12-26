@@ -57,6 +57,10 @@ async function therapyAccess(db, tx, request, therapyId, role) {
   if (!await manualDiaryEnabled(db, tx)) {
     throw new HttpsError("failed-precondition", "Privacidad QA inactiva.");
   }
+  return storedTherapyAccess(db, tx, therapyId, request.auth.uid, role);
+}
+
+async function storedTherapyAccess(db, tx, therapyId, uid, role) {
   const [therapyDoc] = await tx.getAll(db.doc(`terapias/${therapyId}`), {
     fieldMask: ["estado", "pacienteUid", "terapeutaId", "initialAppointmentId"],
   });
@@ -64,7 +68,7 @@ async function therapyAccess(db, tx, request, therapyId, role) {
     therapyDoc.data() || {};
   if (estado !== "activo" || !resourceId(pacienteUid) ||
       !resourceId(terapeutaId) ||
-      (role === "patient" && request.auth.uid !== pacienteUid)) throw denied();
+      (role === "patient" && uid !== pacienteUid)) throw denied();
   const [patient, therapist, patientPrivacy, professionalPrivacy, block] =
     await tx.getAll(
         db.doc(`users/${pacienteUid}`), db.doc(`therapists/${terapeutaId}`),
@@ -74,7 +78,7 @@ async function therapyAccess(db, tx, request, therapyId, role) {
     );
   const professionalUid = therapist.get("uid");
   if (!resourceId(professionalUid) || therapist.get("activo") === false ||
-      (role === "psychologist" && request.auth.uid !== professionalUid) ||
+      (role === "psychologist" && uid !== professionalUid) ||
       block.get("blocked") === true || !patient.exists ||
       (patientPrivacy.exists && patientPrivacy.get("status") !== "active") ||
       (professionalPrivacy.exists &&
@@ -197,6 +201,24 @@ async function allowedContext(db, tx, request, therapyId) {
   const consent = (await tx.get(consentRef(db, therapyId))).data();
   if (!allowedConsent(consent, ctx)) throw denied();
   return {ctx, revision: consent.revision};
+}
+
+// Retention checks stored authority without authenticating as the owner.
+async function currentDraftAuthority28QA(db, tx, therapyId, row) {
+  if (!resourceId(therapyId)) return false;
+  try {
+    const ctx = await storedTherapyAccess(
+        db, tx, therapyId, row.ownerUid, "patient",
+    );
+    const consent = (await tx.get(consentRef(db, therapyId))).data();
+    return ctx.accessVersion === row.accessVersion &&
+      allowedConsent(consent, ctx) && consent.revision === row.consentRevision;
+  } catch (error) {
+    if (error instanceof HttpsError && error.code === "permission-denied") {
+      return false;
+    }
+    throw error;
+  }
 }
 
 // Internal QA authority only. A prepared request carries no clinical content.
@@ -354,7 +376,7 @@ async function withAiRecordAuthority28QA(app, request, therapyId, role, work) {
 
 module.exports = {
   withAiRecordAuthority28QA, projectAiContextForUse28QA,
-  localAiContext28Enabled,
+  localAiContext28Enabled, currentDraftAuthority28QA,
   manageAiContextConsent28, manageAiOrientation28,
   prepareAiContext28QA, readAiContextForUse28QA, withAiContextAuthority28QA,
 };
