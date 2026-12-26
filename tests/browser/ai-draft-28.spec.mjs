@@ -179,3 +179,33 @@ test("Lumis exhaustion keeps the manual diary available", async ({ page }) => {
     await adminApps.deleteApp(app);
   }
 });
+
+test("crisis fallback displays human support without balance or ledger use", async ({ page }) => {
+  test.skip(!enabled || process.env.ENABLE_AI_DRAFT_CRISIS_28_QA !== "true");
+  const app = await seedPrivacy17();
+  const db = adminFirestore.getFirestore(app);
+  const therapyId = "b-active";
+  const crisisText = "Pienso quitarme la vida";
+  try {
+    await db.doc(`terapias/${therapyId}`).update({ fechaCreacion: "2026-08-14" });
+    await httpCall("B", "manageAiContextConsent28", { therapyId, action: "grant", revision: 0, confirm: true });
+    const call = (action, data = {}) => httpCall("B", "manageAiDraft28", { therapyId, action, ...data });
+    const { generation, consentRevision } = await call("resume");
+    const { draftId } = await call("create", { generation, consentRevision, operationId: "crisis-browser-open" });
+    expect((await call("append", {
+      draftId, version: 0, text: crisisText, operationId: "crisis-browser-first",
+    })).state).toBe("saved");
+    await db.doc(`therapy_lumis_qa/${therapyId}/crisis/${draftId}`).update({ remainingBudgetMicros: 0 });
+    await signIn(page);
+    await chooseDiary(page);
+    await page.getByRole("button", { name: "Retomar borrador", exact: true }).click();
+    await page.getByRole("textbox", { name: "Mensaje de prueba" }).fill(crisisText);
+    await page.getByRole("button", { name: "Enviar y guardar en borrador", exact: true }).click();
+    await expect(page.getByRole("status").filter({ hasText: "servicios de emergencia de tu localidad" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Agregar registro", exact: true })).toBeEnabled();
+    expect((await db.collection("lumis_usage_qa").get()).size).toBe(1);
+    expect((await call("resume")).turns).toHaveLength(1);
+  } finally {
+    await adminApps.deleteApp(app);
+  }
+});

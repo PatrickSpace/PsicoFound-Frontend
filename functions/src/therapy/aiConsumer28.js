@@ -52,7 +52,7 @@ async function prepareAiConsumption28QA(app, request, therapyId) {
 
 async function consumeAiContext28QA(app, request, handle,
     {waitForResponse = () => {}, beforeContext, onFixtureUse, commit,
-      prompt} = {}) {
+      prompt, fixtureReply} = {}) {
   requireEmulatorConsumer();
   const operation = pending.get(handle);
   if (!operation || operation.app !== app ||
@@ -65,7 +65,9 @@ async function consumeAiContext28QA(app, request, handle,
   const candidate = await projectAiContextForUse28QA(
       app, request, operation.ticket, (context, sourceVersion) => {
         requireEmulatorConsumer();
-        return fakeAnswer(context, sourceVersion, prompt);
+        return fixtureReply ? {
+          digest: contextDigest(context, sourceVersion), answer: fixtureReply,
+        } : fakeAnswer(context, sourceVersion, prompt);
       }, {beforeContext},
   );
   onFixtureUse?.(candidate.answer);

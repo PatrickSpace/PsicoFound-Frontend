@@ -191,6 +191,7 @@ function send() {
   return run("Guardando el turno…", async () => {
     const result = await call("append", { draftId, version, text, operationId: createOperationId("ai-turn") });
     const snapshot = await call("resume");
+    if (result.state === "support") return { snapshot, feedback: result.message };
     if (result.state !== "saved" || snapshot.draftId !== draftId) {
       return { snapshot, reveal: false, feedback: "La respuesta simulada no se guardó. Comprueba el borrador antes de continuar." };
     }

@@ -17,21 +17,23 @@ function unavailable() {
       {reason: "lumis_no_grant"});
 }
 
-async function claimDraftLumis28QA(app, uid, data) {
+async function claimDraftLumis28QA(app, uid, data, fixtureReply) {
   if (!localLumisEnabled() ||
       app.options.projectId !== process.env.GCLOUD_PROJECT) throw unavailable();
   const {therapyId, draftId, version} = data;
+  const crisis = typeof fixtureReply === "string";
+  const outputLimit = crisis ?
+    Buffer.byteLength(fixtureReply) : maxOutputTokens;
   const operationId = createHash("sha256").update(JSON.stringify([
-    "draft-lumis-28-v1", uid, therapyId, draftId, version, data.operationId,
+    "draft-lumis-28-v1", uid, therapyId, draftId, version,
+    crisis ? "crisis" : data.operationId,
   ])).digest("hex");
   const db = getFirestore(app);
-  const [balance, prior] = await db.getAll(db.doc(
-      `therapy_lumis_qa/${therapyId}`,
-  ), db.doc(`lumis_usage_qa/${operationId}`));
-  const sessionId = prior.exists ? prior.get("sessionId") :
-    balance.get("sessionId");
+  const prior = await db.doc(`lumis_usage_qa/${operationId}`).get();
+  const sessionId = crisis ? draftId : prior.exists ? prior.get("sessionId") :
+    (await db.doc(`therapy_lumis_qa/${therapyId}`).get()).get("sessionId");
   if (!validId(sessionId)) throw unavailable();
-  const scope = {uid, therapyId, sessionId, operationId};
+  const scope = {uid, therapyId, sessionId, operationId, crisis};
   if (prior.exists) {
     await recoverLumisUsage(app, scope);
     return null;
@@ -41,7 +43,7 @@ async function claimDraftLumis28QA(app, uid, data) {
   // and bytes of the prompt. The local adapter has a bounded response.
   const inputTokens = cachedPrefix + 4 + Buffer.byteLength(data.text);
   const estimate = {input: inputTokens, cachedInput: 0,
-    output: maxOutputTokens, reasoning: maxOutputTokens};
+    output: outputLimit, reasoning: outputLimit};
   const reserved = await reserveLumisUsage(app, scope, estimate);
   if (reserved.status === "insufficient") {
     throw new HttpsError("resource-exhausted",
@@ -51,7 +53,7 @@ async function claimDraftLumis28QA(app, uid, data) {
   if (reserved.status === "unavailable") throw unavailable();
   if (!reserved.created) return null;
   const claim = await claimLumisUsage(app, scope, {
-    provider, inputTokens, maxOutputTokens,
+    provider, inputTokens, maxOutputTokens: outputLimit,
   });
   if (!claim.claimed) throw unavailable();
 

@@ -8,11 +8,20 @@ const {
 const {
   prepareAiConsumption28QA, consumeAiContext28QA, requireActiveAuth,
 } = require("./aiConsumer28");
+const {getCrisisResult} = require("../safety/suicideRisk");
+const {localCrisisLumisEnabled} = require("../lumis/usageLedger");
 const {claimDraftLumis28QA} = require("./aiDraftLumis28");
 const {draftRef, archiveDraft} = require("./aiDraftStorage28");
 
 const lifetimeMs = 24 * 60 * 60 * 1000;
 const maxTurns = 12;
+const fixedSupport =
+  "Siento que estés pasando por un momento tan difícil. Si estás en " +
+  "peligro inmediato, contacta a los servicios de emergencia de tu " +
+  "localidad o acude al centro de salud más cercano. Si puedes, pide " +
+  "a alguien de confianza que te acompañe y busca apoyo de un " +
+  "profesional de salud. Este chat simulado no es terapia ni un canal " +
+  "de emergencias y nadie lo supervisa en tiempo real.";
 const fields = {
   resume: [],
   create: ["generation", "consentRevision", "operationId"],
@@ -118,7 +127,7 @@ function openDraft(access, snapshot, data, now) {
   return present(next);
 }
 
-async function checkTurn(access, data) {
+async function checkTurn(access, data, support = false) {
   const ref = draftRef(access.db, access.ctx.therapyId);
   const snapshot = await access.tx.get(ref);
   const row = snapshot.data();
@@ -135,7 +144,7 @@ async function checkTurn(access, data) {
     return {receipt: {draftId: row.id, version: index + 1}};
   }
   if (row.version !== data.version) throw changed();
-  if (row.turns.length >= maxTurns) {
+  if (!support && row.turns.length >= maxTurns) {
     throw new HttpsError("resource-exhausted", "Borrador completo.");
   }
   return {snapshot, row, now};
@@ -143,22 +152,43 @@ async function checkTurn(access, data) {
 
 async function appendTurn(app, request, data,
     {waitForResponse, beforeFixture}) {
+  const support = process.env.ENABLE_AI_DRAFT_CRISIS_28_QA === "true" &&
+    Boolean(getCrisisResult(data.text));
+  const fallback = () => withAiContextAuthority28QA(
+      app, request, data.therapyId, async (access) => {
+        requireQa(app);
+        await checkTurn(access, data, true);
+        return {state: "support", message: fixedSupport};
+      },
+  );
   const preflight = await withAiContextAuthority28QA(
       app, request, data.therapyId, (access) => {
         requireQa(app);
-        return checkTurn(access, data);
+        return checkTurn(access, data, support);
       },
   );
   if (preflight.receipt) return {state: "saved", ...preflight.receipt};
+  if (support && (!localCrisisLumisEnabled() ||
+      preflight.row.turns.length >= maxTurns)) return fallback();
   const handle = await prepareAiConsumption28QA(app, request, data.therapyId);
   const metered = process.env.ENABLE_AI_DRAFT_LUMIS_28_QA === "true";
-  const usage = metered ?
-    await claimDraftLumis28QA(app, request.auth.uid, data) : null;
-  if (metered && !usage) return {state: "discarded"};
+  let usage;
+  if (metered) {
+    try {
+      usage = await claimDraftLumis28QA(
+          app, request.auth.uid, data, support ? fixedSupport : undefined,
+      );
+    } catch (error) {
+      if (!support) throw error;
+      return fallback();
+    }
+    if (!usage) return support ? fallback() : {state: "discarded"};
+  }
   try {
     if (usage) await beforeFixture?.();
     const result = await consumeAiContext28QA(app, request, handle, {
       waitForResponse, prompt: data.text, onFixtureUse: usage?.record,
+      fixtureReply: support ? fixedSupport : undefined,
       beforeContext: async (access) => {
         requireQa(app);
         await checkTurn(access, data);

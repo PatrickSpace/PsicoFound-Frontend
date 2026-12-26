@@ -14,6 +14,8 @@ const { runAiDraftCleanup28QA } = require("../functions/src/therapy/aiDraftClean
 const { applySessionBudget } = require("../functions/src/lumis/sessionBudget");
 const { recoverDueLumisUsage } = require("../functions/src/lumis/usageLedger");
 const metered = process.env.ENABLE_AI_DRAFT_LUMIS_28_QA === "true";
+const crisisEnabled = process.env.ENABLE_AI_DRAFT_CRISIS_28_QA === "true";
+const crisisText = "Pienso quitarme la vida";
 const cleanupEnabled = process.env.ENABLE_AI_DRAFT_CLEANUP_28_QA === "true";
 const exec = promisify(execFile);
 const runCli = (enabled) => exec(process.execPath, ["functions/scripts/ai-draft-28-cleanup.js", "--once"], {
@@ -430,6 +432,141 @@ test("metered chat reconciles delayed evidence without charging after revocation
       row.status === "failed" && row.actualMicros === 0 && row.chargedMicros === 0));
     assert.equal((await balance.get()).get("heldBudgetMicros"), 0);
     assert.equal((await balance.get()).get("remainingBudgetMicros"), 2_000_000);
+  } finally {
+    await adminApps.deleteApp(app);
+  }
+});
+
+test("crisis assistance uses a single free pool per conversation and falls back without writes when exhausted", {
+  skip: !enabled || !metered || !crisisEnabled,
+}, async () => {
+  const app = await seedPrivacy17();
+  const db = adminFirestore.getFirestore(app);
+  const usage = db.collection("lumis_usage_qa");
+  const reports = db.collection("lumis_31_qa_events");
+  const regular = db.doc(`therapy_lumis_qa/${therapyId}`);
+  const pool = (id, path = therapyId) => db.doc(`therapy_lumis_qa/${path}/crisis/${id}`);
+  try {
+    await consent("grant", 0);
+    await consent("grant", 0, "b-old");
+    const first = await open("crisis-pool-start");
+    const event = content(first.draftId, 0, "free-support-01", crisisText);
+    await deny(draft("append", event, "C"));
+    await assert.rejects(draft("append", { ...event, crisis: true }), { code: "invalid-argument" });
+    assert.equal((await regular.get()).exists, false);
+    const replies = await Promise.all([draft("append", event), draft("append", event)]);
+    assert.ok(replies.some(reply => reply.state === "saved"));
+    assert.equal((await draft("append", event)).state, "saved");
+    const turn = (await draft("resume")).turns[0];
+    assert.match(turn.answer, /servicios de emergencia/);
+    assert.match(turn.answer, /alguien de confianza/);
+    const initial = await pool(first.draftId).get();
+    assert.equal(initial.get("configuration.lumis"), 50);
+    assert.equal(initial.get("configuration.budgetMicros"), 1_000_000);
+    assert.ok(initial.get("remainingBudgetMicros") < 1_000_000);
+    assert.equal(initial.get("heldBudgetMicros"), 0);
+    assert.equal((await regular.get()).exists, false);
+    const [row] = (await usage.get()).docs;
+    assert.equal((await usage.get()).size, 1);
+    assert.equal(row.get("crisis"), true);
+    assert.equal(row.get("chargedMicros"), 0);
+    assert.ok(row.get("actualMicros") > 0);
+    assert.equal(row.get("actualMicros"), row.get("crisisSpentMicros"));
+    if (process.env.ENABLE_LUMIS_31_REPORT_QA === "true") {
+      const [report] = (await reports.get()).docs;
+      assert.equal((await reports.get()).size, 1);
+      assert.equal(report.get("crisis"), true);
+      assert.equal(report.get("patientDebitPenMicros"), 0);
+      assert.equal(report.get("observedPenMicros"), row.get("actualMicros"));
+      assert.equal(JSON.stringify(report.data()).includes(crisisText), false);
+      assert.equal(report.get("therapyId"), undefined);
+    }
+
+    await grantSession(app, therapyId, "crisis-regular-session");
+    await regular.update({ remainingBudgetMicros: 0 });
+    await assert.rejects(draft("append", content(first.draftId, 1, "regular-exhausted-01")), {
+      code: "resource-exhausted",
+    });
+    const second = await draft("append", content(first.draftId, 1, "free-support-02", crisisText));
+    assert.equal(second.state, "saved");
+    assert.equal((await regular.get()).get("remainingBudgetMicros"), 0);
+    assert.equal((await regular.collection("crisis").get()).size, 1);
+
+    await pool(first.draftId).update({ remainingBudgetMicros: 0 });
+    const exhausted = await pool(first.draftId).get();
+    const before = (await usage.get()).size;
+    const fallback = await draft("append", content(first.draftId, 2, "free-fixed-qa1", crisisText));
+    assert.deepEqual(fallback, { state: "support", message: turn.answer });
+    assert.equal((await usage.get()).size, before);
+    assert.ok((await pool(first.draftId).get()).updateTime.isEqual(exhausted.updateTime));
+    assert.equal((await draft("resume")).turns.length, 2);
+
+    const other = await open("crisis-other-start", { therapyId: "b-old" });
+    assert.equal((await draft("append", {
+      ...content(other.draftId, 0, "other-free-support", crisisText), therapyId: "b-old",
+    })).state, "saved");
+    assert.equal((await pool(first.draftId, "b-old").get()).exists, false);
+    assert.equal((await pool(other.draftId, "b-old").get()).get("configuration.lumis"), 50);
+    await draft("discard", { draftId: first.draftId, version: 2 });
+    const replacement = await open("crisis-restart-qa");
+    assert.equal((await draft("append", content(replacement.draftId, 0, "new-free-support", crisisText))).state, "saved");
+    assert.equal((await pool(first.draftId).get()).get("remainingBudgetMicros"), 0);
+    assert.ok((await pool(replacement.draftId).get()).get("remainingBudgetMicros") > 0);
+    assert.equal((await regular.get()).get("remainingBudgetMicros"), 0);
+  } finally {
+    await adminApps.deleteApp(app);
+  }
+});
+
+test("revoking consent discards a late crisis result and preserves observed cost without patient debit", {
+  skip: !enabled || !metered || !crisisEnabled,
+}, async () => {
+  const app = await seedPrivacy17();
+  const db = adminFirestore.getFirestore(app);
+  const { auth } = await credentials(app, "B");
+  try {
+    await consent("grant", 0);
+    const start = await open("crisis-revoke-start");
+    const regular = await grantSession(app, therapyId, "crisis-regular-session");
+    const pending = await pauseTurn(app, auth, content(start.draftId, 0, "free-revoke-qa1", crisisText));
+    try {
+      const [flight] = (await db.collection("lumis_usage_qa").get()).docs;
+      const recovered = await recoverDueLumisUsage(app, flight.get("crisisRecoveryAtMs"));
+      assert.deepEqual(recovered, [{ operationId: flight.id, status: "billing_unknown" }]);
+      await consent("revoke", 1);
+    } finally { pending.release(); }
+    assert.deepEqual(await pending.result, { state: "discarded" });
+    await deny(draft("resume"));
+    const [op] = (await db.collection("lumis_usage_qa").get()).docs;
+    assert.equal(op.get("status"), "closed");
+    assert.equal(op.get("crisis"), true);
+    assert.ok(op.get("actualMicros") > 0);
+    assert.equal(op.get("chargedMicros"), 0);
+    assert.equal((await regular.get()).get("remainingBudgetMicros"), 2_000_000);
+    assert.equal((await regular.collection("crisis").doc(start.draftId).get()).get("heldBudgetMicros"), 0);
+    await consent("grant", 2);
+    assert.equal((await draft("resume")).state, "empty");
+  } finally {
+    await adminApps.deleteApp(app);
+  }
+});
+
+test("crisis flag off leaves the ordinary budget path and creates no crisis records", {
+  skip: !enabled || !metered || crisisEnabled,
+}, async () => {
+  const app = await seedPrivacy17();
+  const db = adminFirestore.getFirestore(app);
+  try {
+    await consent("grant", 0);
+    const first = await open("crisis-disabled-qa");
+    const balance = await grantSession(app, therapyId, "crisis-disabled-session");
+    await balance.update({ remainingBudgetMicros: 0 });
+    await assert.rejects(draft("append", content(first.draftId, 0, "flag-off-crisis", crisisText)), {
+      code: "resource-exhausted",
+    });
+    assert.equal((await db.collection("lumis_usage_qa").get()).empty, true);
+    assert.equal((await balance.collection("crisis").get()).empty, true);
+    assert.equal((await db.collection("lumis_31_qa_events").get()).empty, true);
   } finally {
     await adminApps.deleteApp(app);
   }
