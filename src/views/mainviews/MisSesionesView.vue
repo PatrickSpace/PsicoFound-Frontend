@@ -90,9 +90,10 @@
         @reschedule="openRescheduleDialog(nextAppointment)"
         @cancel="openCancelDialog(nextAppointment)"
       >
-        <template v-if="canCheckPresence(nextAppointment)" #presence>
-          <v-card-actions class="px-4 pb-4">
-            <v-btn color="secondary" variant="tonal" @click="openPresence(nextAppointment)">Presencia</v-btn>
+        <template v-if="canCheckPresence(nextAppointment) || canCheckClosure(nextAppointment)" #presence>
+          <v-card-actions class="px-4 pb-4 flex-wrap">
+            <v-btn v-if="canCheckPresence(nextAppointment)" color="secondary" variant="tonal" @click="openPresence(nextAppointment)">Presencia</v-btn>
+            <v-btn v-if="canCheckClosure(nextAppointment)" color="secondary" variant="tonal" @click="openClosure(nextAppointment)">Cierre de sesión</v-btn>
           </v-card-actions>
         </template>
       </NextAppointmentCard>
@@ -101,9 +102,14 @@
         <h2 class="text-h6 mb-3">Citas pendientes de resolver</h2>
         <v-alert type="warning" variant="tonal" class="mb-4">
           Estas citas tienen un horario pasado o por revisar y siguen abiertas.
-          Reprográmalas o cancélalas explícitamente antes de reservar otra cita
-          en el mismo proceso o cambiar el estado de la terapia.
-          Si la sesión sí ocurrió, contacta a tu profesional para que la registre.
+          <template v-if="appointmentClosureQA">
+            Consulta Cierre de sesión antes de reprogramar, cancelar o reservar otra cita para la misma terapia.
+          </template>
+          <template v-else>
+            Reprográmalas o cancélalas explícitamente antes de reservar otra cita
+            en el mismo proceso o cambiar el estado de la terapia.
+            Si la sesión sí ocurrió, contacta a tu profesional para que la registre.
+          </template>
         </v-alert>
         <NextAppointmentCard
           v-for="appointment in unresolvedAppointments"
@@ -116,9 +122,10 @@
           @reschedule="openRescheduleDialog(appointment)"
           @cancel="openCancelDialog(appointment)"
         >
-          <template v-if="canCheckPresence(appointment)" #presence>
-            <v-card-actions class="px-4 pb-4">
-              <v-btn color="secondary" variant="tonal" @click="openPresence(appointment)">Presencia</v-btn>
+          <template v-if="canCheckPresence(appointment) || canCheckClosure(appointment)" #presence>
+            <v-card-actions class="px-4 pb-4 flex-wrap">
+              <v-btn v-if="canCheckPresence(appointment)" color="secondary" variant="tonal" @click="openPresence(appointment)">Presencia</v-btn>
+              <v-btn v-if="canCheckClosure(appointment)" color="secondary" variant="tonal" @click="openClosure(appointment)">Cierre de sesión</v-btn>
             </v-card-actions>
           </template>
         </NextAppointmentCard>
@@ -201,7 +208,18 @@
           <v-divider class="mb-4" />
           <TherapyAppointmentsTable
             :appointments="selectedTherapy.citas || []"
-          />
+          >
+            <template v-if="appointmentClosureQA" #appointment-action="{ appointment }">
+              <v-btn
+                v-if="appointment.estado === 'realizada' &&
+                  selectedTherapy.citas?.some(cita => cita.citaId === appointment.citaId)"
+                class="ml-1"
+                variant="text"
+                size="small"
+                @click="openClosure(appointment)"
+              >Cierre de sesión</v-btn>
+            </template>
+          </TherapyAppointmentsTable>
         </v-card-text>
       </v-card>
 
@@ -211,6 +229,12 @@
         v-if="appointmentPresenceQA"
         v-model="presenceDialog"
         :appointment="presenceAppointment"
+        mode="patient"
+      />
+      <AppointmentClosureDialog
+        v-if="appointmentClosureQA"
+        v-model="closureDialog"
+        :appointment="closureAppointment"
         mode="patient"
       />
       <CitaDialog
@@ -273,6 +297,8 @@ import LayoutDefault from "@/components/Layout/Layoutmain.vue";
 import CitaDialog from "@/components/Terapias/CitaDialog.vue";
 import NextAppointmentCard from "@/components/Terapias/NextAppointmentCard.vue";
 import AppointmentPresenceDialog from "@/components/Terapias/AppointmentPresenceDialog.vue";
+import AppointmentClosureDialog from "@/components/Terapias/AppointmentClosureDialog.vue";
+import { appointmentClosureQA } from "@/services/appointmentClosureService";
 import TherapyAppointmentsTable from "@/components/Terapias/TherapyAppointmentsTable.vue";
 import PatientPaymentsCard from "@/components/Payments/PatientPaymentsCard.vue";
 import { useAuthStore } from "@/store/auth";
@@ -307,7 +333,7 @@ const scopedTherapies = computed(() => requestedTherapyId.value
 const selectedTherapy = computed(() => requestedTherapyId.value ? scopedTherapies.value[0] : activeTherapy.value);
 const historyRoute = computed(() => requestedTherapyId.value
   ? { path: "/historial", query: { contextMode: "patient", therapyId: requestedTherapyId.value } } : "/historial");
-const openAppointments = computed(() => scopedTherapies.value
+const scopedAppointments = computed(() => scopedTherapies.value
     .flatMap((therapy) =>
       (Array.isArray(therapy.citas) ? therapy.citas : []).map(
         (appointment) => ({
@@ -317,7 +343,8 @@ const openAppointments = computed(() => scopedTherapies.value
           terapeutaNombre: therapy.terapeutaNombre,
         })
       )
-    )
+    ));
+const openAppointments = computed(() => scopedAppointments.value
     .filter((appointment) => {
       const status = (appointment?.estado || "").toString().trim().toLowerCase();
       return status === "pendiente" || status === "confirmada";
@@ -335,6 +362,19 @@ const presenceAppointment = computed(() => openAppointments.value.find(
 function openPresence(appointment) {
   presenceId.value = appointment.citaId;
   presenceDialog.value = true;
+}
+const closureDialog = ref(false);
+const closureId = ref("");
+function canCheckClosure(appointment) {
+  return appointmentClosureQA && appointment.citaId &&
+    ["confirmada", "realizada"].includes(appointment.estado);
+}
+const closureAppointment = computed(() => scopedAppointments.value.find(
+  appointment => appointment.citaId === closureId.value && canCheckClosure(appointment)
+));
+function openClosure(appointment) {
+  closureId.value = appointment.citaId;
+  closureDialog.value = true;
 }
 const nextAppointment = computed(() => openAppointments.value.find(
   (appointment) => appointmentStart(appointment) > now.value

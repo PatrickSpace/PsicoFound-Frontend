@@ -204,6 +204,9 @@
                     @click="openPresence(item)"
                   >Presencia</v-btn>
                 </div>
+                <div v-if="canCheckClosure(item)" class="mt-1">
+                  <v-btn color="secondary" variant="tonal" size="small" @click="openClosure(item)">Cierre de sesión</v-btn>
+                </div>
               </template>
 
               <template #item.meetingUrl="{ item }">
@@ -270,7 +273,7 @@
                       </v-btn>
                     </template>
                   </v-tooltip>
-                  <v-tooltip text="Marcar sesión como realizada">
+                  <v-tooltip v-if="!appointmentClosureQA" text="Marcar sesión como realizada">
                     <template #activator="{ props: tooltipProps }">
                       <v-btn
                         v-bind="tooltipProps"
@@ -323,6 +326,12 @@
         v-if="appointmentPresenceQA"
         v-model="presenceDialog"
         :appointment="presenceAppointment"
+        mode="psychologist"
+      />
+      <AppointmentClosureDialog
+        v-if="appointmentClosureQA"
+        v-model="closureDialog"
+        :appointment="closureAppointment"
         mode="psychologist"
       />
       <CitaDialog
@@ -514,6 +523,8 @@ import { storeToRefs } from "pinia";
 import LayoutDefault from "@/components/Layout/Layoutmain.vue";
 import CitaDialog from "@/components/Terapias/CitaDialog.vue";
 import AppointmentPresenceDialog from "@/components/Terapias/AppointmentPresenceDialog.vue";
+import AppointmentClosureDialog from "@/components/Terapias/AppointmentClosureDialog.vue";
+import { appointmentClosureQA } from "@/services/appointmentClosureService";
 import ProfessionalSetupCard from "@/components/onboarding/ProfessionalSetupCard.vue";
 import { useAppContextStore } from "@/store/appContext";
 import { useAuthStore } from "@/store/auth";
@@ -689,6 +700,19 @@ const presenceAppointment = computed(() => appointments.value.find(
 function openPresence(appointment) {
   presenceId.value = appointment.citaId;
   presenceDialog.value = true;
+}
+const closureDialog = ref(false);
+const closureId = ref("");
+function canCheckClosure(appointment) {
+  return appointmentClosureQA && appointment.citaId &&
+    ["confirmada", "realizada"].includes(appointment.estado);
+}
+const closureAppointment = computed(() => appointments.value.find(
+  appointment => appointment.citaId === closureId.value && canCheckClosure(appointment)
+));
+function openClosure(appointment) {
+  closureId.value = appointment.citaId;
+  closureDialog.value = true;
 }
 
 const filteredAppointments = computed(() => {

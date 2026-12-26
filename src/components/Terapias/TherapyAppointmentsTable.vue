@@ -13,10 +13,11 @@
         icon="mdi-calendar-search"
       />
     </template>
-    <template #item.estado="{ value }">
+    <template #item.estado="{ item, value }">
       <v-chip size="small" variant="tonal" :color="statusColor(value)">
         {{ value || "pendiente" }}
       </v-chip>
+      <slot name="appointment-action" :appointment="item" />
     </template>
     <template #item.notas="{ item }">
       <div v-if="item.rescheduleRequested">

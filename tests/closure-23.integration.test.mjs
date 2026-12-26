@@ -22,6 +22,7 @@ const call = (who, appointmentId, mode, action, expectedVersion) =>
 const denied = promise => assert.rejects(promise, { code: "permission-denied" });
 const blocked = promise => assert.rejects(promise, { code: "failed-precondition", details: { reason: "appointment_closure_pending" } });
 const closure = (db, id) => db.doc(`appointment_closure_23_qa/${id}`);
+const adminFields = ({ allowedActions, ...projection }) => projection;
 const context = id => httpCall("review-admin", "getPaymentOperationContext", { operationId: id });
 const quote = (therapistId = "therapist-a", therapyId = "") =>
   httpCall("B", "getBookingQuote", { therapistId, ...(therapyId ? { therapyId } : {}) });
@@ -118,7 +119,7 @@ test("declared closure holds only its therapy and patient confirmation releases 
     const [pending] = opened;
     assert.equal(pending.state, "pending_confirmation");
     assert.equal(pending.deadlineAtMs - pending.closedAtMs, hours48);
-    assert.deepEqual((await context("live-closure")).closure, pending);
+    assert.deepEqual((await context("live-closure")).closure, adminFields(pending));
     await blocked(quote());
     await blocked(quote("therapist-a", "b-active"));
     await blocked(httpCall("B", "reserveAppointment", {
@@ -182,17 +183,21 @@ test("exact 48h boundary, insufficient evidence, dispute and concurrent decision
       if (id !== "weak") await presence(patient, id, "patient", source);
       await at(professional, id, "psychologist", "declare", closed);
     }
-    assert.equal((await at(patient, "expires", "patient", "status", limit - 1)).state, "pending_confirmation");
+    const lastMoment = await at(patient, "expires", "patient", "status", limit - 1);
+    assert.equal(lastMoment.state, "pending_confirmation");
+    assert.deepEqual(lastMoment.allowedActions, ["confirm", "dispute"]);
     const expire = await Promise.all([
       at(patient, "expires", "patient", "dispute", limit),
       at(professional, "expires", "psychologist", "status", limit + 1),
     ]);
     assert.deepEqual(expire[0], expire[1]);
     assert.equal(expire[0].reason, "window_expired");
+    assert.deepEqual(expire[0].allowedActions, []);
     assert.equal((await closure(db, "expires").get()).get("patientDecision"), null);
 
     const dispute = await at(patient, "disputed", "patient", "dispute", limit - 1);
     assert.equal(dispute.reason, "patient_dispute");
+    assert.deepEqual(dispute.allowedActions, []);
     assert.deepEqual(await at(patient, "disputed", "patient", "confirm", limit - 1), dispute);
     assert.deepEqual(await at(professional, "disputed", "psychologist", "status", limit + 1), dispute);
     assert.equal((await context("disputed")).closure.settlementEligible, false);
@@ -204,7 +209,7 @@ test("exact 48h boundary, insufficient evidence, dispute and concurrent decision
     assert.equal((await db.doc("citas/weak").get()).get("estado"), "confirmada");
 
     const review = (await context("weak")).closure;
-    assert.deepEqual(review, weak);
+    assert.deepEqual(review, adminFields(weak));
     const caller = await fetch("http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=synthetic", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email: "patient-b@example.test", password, returnSecureToken: true }),

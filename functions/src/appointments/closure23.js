@@ -11,13 +11,23 @@ const {project, closureCollection, lockCollection, localClosure23Enabled} =
   require("./closure23Gate");
 
 const responseWindowMs = 48 * 60 * 60_000;
-const statusView = (row) => row ? {
-  state: row.state,
-  reason: row.reason,
-  closedAtMs: row.closedAtMs,
-  deadlineAtMs: row.deadlineAtMs,
-  settlementEligible: row.state === "eligible",
-} : {state: "not_declared", settlementEligible: false};
+function statusView(row, mode, now, canDeclare = false) {
+  if (!row) {
+    return {state: "not_declared", settlementEligible: false,
+      allowedActions: canDeclare && mode === "psychologist" ? ["declare"] : []};
+  }
+  const canRespond = mode === "patient" && !row.patientDecision &&
+    now < row.deadlineAtMs &&
+    ["pending_confirmation", "review_required"].includes(row.state);
+  return {
+    state: row.state,
+    reason: row.reason,
+    closedAtMs: row.closedAtMs,
+    deadlineAtMs: row.deadlineAtMs,
+    settlementEligible: row.state === "eligible",
+    allowedActions: canRespond ? ["confirm", "dispute"] : [],
+  };
+}
 
 async function manageAppointmentClosure23(request, {clock = Date.now} = {}) {
   const db = getFirestore();
@@ -79,7 +89,13 @@ async function manageAppointmentClosure23(request, {clock = Date.now} = {}) {
         current.patientUid !== scope.patientUid ||
         current.professionalUid !== scope.professionalUid ||
         current.therapistId !== scope.therapistId)) throw unavailable();
-    if (!current && action === "status") return statusView(null);
+    if (!current && action === "status") {
+      const canDeclare = mode === "psychologist" &&
+        therapy.estado === "activo" && appointment.estado === "confirmada" &&
+        (startAtMs === null || now >= startAtMs) &&
+        !(await tx.get(db.doc(`${lockCollection}/${therapyRef.id}`))).exists;
+      return statusView(null, mode, now, canDeclare);
+    }
     if (!current && !declare) {
       throw new HttpsError("failed-precondition",
           "La cita aún no tiene cierre.");
@@ -89,9 +105,9 @@ async function manageAppointmentClosure23(request, {clock = Date.now} = {}) {
         throw new HttpsError("aborted",
             "La cita cambió. Actualiza antes de cerrar.");
       }
-      return statusView(current);
+      return statusView(current, mode, now);
     }
-    if (current?.state === "eligible") return statusView(current);
+    if (current?.state === "eligible") return statusView(current, mode, now);
 
     const lockRef = db.doc(`${lockCollection}/${therapyRef.id}`);
     const lock = (await tx.get(lockRef)).data();
@@ -129,7 +145,7 @@ async function manageAppointmentClosure23(request, {clock = Date.now} = {}) {
       };
       tx.create(ref, row);
       tx.create(lockRef, {appointmentId});
-      return statusView(row);
+      return statusView(row, mode, now);
     }
 
     const expired = now >= current.deadlineAtMs;
@@ -140,7 +156,7 @@ async function manageAppointmentClosure23(request, {clock = Date.now} = {}) {
     const alreadyInReview = current.state === "review_required" &&
       patientDecision === current.patientDecision;
     if (pending || alreadyInReview) {
-      return statusView(current);
+      return statusView(current, mode, now);
     }
     const eligible = current.state === "pending_confirmation" &&
       evidence.state === "both_present" &&
@@ -171,7 +187,7 @@ async function manageAppointmentClosure23(request, {clock = Date.now} = {}) {
       });
       tx.delete(lockRef);
     }
-    return statusView(next);
+    return statusView(next, mode, now);
   });
 }
 
