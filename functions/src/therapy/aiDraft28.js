@@ -8,6 +8,7 @@ const {
 const {
   prepareAiConsumption28QA, consumeAiContext28QA, requireActiveAuth,
 } = require("./aiConsumer28");
+const {claimDraftLumis28QA} = require("./aiDraftLumis28");
 const {draftRef, archiveDraft} = require("./aiDraftStorage28");
 
 const lifetimeMs = 24 * 60 * 60 * 1000;
@@ -140,7 +141,8 @@ async function checkTurn(access, data) {
   return {snapshot, row, now};
 }
 
-async function appendTurn(app, request, data, waitForResponse) {
+async function appendTurn(app, request, data,
+    {waitForResponse, beforeFixture}) {
   const preflight = await withAiContextAuthority28QA(
       app, request, data.therapyId, (access) => {
         requireQa(app);
@@ -149,38 +151,53 @@ async function appendTurn(app, request, data, waitForResponse) {
   );
   if (preflight.receipt) return {state: "saved", ...preflight.receipt};
   const handle = await prepareAiConsumption28QA(app, request, data.therapyId);
-  const result = await consumeAiContext28QA(app, request, handle, {
-    waitForResponse, prompt: data.text,
-    beforeContext: async (access) => {
-      requireQa(app);
-      await checkTurn(access, data);
-    },
-    commit: async (access, answer) => {
-      requireQa(app);
-      const turn = await checkTurn(access, data);
-      if (turn.receipt) return turn.receipt;
-      const {snapshot, row, now} = turn;
-      const version = row.version + 1;
-      access.tx.update(snapshot.ref, {
-        turns: [...row.turns, {operationId: data.operationId,
-          text: data.text, answer, atMs: now.toMillis()}],
-        version, updatedAt: now,
-      });
-      return {draftId: row.id, version};
-    },
-  });
-  return result.status === "accepted" ? {state: "saved", ...result.receipt} :
-    {state: "discarded"};
+  const metered = process.env.ENABLE_AI_DRAFT_LUMIS_28_QA === "true";
+  const usage = metered ?
+    await claimDraftLumis28QA(app, request.auth.uid, data) : null;
+  if (metered && !usage) return {state: "discarded"};
+  try {
+    if (usage) await beforeFixture?.();
+    const result = await consumeAiContext28QA(app, request, handle, {
+      waitForResponse, prompt: data.text, onFixtureUse: usage?.record,
+      beforeContext: async (access) => {
+        requireQa(app);
+        await checkTurn(access, data);
+      },
+      commit: async (access, answer) => {
+        requireQa(app);
+        const turn = await checkTurn(access, data);
+        if (turn.receipt) return usage ? null : turn.receipt;
+        if (usage && (await usage.accept(access.tx)).status !== "settled") {
+          return null;
+        }
+        const {snapshot, row, now} = turn;
+        const version = row.version + 1;
+        access.tx.update(snapshot.ref, {
+          turns: [...row.turns, {operationId: data.operationId,
+            text: data.text, answer, atMs: now.toMillis()}],
+          version, updatedAt: now,
+        });
+        return {draftId: row.id, version};
+      },
+    });
+    if (result.status === "accepted") {
+      return {state: "saved", ...result.receipt};
+    }
+  } catch (error) {
+    if (!usage) throw error;
+  }
+  if (usage) await usage.discard();
+  return {state: "discarded"};
 }
 
 async function manageAiDraft28(request, app = getApp(),
-    {waitForResponse} = {}) {
+    hooks = {}) {
   requireQa(app);
   if (!request.auth) throw new HttpsError("unauthenticated", "Inicia sesión.");
   const data = input(request.data);
   await requireActiveAuth(app, request.auth.uid);
   if (data.action === "append") {
-    return appendTurn(app, request, data, waitForResponse);
+    return appendTurn(app, request, data, hooks);
   }
   return withAiContextAuthority28QA(
       app, request, data.therapyId, async (access) => {

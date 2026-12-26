@@ -11,6 +11,9 @@ import { httpCall } from "./helpers/patient-http.mjs";
 const require = createRequire(import.meta.url);
 const { manageAiDraft28 } = require("../functions/src/therapy/aiDraft28");
 const { runAiDraftCleanup28QA } = require("../functions/src/therapy/aiDraftCleanup28");
+const { applySessionBudget } = require("../functions/src/lumis/sessionBudget");
+const { recoverDueLumisUsage } = require("../functions/src/lumis/usageLedger");
+const metered = process.env.ENABLE_AI_DRAFT_LUMIS_28_QA === "true";
 const cleanupEnabled = process.env.ENABLE_AI_DRAFT_CLEANUP_28_QA === "true";
 const exec = promisify(execFile);
 const runCli = (enabled) => exec(process.execPath, ["functions/scripts/ai-draft-28-cleanup.js", "--once"], {
@@ -44,7 +47,7 @@ async function open(operationId, overrides = {}) {
   return draft("create", { generation, consentRevision, operationId, ...overrides });
 }
 
-test("draft callable isolates ownership, persists one turn per version and archives only metadata", { skip: !enabled }, async () => {
+test("draft callable isolates ownership, persists one turn per version and archives only metadata", { skip: !enabled || metered }, async () => {
   const app = await seedPrivacy17({ currentShared: false });
   const db = adminFirestore.getFirestore(app);
   const ref = db.doc("therapy_ai_drafts_qa/b-active");
@@ -87,6 +90,8 @@ test("draft callable isolates ownership, persists one turn per version and archi
     assert.equal(resumed.turns[0].answer, "Respuesta ficticia con contexto autorizado.");
     assert.ok(Number.isFinite(resumed.turns[0].atMs));
     assert.equal(resumed.expiresAtMs, created.expiresAtMs);
+    assert.equal((await db.collection("lumis_usage_qa").get()).empty, true);
+    assert.equal((await db.collection("therapy_lumis_qa").get()).empty, true);
     assert.equal(JSON.stringify(resumed).includes("QA-DIARIO-ACTUAL"), false);
     await consent("grant", 0, "b-old");
     assert.equal((await draft("resume", { therapyId: "b-old" })).state, "empty");
@@ -121,7 +126,7 @@ test("draft callable isolates ownership, persists one turn per version and archi
   }
 });
 
-test("revocation and reassignment fence a deferred write and expiry clears text", { skip: !enabled }, async () => {
+test("revocation and reassignment fence a deferred write and expiry clears text", { skip: !enabled || metered }, async () => {
   const app = await seedPrivacy17({ currentShared: false });
   const db = adminFirestore.getFirestore(app);
   const ref = db.doc("therapy_ai_drafts_qa/b-active");
@@ -188,7 +193,7 @@ test("draft flag off leaves consent and the manual diary available", { skip: ena
 });
 
 test("periodic cleanup pages by therapy, preserves ownership and confirmed records, and replays safely", {
-  skip: !enabled || !cleanupEnabled,
+  skip: !enabled || !cleanupEnabled || metered,
 }, async () => {
   const app = await seedPrivacy17();
   const db = adminFirestore.getFirestore(app);
@@ -286,6 +291,145 @@ test("periodic cleanup pages by therapy, preserves ownership and confirmed recor
     assert.ok(traces.every(id => [first.draftId, expiring.draftId, pending.draftId].includes(id)));
     const finalSnapshots = await db.getAll(...savedRefs);
     assert.ok(finalSnapshots.every((row, i) => row.updateTime.isEqual(snapshots[i].updateTime)));
+  } finally {
+    await adminApps.deleteApp(app);
+  }
+});
+
+async function grantSession(app, therapy, sessionId, confirmationOrder = 1) {
+  const db = adminFirestore.getFirestore(app);
+  await db.doc(`citas/${sessionId}`).set({
+    pacienteUid: accounts.B.uid, terapiaId: therapy,
+    estado: "confirmada", paymentStatus: "confirmed",
+  });
+  await applySessionBudget(app, { therapyId: therapy, sessionId,
+    kind: "confirmed", confirmationOrder });
+  return db.doc(`therapy_lumis_qa/${therapy}`);
+}
+
+async function pauseTurn(app, auth, input, hook = "waitForResponse") {
+  let enter, release;
+  const entered = new Promise(resolve => { enter = resolve; });
+  const released = new Promise(resolve => { release = resolve; });
+  const result = manageAiDraft28({ auth, data: { ...input, action: "append", therapyId } }, app,
+    { [hook]: () => { enter(); return released; } });
+  await Promise.race([entered, result.then(() => { throw new Error("Missing deferred turn."); })]);
+  return { result, release };
+}
+
+test("metered chat reserves an isolated session budget and commits weighted usage once", {
+  skip: !enabled || !metered,
+}, async () => {
+  const app = await seedPrivacy17();
+  const db = adminFirestore.getFirestore(app);
+  const usage = db.collection("lumis_usage_qa");
+  try {
+    await consent("grant", 0);
+    await consent("grant", 0, "b-old");
+    const start = await open("metered-start-test");
+    const input = content(start.draftId, 0, "metered-turn-01", "Pregunta QA?");
+    await assert.rejects(draft("append", input), { code: "failed-precondition" });
+    assert.equal((await usage.get()).empty, true);
+    const balance = await grantSession(app, therapyId, "metered-session");
+    const other = await grantSession(app, "b-old", "metered-old-session");
+    assert.equal((await balance.get()).get("remainingBudgetMicros"), 2_000_000);
+    await deny(draft("append", input, "C"));
+    await deny(draft("append", input, "A"));
+    await assert.rejects(draft("append", { ...input, therapyId: "b-old" }), { code: "aborted" });
+    const responses = await Promise.all([draft("append", input), draft("append", input)]);
+    assert.ok(responses.some(reply => reply.state === "saved"));
+    assert.equal((await draft("append", input)).state, "saved");
+    const resumed = await draft("resume");
+    assert.equal(resumed.turns.length, 1);
+    const [row] = (await usage.get()).docs;
+    assert.equal((await usage.get()).size, 1);
+    assert.equal(row.get("status"), "settled");
+    assert.equal(row.get("actualUsage.cachedInput"), 64);
+    const actualInput = 64 + 4 + Buffer.byteLength(input.text);
+    const actualOutput = Buffer.byteLength(resumed.turns[0].answer);
+    const micros = (actualInput - 64) * 2 + 32 + actualOutput * 8;
+    assert.equal(row.get("actualUsage.input"), actualInput);
+    assert.equal(row.get("actualUsage.output"), actualOutput);
+    assert.equal(row.get("chargedMicros"), micros);
+    assert.equal(row.get("actualMicros"), micros);
+    assert.equal(row.get("limitExceeded"), false);
+    assert.equal((await balance.get()).get("remainingBudgetMicros"), 2_000_000 - micros);
+    assert.equal((await balance.get()).get("heldBudgetMicros"), 0);
+    assert.equal((await other.get()).get("remainingBudgetMicros"), 2_000_000);
+    assert.equal(JSON.stringify(row.data()).includes(input.text), false);
+
+    await balance.update({ remainingBudgetMicros: 1 });
+    await assert.rejects(draft("append", content(start.draftId, 1, "metered-poor-qa")), {
+      code: "resource-exhausted",
+    });
+    assert.equal((await draft("resume")).turns.length, 1);
+    assert.equal((await usage.get()).size, 1);
+    assert.equal((await balance.get()).get("remainingBudgetMicros"), 1);
+  } finally {
+    await adminApps.deleteApp(app);
+  }
+});
+
+test("metered chat reconciles delayed evidence without charging after revocation or cancellation", {
+  skip: !enabled || !metered,
+}, async () => {
+  const app = await seedPrivacy17();
+  const db = adminFirestore.getFirestore(app);
+  const { auth } = await credentials(app, "B");
+  const usage = db.collection("lumis_usage_qa");
+  const balances = async () => (await usage.get()).docs.map(doc => doc.data());
+  try {
+    await consent("grant", 0);
+    const start = await open("metered-late-test");
+    const balance = await grantSession(app, therapyId, "metered-session");
+    const pending = await pauseTurn(app, auth, content(start.draftId, 0, "metered-recover-01"));
+    try {
+      const [active] = await balances();
+      assert.equal(active.status, "in_flight");
+      assert.ok((await balance.get()).get("heldBudgetMicros") > 0);
+      assert.equal((await recoverDueLumisUsage(app, active.recoveryAtMs))[0].status, "billing_unknown");
+      assert.equal((await balances())[0].status, "billing_unknown");
+    } finally { pending.release(); }
+    assert.equal((await pending.result).state, "saved");
+    assert.equal((await balances())[0].status, "settled");
+
+    const noUse = await pauseTurn(app, auth, content(start.draftId, 1, "metered-no-use-01"), "beforeFixture");
+    const prior = (await balance.get()).get("remainingBudgetMicros");
+    try { await consent("revoke", 1); } finally { noUse.release(); }
+    assert.equal((await noUse.result).state, "discarded");
+    assert.ok((await balances()).some(row => row.actualMicros === 0 && row.chargedMicros === 0));
+    assert.equal((await balance.get()).get("remainingBudgetMicros"), prior);
+    assert.equal((await balance.get()).get("heldBudgetMicros"), 0);
+
+    await consent("grant", 2);
+    const second = await open("metered-regrant-test");
+    const revoking = await pauseTurn(app, auth, content(second.draftId, 0, "metered-revoke-01"));
+    try { await consent("revoke", 3); } finally { revoking.release(); }
+    assert.equal((await revoking.result).state, "discarded");
+    assert.ok((await balances()).some(row => row.actualMicros > 0 && row.chargedMicros === 0));
+    assert.equal((await balance.get()).get("remainingBudgetMicros"), prior);
+
+    await consent("grant", 4);
+    const third = await open("metered-cancel-test");
+    const cancelled = await pauseTurn(app, auth, content(third.draftId, 0, "metered-cancel-01"));
+    try {
+      await db.doc("citas/metered-session").update({ estado: "cancelada" });
+      await applySessionBudget(app, { therapyId, sessionId: "metered-session", kind: "cancelled" });
+      await grantSession(app, therapyId, "metered-fresh-session", 2);
+    } finally { cancelled.release(); }
+    assert.equal((await cancelled.result).state, "discarded");
+    assert.equal((await draft("resume")).turns.length, 0);
+    assert.equal((await balance.get()).get("heldBudgetMicros"), 0);
+    assert.equal((await balance.get()).get("remainingBudgetMicros"), 2_000_000);
+    assert.equal((await balances()).filter(row => row.actualMicros > 0 && row.chargedMicros === 0).length, 2);
+
+    const failure = await manageAiDraft28({ auth, data: { ...content(third.draftId, 0, "metered-error-01"),
+      action: "append", therapyId } }, app, { beforeFixture: () => { throw new Error("Synthetic interruption"); } });
+    assert.equal(failure.state, "discarded");
+    assert.ok((await balances()).some(row => row.sessionId === "metered-fresh-session" &&
+      row.status === "failed" && row.actualMicros === 0 && row.chargedMicros === 0));
+    assert.equal((await balance.get()).get("heldBudgetMicros"), 0);
+    assert.equal((await balance.get()).get("remainingBudgetMicros"), 2_000_000);
   } finally {
     await adminApps.deleteApp(app);
   }

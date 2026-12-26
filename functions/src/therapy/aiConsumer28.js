@@ -51,7 +51,8 @@ async function prepareAiConsumption28QA(app, request, therapyId) {
 }
 
 async function consumeAiContext28QA(app, request, handle,
-    {waitForResponse = () => {}, beforeContext, commit, prompt} = {}) {
+    {waitForResponse = () => {}, beforeContext, onFixtureUse, commit,
+      prompt} = {}) {
   requireEmulatorConsumer();
   const operation = pending.get(handle);
   if (!operation || operation.app !== app ||
@@ -67,6 +68,7 @@ async function consumeAiContext28QA(app, request, handle,
         return fakeAnswer(context, sourceVersion, prompt);
       }, {beforeContext},
   );
+  onFixtureUse?.(candidate.answer);
   try {
     await waitForResponse();
     requireEmulatorConsumer();
@@ -78,7 +80,8 @@ async function consumeAiContext28QA(app, request, handle,
             if (candidate.digest !== digest) return {status: "discarded"};
             if (commit) {
               const receipt = await commit(access, candidate.answer);
-              return {status: "accepted", receipt};
+              return receipt === null ? {status: "discarded"} :
+                {status: "accepted", receipt};
             }
             return {status: "accepted", answer: candidate.answer};
           },

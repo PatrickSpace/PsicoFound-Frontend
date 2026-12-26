@@ -138,7 +138,11 @@ async function run(label, work, { show = false, background = false, keepNotice =
   } catch (error) {
     if (token !== scope) return;
     conceal();
-    if (["functions/failed-precondition", "functions/not-found"].includes(error?.code)) {
+    if (error?.details?.reason === "lumis_insufficient") {
+      notice.value = "No quedan suficientes Lumis para este mensaje. El diario manual sigue disponible.";
+    } else if (error?.details?.reason === "lumis_no_grant") {
+      notice.value = "Esta terapia todavía no tiene una recarga de Lumis disponible.";
+    } else if (["functions/failed-precondition", "functions/not-found"].includes(error?.code)) {
       available.value = false;
     } else if (["functions/permission-denied", "functions/unauthenticated"].includes(error?.code)) {
       available.value = false;

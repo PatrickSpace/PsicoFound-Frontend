@@ -269,87 +269,93 @@ async function recoverDueLumisUsage(app, nowMs = Date.now()) {
 }
 
 // Only trusted fixture evidence can close a dispatched or ambiguous attempt.
-async function settleLumisUsage(app, scope, {outcome, usage, evidence}) {
+async function settleLumisUsage(app, scope, settlement) {
+  const {db} = operationRefs(app, scope);
+  return db.runTransaction((tx) =>
+    settleLumisUsageInTransaction(app, tx, scope, settlement));
+}
+
+async function settleLumisUsageInTransaction(app, tx, scope,
+    {outcome, usage, evidence}, {chargePatient = true} = {}) {
   const refs = operationRefs(app, scope);
   if (!["completed", "failed"].includes(outcome) ||
       (outcome === "failed" && usage !== undefined)) {
     throw new TypeError("Invalid Lumis settlement.");
   }
 
-  return refs.db.runTransaction(async (tx) => {
-    const [operationDoc, balanceDoc, therapy, profile, user, appointment] =
-      await tx.getAll(refs.operation, refs.balance, refs.therapy,
-          refs.profile, refs.user, refs.appointment);
-    const operation = operationDoc.data();
-    if (!operation) return {status: "not_reserved"};
-    validateReplay(scope, operation);
-    const evidenceRequired = Boolean(operation.limit) ||
-      operation.status === "billing_unknown" || !operation.recoveryAtMs &&
-      operation.status === "reserved";
-    const receipt = evidence && evidence.provider === FIXTURE &&
-      evidence.operationId === scope.operationId &&
-      validId(evidence.receiptId) ?
-      evidence.receiptId : null;
-    const requiresReceipt = evidenceRequired || evidence ||
-      outcome === "completed" && PENDING.includes(operation.status);
-    if (requiresReceipt && !receipt) {
-      throw new Error("Verifiable Lumis evidence is required.");
+  const [operationDoc, balanceDoc, therapy, profile, user, appointment] =
+    await tx.getAll(refs.operation, refs.balance, refs.therapy,
+        refs.profile, refs.user, refs.appointment);
+  const operation = operationDoc.data();
+  if (!operation) return {status: "not_reserved"};
+  validateReplay(scope, operation);
+  const evidenceRequired = Boolean(operation.limit) ||
+    operation.status === "billing_unknown" || !operation.recoveryAtMs &&
+    operation.status === "reserved";
+  const receipt = evidence && evidence.provider === FIXTURE &&
+    evidence.operationId === scope.operationId &&
+    validId(evidence.receiptId) ?
+    evidence.receiptId : null;
+  const requiresReceipt = evidenceRequired || evidence ||
+    outcome === "completed" && PENDING.includes(operation.status);
+  if (requiresReceipt && !receipt) {
+    throw new Error("Verifiable Lumis evidence is required.");
+  }
+  if (operation.status === "reserved" && operation.recoveryAtMs &&
+      outcome === "completed") {
+    throw new Error("Lumis execution was not claimed.");
+  }
+  const actual = outcome === "failed" ? {usage: null, micros: 0} :
+    usageCost(usage, operation.tariff);
+  if (operation.status === "expired") return operationResult(operation);
+  if (!PENDING.includes(operation.status)) {
+    if (operation.outcome !== outcome ||
+        (operation.receipt ?? null) !== receipt ||
+        (actual.usage && !sameUsage(operation.actualUsage, actual.usage))) {
+      throw new Error("Conflicting Lumis settlement replay.");
     }
-    if (operation.status === "reserved" && operation.recoveryAtMs &&
-        outcome === "completed") {
-      throw new Error("Lumis execution was not claimed.");
-    }
-    const actual = outcome === "failed" ? {usage: null, micros: 0} :
-      usageCost(usage, operation.tariff);
-    if (operation.status === "expired") return operationResult(operation);
-    if (!PENDING.includes(operation.status)) {
-      if (operation.outcome !== outcome ||
-          (operation.receipt ?? null) !== receipt ||
-          (actual.usage && !sameUsage(operation.actualUsage, actual.usage))) {
-        throw new Error("Conflicting Lumis settlement replay.");
-      }
-      return operationResult(operation);
-    }
+    return operationResult(operation);
+  }
 
-    const balance = balanceDoc.data();
-    const sameGrant = matchesGrant(balance, operation);
-    const allowed = sameGrant &&
-      privacyRevision(profile) === operation.privacyRevision &&
-      accessAllowed(
-          scope, therapy.data(), profile.data(), user.data(),
-          appointment.data(),
-      );
-    const chargedMicros = allowed ?
-      Math.min(actual.micros, operation.heldMicros) : 0;
-    const uncoveredMicros = actual.micros - chargedMicros;
-    const limit = operation.limit;
-    const limitExceeded = Boolean(limit && actual.usage &&
-      (actual.usage.input > limit.inputTokens ||
-       actual.usage.output > limit.maxOutputTokens ||
-       actual.micros > limit.maximum));
-    const record = {
-      outcome,
-      receipt,
-      recoveryAtMs: FieldValue.delete(),
-      status: !allowed ? "closed" :
-        outcome === "failed" ? "failed" : "settled",
-      actualUsage: actual.usage,
-      actualMicros: actual.micros,
-      chargedMicros,
-      uncoveredMicros,
-      limitExceeded,
-      settledAt: FieldValue.serverTimestamp(),
-    };
-    if (sameGrant) {
-      releaseHold(tx, refs.balance, balance, operation, chargedMicros);
-    }
-    reportTransition(tx, refs, balance, operation, record, Date.now());
-    tx.update(refs.operation, record);
-    return operationResult({...operation, ...record});
-  });
+  const balance = balanceDoc.data();
+  const sameGrant = matchesGrant(balance, operation);
+  const allowed = chargePatient && sameGrant &&
+    privacyRevision(profile) === operation.privacyRevision &&
+    accessAllowed(
+        scope, therapy.data(), profile.data(), user.data(),
+        appointment.data(),
+    );
+  const chargedMicros = allowed ?
+    Math.min(actual.micros, operation.heldMicros) : 0;
+  const uncoveredMicros = actual.micros - chargedMicros;
+  const limit = operation.limit;
+  const limitExceeded = Boolean(limit && actual.usage &&
+    (actual.usage.input > limit.inputTokens ||
+     actual.usage.output > limit.maxOutputTokens ||
+     actual.micros > limit.maximum));
+  const record = {
+    outcome,
+    receipt,
+    recoveryAtMs: FieldValue.delete(),
+    status: !allowed ? "closed" :
+      outcome === "failed" ? "failed" : "settled",
+    actualUsage: actual.usage,
+    actualMicros: actual.micros,
+    chargedMicros,
+    uncoveredMicros,
+    limitExceeded,
+    settledAt: FieldValue.serverTimestamp(),
+  };
+  if (sameGrant) {
+    releaseHold(tx, refs.balance, balance, operation, chargedMicros);
+  }
+  reportTransition(tx, refs, balance, operation, record, Date.now());
+  tx.update(refs.operation, record);
+  return operationResult({...operation, ...record});
 }
 
 module.exports = {
   reserveLumisUsage, claimLumisUsage, settleLumisUsage,
+  settleLumisUsageInTransaction,
   recoverLumisUsage, recoverDueLumisUsage,
 };

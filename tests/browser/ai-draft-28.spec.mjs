@@ -1,9 +1,12 @@
+import { createRequire } from "node:module";
 import { expect, test } from "@playwright/test";
 import { accounts, password } from "../helpers/followup-fixtures.mjs";
 import { seedPrivacy17 } from "../helpers/privacy17-fixtures.mjs";
 import { adminApps, adminFirestore } from "../helpers/admin-sdk.mjs";
 import { httpCall } from "../helpers/patient-http.mjs";
 
+const require = createRequire(import.meta.url);
+const { applySessionBudget } = require("../../functions/src/lumis/sessionBudget");
 const enabled = process.env.VITE_ENABLE_AI_DRAFT_28_QA === "true";
 const currentDiary = /13\/8\/2026|14\/8\/2026/;
 
@@ -141,6 +144,38 @@ test("patient can create, resume, discard and revoke the private simulated draft
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   } finally {
     late.resolve();
+    await adminApps.deleteApp(app);
+  }
+});
+
+test("Lumis exhaustion keeps the manual diary available", async ({ page }) => {
+  test.skip(!enabled || process.env.ENABLE_AI_DRAFT_LUMIS_28_QA !== "true");
+  const app = await seedPrivacy17();
+  const db = adminFirestore.getFirestore(app);
+  const therapyId = "b-active";
+  const sessionId = "metered-browser-session";
+  try {
+    await db.doc(`terapias/${therapyId}`).update({ fechaCreacion: "2026-08-14" });
+    await db.doc(`citas/${sessionId}`).set({
+      pacienteUid: accounts.B.uid, terapiaId: therapyId, estado: "confirmada", paymentStatus: "confirmed",
+    });
+    await applySessionBudget(app, { therapyId, sessionId, kind: "confirmed", confirmationOrder: 1 });
+    await httpCall("B", "manageAiContextConsent28", { therapyId, action: "grant", revision: 0, confirm: true });
+    await signIn(page);
+    await chooseDiary(page);
+    await page.getByRole("button", { name: "Crear borrador", exact: true }).click();
+    await page.getByRole("textbox", { name: "Mensaje de prueba" }).fill("Mensaje metido en el presupuesto");
+    await page.getByRole("button", { name: "Enviar y guardar en borrador", exact: true }).click();
+    await expect(page.getByText("Turno guardado en el borrador.")).toBeVisible();
+    const balance = db.doc(`therapy_lumis_qa/${therapyId}`);
+    expect((await balance.get()).get("remainingBudgetMicros")).toBeLessThan(2_000_000);
+    await balance.update({ remainingBudgetMicros: 1 });
+    await page.getByRole("textbox", { name: "Mensaje de prueba" }).fill("Mensaje sin saldo");
+    await page.getByRole("button", { name: "Enviar y guardar en borrador", exact: true }).click();
+    await expect(page.getByText(/No quedan suficientes Lumis/)).toBeVisible();
+    await expect(page.getByRole("button", { name: "Agregar registro", exact: true })).toBeEnabled();
+    expect((await db.collection("lumis_usage_qa").get()).size).toBe(1);
+  } finally {
     await adminApps.deleteApp(app);
   }
 });

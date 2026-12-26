@@ -1,0 +1,82 @@
+const {createHash} = require("node:crypto");
+const {getFirestore} = require("firebase-admin/firestore");
+const {HttpsError} = require("firebase-functions/v2/https");
+const {localLumisEnabled, validId} = require("../lumis/sessionBudget");
+const {
+  reserveLumisUsage, claimLumisUsage, recoverLumisUsage,
+  settleLumisUsageInTransaction,
+} = require("../lumis/usageLedger");
+
+const provider = "fixture-v1";
+const cachedPrefix = 64;
+const maxOutputTokens = 96;
+
+function unavailable() {
+  return new HttpsError("failed-precondition",
+      "No hay una recarga de Lumis disponible para esta terapia.",
+      {reason: "lumis_no_grant"});
+}
+
+async function claimDraftLumis28QA(app, uid, data) {
+  if (!localLumisEnabled() ||
+      app.options.projectId !== process.env.GCLOUD_PROJECT) throw unavailable();
+  const {therapyId, draftId, version} = data;
+  const operationId = createHash("sha256").update(JSON.stringify([
+    "draft-lumis-28-v1", uid, therapyId, draftId, version, data.operationId,
+  ])).digest("hex");
+  const db = getFirestore(app);
+  const [balance, prior] = await db.getAll(db.doc(
+      `therapy_lumis_qa/${therapyId}`,
+  ), db.doc(`lumis_usage_qa/${operationId}`));
+  const sessionId = prior.exists ? prior.get("sessionId") :
+    balance.get("sessionId");
+  if (!validId(sessionId)) throw unavailable();
+  const scope = {uid, therapyId, sessionId, operationId};
+  if (prior.exists) {
+    await recoverLumisUsage(app, scope);
+    return null;
+  }
+
+  // Synthetic units only: a cached prefix, four context-presence flags,
+  // and bytes of the prompt. The local adapter has a bounded response.
+  const inputTokens = cachedPrefix + 4 + Buffer.byteLength(data.text);
+  const estimate = {input: inputTokens, cachedInput: 0,
+    output: maxOutputTokens, reasoning: maxOutputTokens};
+  const reserved = await reserveLumisUsage(app, scope, estimate);
+  if (reserved.status === "insufficient") {
+    throw new HttpsError("resource-exhausted",
+        "No quedan suficientes Lumis en esta terapia.",
+        {reason: "lumis_insufficient"});
+  }
+  if (reserved.status === "unavailable") throw unavailable();
+  if (!reserved.created) return null;
+  const claim = await claimLumisUsage(app, scope, {
+    provider, inputTokens, maxOutputTokens,
+  });
+  if (!claim.claimed) throw unavailable();
+
+  let usage;
+  const evidence = {provider, operationId, receiptId: operationId};
+  const settlement = () => usage ? {outcome: "completed", usage, evidence} :
+    {outcome: "failed", evidence};
+
+  return {
+    record(answer) {
+      const output = Buffer.byteLength(answer);
+      if (output > claim.maxOutputTokens) {
+        throw new Error("Respuesta de prueba fuera del límite Lumis.");
+      }
+      usage = {input: claim.inputTokens, cachedInput: cachedPrefix,
+        output, reasoning: 0};
+    },
+    accept: (tx) =>
+      settleLumisUsageInTransaction(app, tx, scope, settlement()),
+    // A discarded result can report known usage without charging the patient.
+    discard: () => db.runTransaction((tx) =>
+      settleLumisUsageInTransaction(app, tx, scope, settlement(), {
+        chargePatient: !usage,
+      })),
+  };
+}
+
+module.exports = {claimDraftLumis28QA};
