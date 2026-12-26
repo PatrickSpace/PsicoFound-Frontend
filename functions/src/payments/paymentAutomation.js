@@ -1,4 +1,5 @@
 /* eslint-disable max-len */
+const {assertClosureBookingAllowed, hasClosureBookingHold, localClosure23Enabled} = require("../appointments/closure23Gate");
 const {syncSessionBudgetQA} = require("../lumis/sessionBudget");
 const {getFirestore, FieldValue, Timestamp, FieldPath} = require("firebase-admin/firestore");
 const {HttpsError} = require("firebase-functions/v2/https");
@@ -20,6 +21,10 @@ async function createCheckout(db, uid, operationId, config, client, clock = Date
     snapshotPolicy(op.rateSnapshot?.commercialPolicy);
     if (op.status !== "pending" || !(op.expiresAt?.toMillis() > clock())) throw new HttpsError("failed-precondition", "Venció tu tiempo para pagar. Vuelve a seleccionar un horario.");
     if (op.providerAccountId && (op.providerAccountId !== config.collectorId || op.providerMode !== config.mode)) throw new HttpsError("failed-precondition", "La cuenta de cobro cambió. Solicita revisión administrativa.");
+    if (localClosure23Enabled()) {
+      const context = await loadAppointmentContext(tx, db, op);
+      await assertClosureBookingAllowed(db, (ref) => tx.get(ref), context?.therapyRef?.id ?? op.therapyId);
+    }
     if (op.checkoutUrl) return op;
     if (op.checkoutLeaseUntil > clock()) throw new HttpsError("aborted", "Estamos preparando tu pago. Reintenta en unos segundos.");
     tx.update(ref, {checkoutLeaseUntil: clock() + 30000, nextProviderCheckAt: Timestamp.fromMillis(clock() + 120000), providerAccountId: config.collectorId, providerMode: config.mode, updatedAt: FieldValue.serverTimestamp()});
@@ -101,6 +106,10 @@ async function applyProviderPayment(db, payment, config) {
     let nextStatus = "refund_review";
     if (status === "refunded" && amountMinor(payment.transaction_amount_refunded) === operation.amountMinor) nextStatus = "refunded";
     else if (status === "approved" && !partialRefund && operation.status === "pending" && timely && open && ownsSlot && canAttend) nextStatus = "confirmed";
+    if (nextStatus === "confirmed" &&
+        await hasClosureBookingHold(db, (ref) => tx.get(ref), context.therapyRef.id)) {
+      return {exception: "appointment_closure_pending"};
+    }
     const reason = nextStatus === "refund_review" ? (status === "charged_back" ? "provider_chargeback" : partialRefund ? "partial_refund" : !canAttend ? "professional_unavailable" : "late_or_closed_payment") : "";
     // Apply the same verified QA transition in the same Firestore commit.
     // A receipt for an earlier payment must not target a replaced operation.

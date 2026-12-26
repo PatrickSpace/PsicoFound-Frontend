@@ -1,5 +1,6 @@
 /* eslint-disable max-len */
 const {syncSessionBudgetQA} = require("../lumis/sessionBudget");
+const {assertClosureBookingAllowed} = require("../appointments/closure23Gate");
 const {FieldValue}=require("firebase-admin/firestore");
 const {rescheduleCreditEnabled,settleNewBookingWallet,classifyCreditDifference}=require("./rescheduleCredit");
 const {replaceAppointmentSummary,isOpenAppointment}=require("../appointments/appointmentDomain");
@@ -58,6 +59,7 @@ async function settleNewBookingCredit(db,{id,uid,action,payment,config,now=Date.
     const confirm=outcome.action==="confirm" && ownsHold && slot.therapistId===appointment.terapeutaId && validTherapy &&
       professionalReady && !existingAppointment && !existingPayment;
     if (confirm) {
+      await assertClosureBookingAllowed(db, (ref) => tx.get(ref), therapyRef.id);
       await syncSessionBudgetQA(tx, db, therapyRef.id, appointmentRef.id, "confirmed");
     }
     const reviewed=outcome.action==="confirm" && !confirm;

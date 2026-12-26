@@ -2,6 +2,7 @@
 const {requirePatientAccess} = require("../accounts/accessPolicy");
 const {assertReceptionAllowed, commercialRateReady, usableSlots} = require("../onboarding/professionalSetup");
 const {assertFutureSlot} = require("../appointments/appointmentDomain");
+const {assertClosureBookingAllowed, localClosure23Enabled} = require("../appointments/closure23Gate");
 const {wallParts, DEFAULT_TIME_ZONE} = require("../appointments/schedulePolicy.mjs");
 const firestoreAdmin = require("firebase-admin/firestore");
 const {commercialPolicy, snapshotPolicy, fingerprint} = require("./commercialPolicy");
@@ -197,7 +198,7 @@ async function getBookingQuote(request) {
         therapy.terapeutaId !== therapistId || therapy.estado !== "activo") {
       throw new HttpsError("permission-denied", "Esta terapia no está disponible para tu reserva.");
     }
-  } else if (!startNewTherapy && explorationEnabled()) {
+  } else if (!startNewTherapy && (explorationEnabled() || localClosure23Enabled())) {
     const active = await activeTherapiesQuery(db, request.auth.uid, 2).get();
     if (active.docs.length > 1) throw new HttpsError("failed-precondition", "Selecciona la terapia para la que quieres reservar.");
     therapySnapshot = active.docs[0];
@@ -205,6 +206,7 @@ async function getBookingQuote(request) {
       throw new HttpsError("failed-precondition", "El profesional no corresponde a tu terapia activa.");
     }
   }
+  await assertClosureBookingAllowed(db, (ref) => ref.get(), therapySnapshot?.id);
   const stageContext = quoteStageContext(therapySnapshot?.data(), therapySnapshot?.id);
   let quote = await resolveBookingQuote(db, (ref) => ref.get(), therapistId, therapist, slot, id, stageContext);
   if (rescheduleCreditEnabled() && reschedulePreviewEnabled()) {
@@ -238,6 +240,8 @@ async function markPaymentSubmitted(request) {
       throw new HttpsError("failed-precondition", "El plazo de pago terminó. Solicita revisión si ya pagaste.");
     }
     const appointmentContext = await loadAppointmentContext(transaction, db, operation);
+    await assertClosureBookingAllowed(db, (ref) => transaction.get(ref),
+        appointmentContext?.therapyRef?.id ?? operation.therapyId);
     const now = FieldValue.serverTimestamp();
     transaction.update(ref, {
       status: "submitted",

@@ -24,6 +24,7 @@ const SHARED_CALLS = new Set([
   "rescheduleAppointment", "changeAppointmentStatus", "updateAppointmentDetails",
   "listNotificationCenter30", "markNotificationCenter30Read",
   "confirmNotificationCenter30Review", "manageAppointmentPresence23",
+  "manageAppointmentClosure23",
 ]);
 const PRIVACY_OPERATIONS = new Set(["diagnoseAccountDeletion", "authorizeAccountDeletion", "executeAccountDeletion"]);
 function onCall(options, handler) {

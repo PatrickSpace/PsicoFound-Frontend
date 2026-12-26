@@ -19,6 +19,7 @@ const {quotePaidReschedule, reschedulePreviewEnabled, rescheduleQuoteId, resched
 const {rescheduleCreditEnabled, buildCreditQuote, reserveWallet, resolveWallet, penaltyAccounting, quoteNewBookingCredit, spendNewBookingCredit, holdNewBookingCredit, classifyVerifiedPayment} = require("../payments/rescheduleCredit");
 const {buildCheckoutPreference} = require("../payments/checkoutPreference");
 const {settleNewBookingCredit,collection:NEW_DEMO_BOOKINGS}=require("../payments/newBookingCredit");
+const {assertClosureBookingAllowed, closureCollection, localClosure23Enabled} = require("./closure23Gate");
 const {attendanceChange, attendanceSnapshot} = require("./attendancePolicy");
 const {EXPLORATION, REGULAR, explorationEnabled, assertCanStartRegular} = require("../therapy/explorationStage");
 const {resolveBookingQuote, quoteStageContext} = require("../payments/paymentOperationHandlers");
@@ -322,6 +323,7 @@ async function reserveAppointment(request, deps = {}) {
         if (therapy.terapeutaId !== therapistId) {
           throw new HttpsError("failed-precondition", "El profesional no corresponde a la terapia.");
         }
+        await assertClosureBookingAllowed(db, (ref) => transaction.get(ref), therapySnapshot.id);
         if ((therapy.citas || []).some((item) => isOpenAppointment(item.estado))) {
           throw new HttpsError("already-exists", "Ya existe una cita pendiente o confirmada para esta terapia.");
         }
@@ -557,6 +559,7 @@ async function loadPaidRescheduleQuote(transaction, db, uid, appointmentId, next
   if (!therapy || therapy.pacienteUid !== uid || !isOpenAppointment(current.estado)) {
     throw new HttpsError("failed-precondition", "La cita no está abierta para reprogramar.");
   }
+  await assertClosureBookingAllowed(db, (ref) => transaction.get(ref), therapyRef.id);
   const slotRef = db.doc(`${COLLECTIONS.slots}/${nextSlotId}`);
   const slot = (await transaction.get(slotRef)).data();
   if (!slot || slot.status !== "available" || slot.therapistId !== therapy.terapeutaId ||
@@ -804,6 +807,7 @@ async function manageRescheduleQA(request, deps = {}) {
           {attemptId,paymentId:verifiedResult.paymentId,reason:"reservation_inconsistent"});
         return finish("needs_review");
       }
+      await assertClosureBookingAllowed(db, (ref) => tx.get(ref), therapyRef.id);
       // This is a fixture, not a callback or a claim that Mercado Pago received money.
       const obligation = credit ?
         penaltyAccounting(attempt.quote, credit.funding.feeMinor, therapy.terapeutaId) :
@@ -912,6 +916,7 @@ async function rescheduleAppointment(request) {
       const therapy = (await transaction.get(therapyRef)).data();
       if (!therapy) throw new HttpsError("failed-precondition", "La terapia asociada no existe.");
       const actor = await authorizeTherapyActor(transaction, db, auth, therapy, data.mode || "patient");
+      await assertClosureBookingAllowed(db, (ref) => transaction.get(ref), therapyRef.id);
       await enforcePrivacyBooking(db, transaction, therapy.pacienteUid, therapy.terapeutaId);
       assertCommercialChange(current, actor.mode, "reschedule");
       let nextSlotSnapshot = null;
@@ -1026,8 +1031,13 @@ async function changeAppointmentStatus(request) {
       const therapy = (await transaction.get(therapyRef)).data();
       if (!therapy) throw new HttpsError("failed-precondition", "La terapia asociada no existe.");
       const actor = await authorizeTherapyActor(transaction, db, auth, therapy, data.mode || "patient");
+      await assertClosureBookingAllowed(db, (ref) => transaction.get(ref), therapyRef.id);
 
       if (data.sessionAction || requestedStatus === "realizada" || current.estado === "realizada" && requestedStatus === "confirmada") {
+        if (localClosure23Enabled() && (current.estado === "confirmada" ||
+            (await transaction.get(db.doc(`${closureCollection}/${appointmentId}`))).exists)) {
+          throw new HttpsError("failed-precondition", "Usa el flujo de cierre QA de esta cita.");
+        }
         const serverNow = new Date();
         const attendance = attendanceChange(current, data, {...actor, uid: auth.uid}, serverNow);
         const targetStatus = attendance.action === "undo" ? "confirmada" : "realizada";
@@ -1178,6 +1188,7 @@ async function updateAppointmentDetails(request) {
       const therapy = (await transaction.get(therapyRef)).data();
       if (!therapy) throw new HttpsError("failed-precondition", "La terapia asociada no existe.");
       const actor = await authorizeTherapyActor(transaction, db, auth, therapy, data.mode || "patient");
+      await assertClosureBookingAllowed(db, (ref) => transaction.get(ref), therapyRef.id);
       if (actor.mode === "patient" && !isOpenAppointment(current.estado)) {
         throw new HttpsError("failed-precondition", "La cita ya no admite cambios del paciente.");
       }
@@ -1417,6 +1428,7 @@ async function manageAvailability(request) {
 }
 
 module.exports = {
+  appointmentSummary,
   authorizeTherapyActor,
   manageAvailability,
   changeAppointmentStatus,

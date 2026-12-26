@@ -256,6 +256,12 @@ exports.manageAppointmentPresence23 = onCall(
     {localGate: localPresence23Enabled, verifiedEmailRequired: true},
     manageAppointmentPresence23,
 );
+const {localClosure23Enabled} = require("./src/appointments/closure23Gate");
+const {manageAppointmentClosure23} = require("./src/appointments/closure23");
+exports.manageAppointmentClosure23 = onCall(
+    {localGate: localClosure23Enabled, verifiedEmailRequired: true},
+    manageAppointmentClosure23,
+);
 exports.changeAppointmentStatus = onCall(
     {minInstances: 0, timeoutSeconds: 30},
     changeAppointmentStatus,

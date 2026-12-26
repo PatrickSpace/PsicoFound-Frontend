@@ -5,15 +5,8 @@ const {resolveSchedule} = require("./schedulePolicy.mjs");
 const {normalizeModality} = require("../matching/modality");
 const {blockRef} = require("../accounts/privacy17Gate");
 
-const project = "demo-lurems-followup";
+const {project, localPresence23Enabled} = require("./closure23Gate");
 const graceMs = 15 * 60_000;
-
-function localPresence23Enabled(env = process.env) {
-  return env.ENABLE_APPOINTMENT_PRESENCE_23_QA === "true" &&
-    env.FUNCTIONS_EMULATOR === "true" && env.GCLOUD_PROJECT === project &&
-    env.FIRESTORE_EMULATOR_HOST === "127.0.0.1:8080" &&
-    env.FIREBASE_AUTH_EMULATOR_HOST === "127.0.0.1:9099";
-}
 
 function validId(value) {
   return typeof value === "string" && /^[A-Za-z0-9_-]{1,160}$/.test(value) &&
@@ -132,4 +125,12 @@ async function manageAppointmentPresence23(request, {now = Date.now} = {}) {
   });
 }
 
-module.exports = {localPresence23Enabled, manageAppointmentPresence23};
+async function readClosureEvidence(tx, db, id, scope, now) {
+  const ref = db.doc(
+      `appointment_presence_23_qa/${id}/windows/${scope.startAtMs}`,
+  );
+  return projectPresence((await tx.get(ref)).data(), scope, now);
+}
+
+module.exports = {localPresence23Enabled, manageAppointmentPresence23,
+  readClosureEvidence, validId};
