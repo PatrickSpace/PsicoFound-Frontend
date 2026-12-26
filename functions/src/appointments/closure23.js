@@ -7,6 +7,8 @@ const {readClosureEvidence, validId} = require("./presence23");
 const {normalizeModality} = require("../matching/modality");
 const {resolveSchedule} = require("./schedulePolicy.mjs");
 const {blockRef} = require("../accounts/privacy17Gate");
+const {queueClosureReminder23, closureReminders23Enabled, closureReminderRef} =
+  require("../notifications/closureReminders23");
 const {project, closureCollection, lockCollection, localClosure23Enabled,
   localClosureExpiry23Enabled} = require("./closure23Gate");
 
@@ -119,6 +121,7 @@ async function manageAppointmentClosure23(request, {clock = Date.now} = {}) {
       };
       tx.create(ref, row);
       tx.create(lockRef, {appointmentId});
+      queueClosureReminder23(tx, db, appointmentId, row);
       return statusView(row, mode, now);
     }
 
@@ -204,6 +207,9 @@ function advanceClosure(tx, current, {
         evidence.reason ?? "insufficient_evidence"),
   };
   tx.set(ref, next);
+  if (closureReminders23Enabled()) {
+    tx.delete(closureReminderRef(ref.firestore, ref.id));
+  }
   if (eligible) {
     const update = {
       estado: "realizada", version: Number(appointment.version || 1) + 1,
@@ -274,8 +280,36 @@ async function expireAppointmentClosure23(db, appointmentId, now) {
   }, {maxAttempts: 3});
 }
 
+async function pendingClosureReminder23(tx, db, id, closedAtMs, now) {
+  if (!closureReminders23Enabled() ||
+      db.projectId !== project || !validId(id)) return null;
+  const row = (await tx.get(db.doc(`${closureCollection}/${id}`))).data();
+  if (row?.state !== "pending_confirmation" || row.patientDecision !== null ||
+      row.reason !== null || row.closedAtMs !== closedAtMs ||
+      row.deadlineAtMs !== closedAtMs + responseWindowMs ||
+      now < closedAtMs || now >= row.deadlineAtMs) return null;
+
+  const subject = await readClosureSubject(tx, db, id);
+  if (!subject || subject.therapy.estado !== "activo" ||
+      subject.appointment.estado !== "confirmada" ||
+      Number(subject.appointment.version || 1) !== row.appointmentVersion) {
+    return null;
+  }
+  const scope = await readClosureScope(tx, db, subject);
+  if (!scope || !sameClosureScope(row, subject.therapyRef.id, scope) ||
+      row.startAtMs !== scope.startAtMs || row.modality !== scope.modality) {
+    return null;
+  }
+  const lock = await tx.get(db.doc(
+      `${lockCollection}/${subject.therapyRef.id}`,
+  ));
+  return lock.get("appointmentId") === id ?
+    {recipientUid: scope.patientUid, therapyId: subject.therapyRef.id} : null;
+}
+
 function unavailable() {
   return new HttpsError("permission-denied", "Cierre de cita no disponible.");
 }
 
-module.exports = {manageAppointmentClosure23, expireAppointmentClosure23};
+module.exports = {manageAppointmentClosure23, expireAppointmentClosure23,
+  pendingClosureReminder23};

@@ -7,6 +7,11 @@ const {HttpsError} = require("firebase-functions/v2/https");
 const {requirePatientRole} = require("../accounts/accessPolicy");
 const {blockRef} = require("../accounts/privacy17Gate");
 const {rolesOf} = require("../accounts/rolesOf");
+const {pendingClosureReminder23} = require("../appointments/closure23");
+const {
+  SCHEDULE_COLLECTION, CLOSURE_MILESTONES_MS,
+  closureReminders23Enabled, closureReminderRef,
+} = require("./closureReminders23");
 
 const {
   canAccessCrisisNotice28, readCrisisAlertRevision28,
@@ -24,7 +29,6 @@ const SESSION_PATH = {
   patient: "/sesiones", psychologist: "/psicologo/sesiones",
 };
 const PAGE_SIZE = 25;
-const SCHEDULE_COLLECTION = "notification_center_30_schedule_qa";
 const MAX_SCHEDULE_ERRORS = 3;
 const MAX_EMAIL_ATTEMPTS = 3;
 const MINUTE_MS = 60_000;
@@ -40,7 +44,8 @@ function localInbox30Enabled(env = process.env) {
   return env.ENABLE_NOTIFICATION_CENTER_30_QA === "true" &&
     env.FUNCTIONS_EMULATOR === "true" &&
     env.GCLOUD_PROJECT === PROJECT &&
-    env.FIRESTORE_EMULATOR_HOST === "127.0.0.1:8080" &&
+    ["127.0.0.1:8080", "127.0.0.1:8189"]
+        .includes(env.FIRESTORE_EMULATOR_HOST) &&
     env.FIREBASE_AUTH_EMULATOR_HOST === "127.0.0.1:9099";
 }
 
@@ -88,6 +93,7 @@ function scheduleTime(clock) {
 
 // Disabled crisis jobs stay out of the regular due-work scan.
 function deadlineField(snapshot) {
+  if (snapshot?.get("kind") === "closure23") return "closureDueAtMs";
   return snapshot?.get("crisisReminder") === true ? "crisisDueAtMs" : "dueAtMs";
 }
 
@@ -221,7 +227,9 @@ function present(doc, mode) {
   const value = doc.data();
   const template = TEMPLATES[value.priority];
   return {
-    id: doc.id, priority: value.priority, title: template.title,
+    id: doc.id, priority: value.priority,
+    title: value.closureReminder23 ?
+      "Recordatorio de confirmación de sesión" : template.title,
     actionPath: template.action === "sessions" ?
       SESSION_PATH[mode] : "/configuracion",
     createdAtMs: value.createdAt.toMillis(),
@@ -254,7 +262,9 @@ async function enqueueNotification30QA(app, data, nowMs = Date.now()) {
     (await prepareNotification(tx, db, data, nowMs))());
 }
 
-async function prepareNotification(tx, db, data, nowMs, alertRevision) {
+async function prepareNotification(
+    tx, db, data, nowMs, alertRevision, closureReminder23 = false,
+) {
   const {eventId, recipientUid, mode, priority, therapyId} = data;
   const crisisAlert = alertRevision !== undefined;
   const id = createHash("sha256").update(eventId).digest("hex");
@@ -263,12 +273,14 @@ async function prepareNotification(tx, db, data, nowMs, alertRevision) {
   const prior = (await tx.get(ref)).data();
   if (prior) {
     if (prior.priority !== priority ||
+        Boolean(prior.closureReminder23) !== closureReminder23 ||
         (prior.reviewScope?.therapyId ?? prior.therapyId) !== therapyId) {
       throw new Error("Conflicting notification event replay.");
     }
     return () => ({id, created: false});
   }
-  const queueEmail = therapyId !== undefined && urgentEmailEnabled();
+  const queueEmail = !closureReminder23 &&
+    therapyId !== undefined && urgentEmailEnabled();
   const scopedPatient = mode === "patient" && therapyId !== undefined;
   const emailScope = (queueEmail || scopedPatient) ?
     await requireEmailAssignment(tx, db, recipientUid, mode, therapyId) :
@@ -302,6 +314,7 @@ async function prepareNotification(tx, db, data, nowMs, alertRevision) {
   return () => {
     tx.create(ref, {
       ...(crisisAlert ? {crisisAlert, alertRevision} : {}),
+      ...(closureReminder23 ? {closureReminder23} : {}),
       ...(crisisReminder ? {crisisReminder} : {}),
       ...(operationsReference ? {operationsReference} : {}),
       ...(reminderPolicy ? {reminderPolicy} : {}),
@@ -310,14 +323,18 @@ async function prepareNotification(tx, db, data, nowMs, alertRevision) {
       priority, createdAt, readAt: null,
       orderKey: orderKey(TEMPLATES[priority].rank, nowMs, id),
     });
+    const capture = closureReminder23 ? attemptEmailCapture({
+      tx, ref, notice: {createdAt, closureReminder23}, mode, key: "closure",
+      job: {attempts: 0, reference: randomUUID()},
+    }) : null;
     const projection = operationsRef(db, {operationsReference});
     if (projection) {
       tx.create(projection, {
         schemaVersion: 1, priority, recipientRole: mode, createdAt,
         readAt: null, reviewedAt: null,
         reviewState: reviewScope ? "pending" : "not_applicable",
-        deliveryState: queueEmail ? "pending" : "web_only",
-        deliveryUpdatedAt: null,
+        deliveryState: capture?.status ?? (queueEmail ? "pending" : "web_only"),
+        deliveryUpdatedAt: capture?.updatedAt ?? null,
         reminderState: queueEmail && reviewScope &&
             (!crisisAlert || crisisReminder) ?
           "waiting" : "not_applicable",
@@ -448,8 +465,9 @@ function attemptEmailCapture({
   }
   const reminder = key !== "urgent";
   tx.create(emailRecord(ref, "email_captures", key), {
-    subject: reminder ? "Tienes un aviso urgente pendiente de revisión" :
-      "Tienes un aviso urgente",
+    subject: notice.closureReminder23 ? "Tienes un recordatorio" :
+      (reminder ? "Tienes un aviso urgente pendiente de revisión" :
+        "Tienes un aviso urgente"),
     body: "Inicia sesión y abre Notificaciones para consultar tu aviso.",
     occurredAt: notice.createdAt,
     reference: job.reference,
@@ -643,6 +661,55 @@ async function tickUrgentReminder30QA(app, {recipientUid, mode, id},
   });
 }
 
+async function tickClosureReminder23(db, work, nowMs, simulateFailure) {
+  return db.runTransaction(async (tx) => {
+    const latest = await tx.get(work.ref);
+    if (staleSchedule(latest, deadline(work), nowMs)) return {status: "stale"};
+    const {appointmentId, closedAtMs, step, kind} = latest.data();
+    if (kind !== "closure23" || typeof appointmentId !== "string" ||
+        !/^[A-Za-z0-9_-]{1,160}$/.test(appointmentId) ||
+        closureReminderRef(db, appointmentId).path !== work.ref.path ||
+        !Number.isSafeInteger(closedAtMs) || closedAtMs < 0 ||
+        !Number.isInteger(step) || CLOSURE_MILESTONES_MS[step] === undefined) {
+      throw new Error("Invalid QA closure schedule entry.");
+    }
+    const target = await pendingClosureReminder23(
+        tx, db, appointmentId, closedAtMs, nowMs,
+    );
+    if (!target) {
+      advanceSchedule(tx, latest);
+      return {status: "suppressed"};
+    }
+    // An overdue tick sends only the latest applicable milestone.
+    const dueStep = CLOSURE_MILESTONES_MS.findLastIndex(
+        (offset) => closedAtMs + offset <= nowMs,
+    );
+    if (dueStep < step) return {status: "not_due"};
+    if (simulateFailure) throw new Error("QA capture unavailable.");
+    let prepare;
+    try {
+      prepare = await prepareNotification(tx, db, {
+        ...target, mode: "patient", priority: "important",
+        eventId: `closure23-${appointmentId}-${dueStep}`,
+      }, nowMs, undefined, true);
+    } catch (error) {
+      if (!(error instanceof HttpsError) ||
+          error.code !== "permission-denied") throw error;
+      advanceSchedule(tx, latest);
+      return {status: "suppressed"};
+    }
+    const {created} = prepare();
+    const nextStep = dueStep + 1;
+    const next = CLOSURE_MILESTONES_MS[nextStep];
+    if (next === undefined) advanceSchedule(tx, latest);
+    else {
+      tx.update(latest.ref, {step: nextStep,
+        closureDueAtMs: closedAtMs + next, infrastructureErrors: 0});
+    }
+    return {status: created ? "captured" : "stale"};
+  });
+}
+
 async function postponeScheduleError(db, snapshot, nowMs) {
   return db.runTransaction(async (tx) => {
     const latest = await tx.get(snapshot.ref);
@@ -663,7 +730,9 @@ async function postponeScheduleError(db, snapshot, nowMs) {
 async function runNotificationSchedule30QA(app,
     {clock = Date.now, limit = 10, simulateFailure = false} = {}) {
   const db = inbox(app);
-  if (!scheduleEnabled() || !urgentEmailEnabled() || !remindersEnabled()) {
+  const closureReminders = closureReminders23Enabled();
+  if (!scheduleEnabled() || !urgentEmailEnabled() ||
+      (!remindersEnabled() && !closureReminders)) {
     throw new HttpsError("failed-precondition", "Ejecución QA inactiva.");
   }
   if (!Number.isInteger(limit) || limit < 1 || limit > PAGE_SIZE) {
@@ -674,7 +743,8 @@ async function runNotificationSchedule30QA(app,
       .where(field, ">=", 0).where(field, "<=", nowMs)
       .orderBy(field).limit(limit + 1).get();
   const pages = await Promise.all([
-    due("dueAtMs"),
+    ...(remindersEnabled() ? [due("dueAtMs")] : []),
+    ...(closureReminders ? [due("closureDueAtMs")] : []),
     ...(crisisRemindersEnabled() ? [due("crisisDueAtMs")] : []),
   ]);
   const pending = pages.flatMap((page) => page.docs)
@@ -685,19 +755,24 @@ async function runNotificationSchedule30QA(app,
     const dueAtMs = deadline(work);
     let status;
     try {
-      validateScope(recipientUid, mode);
-      if (typeof id !== "string" || !/^[a-f0-9]{64}$/.test(id) ||
-          !["email", "reminder"].includes(kind) ||
-          scheduleRef(db, items(db, recipientUid, mode).doc(id), kind).id !==
-            work.id) {
-        throw new Error("Invalid QA schedule entry.");
+      if (kind === "closure23") {
+        status = (await tickClosureReminder23(db, work, nowMs, simulateFailure))
+            .status;
+      } else {
+        validateScope(recipientUid, mode);
+        if (typeof id !== "string" || !/^[a-f0-9]{64}$/.test(id) ||
+            !["email", "reminder"].includes(kind) ||
+            scheduleRef(db, items(db, recipientUid, mode).doc(id), kind).id !==
+              work.id) {
+          throw new Error("Invalid QA schedule entry.");
+        }
+        const handler = kind === "email" ?
+          captureUrgentEmail30QA : tickUrgentReminder30QA;
+        const result = await handler(app, {id, recipientUid, mode}, {
+          clock: () => nowMs, expectedDueAtMs: dueAtMs, simulateFailure,
+        });
+        status = result.status;
       }
-      const handler = kind === "email" ?
-        captureUrgentEmail30QA : tickUrgentReminder30QA;
-      const result = await handler(app, {id, recipientUid, mode}, {
-        clock: () => nowMs, expectedDueAtMs: dueAtMs, simulateFailure,
-      });
-      status = result.status;
     } catch {
       await postponeScheduleError(db, work, nowMs);
       status = "infrastructure_error";
