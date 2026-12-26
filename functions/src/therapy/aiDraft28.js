@@ -219,4 +219,6 @@ async function expireAiDrafts28QA(app, {nowMs = Date.now(), limit = 25} = {}) {
   return {archived, hasMore: page.size > limit};
 }
 
-module.exports = {localAiDraft28Enabled, manageAiDraft28, expireAiDrafts28QA};
+module.exports = {
+  localAiDraft28Enabled, manageAiDraft28, expireAiDrafts28QA, inactiveReason,
+};

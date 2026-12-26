@@ -211,6 +211,10 @@ const {localAiDraft28Enabled, manageAiDraft28} = require("./src/therapy/aiDraft2
 exports.manageAiDraft28 = onCall(
     {localGate: localAiDraft28Enabled, verifiedEmailRequired: true}, manageAiDraft28,
 );
+const {localAiSummary28Enabled, manageAiSummary28} = require("./src/therapy/aiSummary28");
+exports.manageAiSummary28 = onCall(
+    {localGate: localAiSummary28Enabled, verifiedEmailRequired: true}, manageAiSummary28,
+);
 exports.manageDiaryEvolution =
   onCall({localGate: localPrivacyEnabled}, manageDiaryEvolution);
 exports.manageTherapyDiarySharing = onCall({localGate: localPrivacyEnabled}, manageTherapyDiarySharing);
