@@ -2,14 +2,18 @@ const COLLECTION = "lumis_31_qa_events";
 const MAX_OPEN = 128;
 
 function reportingEnabled(db, env = process.env) {
-  return env.ENABLE_LUMIS_31_REPORT_QA === "true" &&
-    env.ENABLE_LUMIS_31_WEB_QA === "true" &&
+  const project = env.GCLOUD_PROJECT;
+  const policyDemo = project === "demo-lurems-31" &&
+    env.ENABLE_LUMIS_31_WEB_QA === "true";
+  const sharedDemo = project === "demo-lurems-followup" &&
+    env.ENABLE_LUMIS_31_SHARED_QA === "true" &&
+    env.ENABLE_AI_DRAFT_LUMIS_28_QA === "true";
+  return (policyDemo || sharedDemo) && db.projectId === project &&
+    env.ENABLE_LUMIS_31_REPORT_QA === "true" &&
     env.ENABLE_LUMIS_28_QA === "true" &&
     env.FUNCTIONS_EMULATOR === "true" &&
-    env.GCLOUD_PROJECT === "demo-lurems-31" &&
     env.FIRESTORE_EMULATOR_HOST === "127.0.0.1:8080" &&
-    env.FIREBASE_AUTH_EMULATOR_HOST === "127.0.0.1:9099" &&
-    db.projectId === "demo-lurems-31";
+    env.FIREBASE_AUTH_EMULATOR_HOST === "127.0.0.1:9099";
 }
 
 function crisisReportingEnabled(db, env = process.env) {
