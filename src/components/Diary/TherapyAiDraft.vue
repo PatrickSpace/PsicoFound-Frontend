@@ -19,7 +19,11 @@
         Disponible hasta el <time :datetime="new Date(draft.expiresAtMs).toISOString()">{{ formatDate.format(draft.expiresAtMs) }}</time>
         <span class="d-inline-block"> (hora de Lima)</span>.
     </p>
-    <template v-if="opened && draft?.state === 'active'">
+    <TherapyAiSummary v-if="showSummary && opened && draft?.state === 'active'"
+      :therapy-id="therapyId" :draft-id="draft.draftId" :draft-version="draft.version"
+      @back="returnFromSummary" @saved="summarySaved" @permission-changed="summaryDenied"
+      @unavailable="summaryUnavailable" />
+    <template v-else-if="opened && draft?.state === 'active'">
       <ol v-if="draft.turns.length" class="ai-draft__messages mb-4" aria-label="Conversación del borrador">
         <li v-for="(turn, index) in draft.turns" :key="index">
           <p class="font-weight-medium text-caption">Tú</p>
@@ -38,6 +42,8 @@
         <div class="d-flex flex-wrap ga-2">
           <v-btn type="submit" color="secondary" variant="flat"
             :disabled="Boolean(busy) || !message.trim()">Enviar y guardar en borrador</v-btn>
+          <v-btn v-if="aiSummary28QA && summaryAvailable" type="button" variant="tonal" color="secondary"
+            :disabled="Boolean(busy)" @click="showSummary = true">Terminar y preparar ficha</v-btn>
           <v-dialog v-model="confirmDiscard" max-width="440" aria-labelledby="ai-draft-discard">
             <template #activator="{ props }">
               <v-btn v-bind="props" variant="text" :disabled="Boolean(busy)">Descartar borrador</v-btn>
@@ -60,13 +66,16 @@
 <script setup>
 import { onBeforeUnmount, onMounted, ref } from "vue";
 import { createOperationId } from "@/services/citaService";
-import { manageAiDraft28 } from "@/services/therapyDiaryPrivacyService";
+import TherapyAiSummary from "@/components/Diary/TherapyAiSummary.vue";
+import { aiSummary28QA, manageAiDraft28 } from "@/services/therapyDiaryPrivacyService";
 
 const props = defineProps({ therapyId: { type: String, required: true } });
 const emit = defineEmits(["permission-changed"]);
 const available = ref(true);
 const draft = ref(null);
 const opened = ref(false);
+const showSummary = ref(false);
+const summaryAvailable = ref(true);
 const message = ref("");
 const busy = ref("");
 const quiet = ref(false);
@@ -87,6 +96,7 @@ function call(action, options) {
 function conceal({ clearMessage = true } = {}) {
   draft.value = null;
   opened.value = false;
+  showSummary.value = false;
   confirmDiscard.value = false;
   if (clearMessage) message.value = "";
   clearTimeout(expiryTimer);
@@ -193,6 +203,31 @@ function discard() {
   });
 }
 
+function returnFromSummary(discarded = false) {
+  showSummary.value = false;
+  notice.value = discarded ? "Ficha descartada. Puedes continuar la conversación." : "";
+  refresh(true, false, Boolean(discarded));
+}
+
+function summarySaved() {
+  showSummary.value = false;
+  notice.value = "Ficha guardada. La ficha y la conversación siguen siendo privadas.";
+  refresh(false, false, true);
+}
+
+function summaryUnavailable() {
+  summaryAvailable.value = false;
+  showSummary.value = false;
+  notice.value = "La ficha no está disponible en esta sesión de prueba.";
+  refresh(true, false, true);
+}
+
+function summaryDenied() {
+  ++scope;
+  conceal();
+  emit("permission-changed");
+}
+
 function onVisibility() {
   if (document.visibilityState === "hidden") {
     if (busy.value || opened.value) {
@@ -210,7 +245,9 @@ onMounted(() => {
   refresh();
   document.addEventListener("visibilitychange", onVisibility);
   pollTimer = window.setInterval(() => {
-    if (opened.value && document.visibilityState === "visible") refresh(true, true);
+    if (opened.value && !showSummary.value && document.visibilityState === "visible") {
+      refresh(true, true);
+    }
   }, 30_000);
 });
 

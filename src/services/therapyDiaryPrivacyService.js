@@ -45,3 +45,10 @@ export const aiDraft28QA = aiContext28QA &&
 export function manageAiDraft28(therapyId, action, options = {}) {
   return callFollowup("manageAiDraft28", { therapyId, action, ...options });
 }
+
+export const aiSummary28QA = aiDraft28QA &&
+  import.meta.env.VITE_ENABLE_AI_SUMMARY_28_QA === "true";
+
+export function manageAiSummary28(therapyId, action, options = {}) {
+  return callFollowup("manageAiSummary28", { therapyId, action, ...options });
+}
