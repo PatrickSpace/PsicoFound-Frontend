@@ -617,8 +617,9 @@ test("only the current authorized draft can opt into separate public balance pro
   }
 });
 
+const crisisReminderEnabled = process.env.ENABLE_NOTIFICATION_CENTER_30_CRISIS_REMINDERS_QA === "true";
 const alertsEnabled = process.env.ENABLE_AI_DRAFT_ALERTS_28_QA === "true";
-const { captureUrgentEmail30QA, tickUrgentReminder30QA } = require("../functions/src/notifications/inbox30");
+const { captureUrgentEmail30QA, tickUrgentReminder30QA, runNotificationSchedule30QA } = require("../functions/src/notifications/inbox30");
 const alertConsent = (action = "status", revision, who = "B", therapy = therapyId) =>
   httpCall(who, "manageCrisisAlertConsent28", {
     therapyId: therapy, action, ...(action === "status" ? {} : { revision }),
@@ -672,8 +673,13 @@ test("consented crisis notice is generic, scoped to the linked professional and 
     for (const key of ["crisisAlert", "alertRevision", "therapyId", "draftId", "patientUid", "professionalUid", "body"]) {
       assert.equal(projection.get(key), undefined);
     }
-    assert.equal(projection.get("reminderState"), "not_applicable");
-    assert.equal((await tickUrgentReminder30QA(app, target)).status, "not_queued");
+    assert.equal(projection.get("reminderState"), crisisReminderEnabled ? "waiting" : "not_applicable");
+    if (!crisisReminderEnabled) {
+      const before = await source.collection("reminder_state").doc("urgent").get();
+      assert.equal((await tickUrgentReminder30QA(app, target)).status, "not_queued");
+      assert.equal(before.exists, false);
+      assert.equal((await before.ref.get()).exists, false);
+    }
     assert.equal((await db.collection("therapy_ai_record_shares_qa").get()).empty, true);
     assert.equal((await db.doc(`therapy_diary_consents/${therapyId}`).get()).exists, false);
     const first = await reviewCrisis(notice.id);
@@ -743,6 +749,116 @@ test("alert flag off leaves crisis support available and queues no notices", {
     assert.equal((await draft("append", content(start.draftId, 0, "flags-off-support", crisisText))).state, "saved");
     assert.match((await draft("resume")).turns[0].answer, /servicios de emergencia/);
     assert.deepEqual((await crisisInbox()).items, []);
+    const db = adminFirestore.getFirestore(app);
+    assert.equal((await db.collection("notification_center_30_schedule_qa").get()).empty, true);
+    assert.equal((await db.collection("notification_center_30_operations_qa").get()).empty, true);
+  } finally {
+    await adminApps.deleteApp(app);
+  }
+});
+
+test("crisis reminders reuse the timed runner, recheck consent, and never charge Lumis", {
+  skip: !enabled || !metered || !crisisEnabled || !alertsEnabled || !crisisReminderEnabled,
+}, async () => {
+  const app = await seedPrivacy17();
+  const db = adminFirestore.getFirestore(app);
+  const minute = 60_000;
+  const queue = db.collection("notification_center_30_schedule_qa");
+  const runAt = (now, simulateFailure = false) =>
+    runNotificationSchedule30QA(app, { clock: () => now, simulateFailure });
+  const crisisEpisode = async (id) => {
+    const start = await open(id);
+    assert.equal((await draft("append", content(start.draftId, 0, id + "-turn", crisisText))).state, "saved");
+    const [notice] = (await crisisInbox()).items;
+    const source = db.doc(`notification_center_qa/${accounts.A.uid}/roles/psychologist/items/${notice.id}`);
+    return {
+      notice, start, source,
+      ops: db.doc(`notification_center_30_operations_qa/${(await source.get()).get("operationsReference")}`),
+      captures: source.collection("email_captures"),
+    };
+  };
+  const ledgerState = async () => (await db.collection("lumis_usage_qa").get()).docs
+    .map(doc => [doc.id, doc.updateTime.toMillis(), doc.get("chargedMicros")]);
+  try {
+    await consent("grant", 0);
+    await alertConsent("grant", 0);
+    const first = await crisisEpisode("reminders-crisis-first");
+    const t0 = first.notice.createdAtMs;
+    const ledger = await ledgerState();
+    assert.equal(ledger.length, 1);
+    assert.equal(ledger[0][2], 0);
+    assert.equal((await first.ops.get()).get("reminderState"), "waiting");
+    assert.equal((await queue.where("crisisDueAtMs", "==", t0 + 15 * minute).get()).size, 1);
+
+    const target = { id: first.notice.id, recipientUid: accounts.A.uid, mode: "psychologist" };
+    assert.deepEqual((await runAt(t0 + 1)).outcomes, { captured: 1 });
+    const flag = "ENABLE_NOTIFICATION_CENTER_30_CRISIS_REMINDERS_QA";
+    const pending = (await queue.where("crisisDueAtMs", "==", t0 + 15 * minute).get()).docs[0];
+    process.env[flag] = "false";
+    try {
+      const existing = await first.source.collection("reminder_state").doc("urgent").get();
+      assert.deepEqual(await tickUrgentReminder30QA(app, target, { clock: () => t0 + 15 * minute }),
+        { status: "disabled" });
+      assert.equal((await existing.ref.get()).exists, false);
+      assert.deepEqual((await runAt(t0 + 15 * minute)).outcomes, {});
+      assert.ok((await pending.ref.get()).updateTime.isEqual(pending.updateTime));
+    } finally { process.env[flag] = "true"; }
+
+    await deny(tickUrgentReminder30QA(app, { ...target, mode: "patient" }));
+    assert.deepEqual(await tickUrgentReminder30QA(app, { ...target, recipientUid: accounts.D.uid }),
+      { status: "not_queued" });
+    await httpCall("A", "markNotificationCenter30Read", { mode: "psychologist", id: first.notice.id });
+    const marked = (await crisisInbox()).items[0];
+    assert.ok(marked.readAtMs > 0 && marked.reviewedAtMs === null);
+    assert.deepEqual((await runAt(t0 + 15 * minute - 1)).outcomes, {});
+    const sameTick = await Promise.all([runAt(t0 + 15 * minute), runAt(t0 + 15 * minute)]);
+    assert.equal(sameTick.reduce((sum, result) => sum + (result.outcomes.captured ?? 0), 0), 1);
+    assert.equal((await first.ops.get()).get("nextReminderAtMs"), t0 + 60 * minute);
+
+    const late = t0 + 120 * minute;
+    assert.deepEqual((await runAt(late)).outcomes, { captured: 1 });
+    assert.deepEqual((await runAt(late)).outcomes, {});
+    assert.equal((await first.ops.get()).get("nextReminderAtMs"), late + 240 * minute);
+    assert.equal((await first.captures.get()).size, 3);
+    for (const record of (await first.captures.get()).docs) {
+      assert.deepEqual(Object.keys(record.data()).sort(), ["body", "link", "occurredAt", "reference", "subject"]);
+      assert.equal(JSON.stringify(record.data()).includes(crisisText), false);
+    }
+
+    const due = late + 240 * minute;
+    for (let retry = 0; retry < 3; retry++) {
+      assert.deepEqual((await runAt(due + retry * minute, true)).outcomes,
+        { [retry < 2 ? "retryable" : "failed"]: 1 });
+    }
+    assert.equal((await first.source.collection("email_outbox").doc("reminder-3").get()).get("attempts"), 3);
+    assert.equal((await first.captures.get()).size, 3);
+    assert.deepEqual((await runAt(due + 242 * minute, true)).outcomes, { retryable: 1 });
+    await alertConsent("revoke", 1);
+    assert.deepEqual((await runAt(due + 243 * minute)).outcomes, { stopped: 1 });
+    assert.equal((await first.ops.get()).get("reminderStopReason"), "authorization_changed");
+    assert.equal((await first.ops.get()).get("lastReminderState"), "suppressed");
+    assert.equal((await queue.get()).size, 0);
+    assert.deepEqual(await ledgerState(), ledger);
+
+    await draft("discard", { draftId: first.start.draftId, version: 1 });
+    await alertConsent("grant", 2);
+    const config = db.doc("runtime_controls/notification_center_30_reminders");
+    await config.set({ version: "crisis-policy-v2" });
+    await config.collection("versions").doc("crisis-policy-v2").set({
+      version: "crisis-policy-v2", firstMinutes: 20, secondMinutes: 70, repeatMinutes: 250,
+    });
+    const second = await crisisEpisode("reminders-crisis-second");
+    const t1 = second.notice.createdAtMs;
+    assert.equal((await second.source.get()).get("reminderPolicy.version"), "crisis-policy-v2");
+    assert.equal((await queue.where("crisisDueAtMs", "==", t1 + 20 * minute).get()).size, 1);
+    assert.deepEqual((await runAt(t1 + 1)).outcomes, { captured: 1 });
+    const beforeReview = await ledgerState();
+    await reviewCrisis(second.notice.id);
+    assert.deepEqual((await runAt(t1 + 40 * minute)).outcomes, { stopped: 1 });
+    assert.equal((await second.ops.get()).get("reminderStopReason"), "already_reviewed");
+    assert.equal((await second.captures.get()).size, 1);
+    assert.equal((await queue.get()).size, 0);
+    assert.deepEqual(await ledgerState(), beforeReview);
   } finally {
     await adminApps.deleteApp(app);
   }

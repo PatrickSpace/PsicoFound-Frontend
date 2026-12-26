@@ -6,7 +6,7 @@ import { seedPrivacy17 } from "../helpers/privacy17-fixtures.mjs";
 import { httpCall } from "../helpers/patient-http.mjs";
 
 const require = createRequire(import.meta.url);
-const { enqueueNotification30QA } = require("../../functions/src/notifications/inbox30");
+const { enqueueNotification30QA, runNotificationSchedule30QA } = require("../../functions/src/notifications/inbox30");
 const enabled = process.env.VITE_ENABLE_NOTIFICATION_CENTER_30_QA === "true";
 
 async function signIn(page, who, mode) {
@@ -248,8 +248,22 @@ test("consented crisis signal reaches the professional inbox and can be reviewed
     await expect(rows).toHaveCount(1);
     await expect(dialog.getByText(crisisText, { exact: true })).toHaveCount(0);
     await expect(rows).toContainText("Pendiente de revisión");
+    let run;
+    if (process.env.ENABLE_NOTIFICATION_CENTER_30_CRISIS_REMINDERS_QA === "true") {
+      const [notice] = (await httpCall("A", "listNotificationCenter30", { mode: "psychologist" })).items;
+      const base = notice.createdAtMs;
+      run = (minutes) => runNotificationSchedule30QA(app, { clock: () => base + minutes * 60_000 });
+      await rows.getByRole("button", { name: "Marcar como leída" }).click();
+      await expect(rows).toContainText("Leída");
+      await expect(rows).toContainText("Pendiente de revisión");
+      expect((await run(0)).outcomes).toEqual({ captured: 1 });
+      expect((await run(15)).outcomes).toEqual({ captured: 1 });
+    }
     await rows.getByRole("button", { name: "Confirmar revisión" }).click();
     await expect(rows).toContainText("Revisada ·");
+    if (run) {
+      expect((await run(60)).outcomes).toEqual({ stopped: 1 });
+    }
     await button(page, "Retirar permiso de avisos").click();
     await expect(page.getByText("Avisos desactivados para esta terapia")).toBeVisible();
     await expect(page.getByText("Contexto IA autorizado")).toBeVisible();

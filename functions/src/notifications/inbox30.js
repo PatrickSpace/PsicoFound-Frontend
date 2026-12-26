@@ -10,6 +10,7 @@ const {rolesOf} = require("../accounts/rolesOf");
 
 const {
   canAccessCrisisNotice28, readCrisisAlertRevision28,
+  localCrisisAlerts28Enabled,
 } = require("../therapy/crisisAlertConsent28");
 
 const PROJECT = "demo-lurems-followup";
@@ -66,6 +67,11 @@ function remindersEnabled() {
   return process.env.ENABLE_NOTIFICATION_CENTER_30_REMINDERS_QA === "true";
 }
 
+function crisisRemindersEnabled() {
+  return process.env.ENABLE_NOTIFICATION_CENTER_30_CRISIS_REMINDERS_QA ===
+    "true" && remindersEnabled() && localCrisisAlerts28Enabled();
+}
+
 function scheduleRef(db, noticeRef, kind) {
   const id = createHash("sha256").update(noticeRef.path + "/" + kind)
       .digest("hex");
@@ -80,10 +86,24 @@ function scheduleTime(clock) {
   return nowMs;
 }
 
+// Disabled crisis jobs stay out of the regular due-work scan.
+function deadlineField(snapshot) {
+  return snapshot?.get("crisisReminder") === true ? "crisisDueAtMs" : "dueAtMs";
+}
+
+function deadline(snapshot) {
+  return snapshot?.get(deadlineField(snapshot));
+}
+
 function advanceSchedule(tx, snapshot, dueAtMs = null) {
   if (!snapshot?.exists) return;
-  if (dueAtMs === null) tx.delete(snapshot.ref);
-  else tx.update(snapshot.ref, {dueAtMs, infrastructureErrors: 0});
+  if (dueAtMs === null) {
+    tx.delete(snapshot.ref);
+  } else {
+    tx.update(snapshot.ref, {
+      [deadlineField(snapshot)]: dueAtMs, infrastructureErrors: 0,
+    });
+  }
 }
 
 async function readSchedule(tx, db, ref, kind) {
@@ -93,7 +113,7 @@ async function readSchedule(tx, db, ref, kind) {
 
 function staleSchedule(job, expected, nowMs) {
   return expected !== undefined &&
-    (job?.get("dueAtMs") !== expected || expected > nowMs);
+    (deadline(job) !== expected || expected > nowMs);
 }
 
 function adminCadenceEnabled() {
@@ -258,18 +278,31 @@ async function prepareNotification(tx, db, data, nowMs, alertRevision) {
       await reviewAssignment(tx, db, recipientUid, therapyId)) : null;
   const scheduleEmail = queueEmail && scheduleEnabled() &&
     remindersEnabled();
-  const scheduleReminder = scheduleEmail && reviewScope && !crisisAlert;
+  let crisisReminder = Boolean(crisisAlert && queueEmail && reviewScope &&
+    crisisRemindersEnabled());
   let reminderPolicy = null;
-  if (queueEmail && reviewScope && !crisisAlert && adminCadenceEnabled()) {
-    reminderPolicy = await readAdminReminderPolicy(tx, db);
-  } else if (scheduleReminder) {
-    reminderPolicy = await readReminderPolicy(tx, db);
+  if (queueEmail && reviewScope && (!crisisAlert || crisisReminder)) {
+    try {
+      if (adminCadenceEnabled()) {
+        reminderPolicy = await readAdminReminderPolicy(tx, db);
+      } else if (scheduleEmail || crisisReminder) {
+        reminderPolicy = await readReminderPolicy(tx, db);
+      }
+    } catch (error) {
+      if (!crisisReminder || !(error instanceof HttpsError) ||
+          error.code !== "failed-precondition") throw error;
+      // A missing or invalid cadence must not block the initial crisis notice.
+      crisisReminder = false;
+    }
   }
+  const scheduleReminder = scheduleEmail && reviewScope &&
+    (!crisisAlert || crisisReminder);
   const operationsReference = operationsEnabled() ? randomUUID() : null;
   const createdAt = Timestamp.fromMillis(nowMs);
   return () => {
     tx.create(ref, {
       ...(crisisAlert ? {crisisAlert, alertRevision} : {}),
+      ...(crisisReminder ? {crisisReminder} : {}),
       ...(operationsReference ? {operationsReference} : {}),
       ...(reminderPolicy ? {reminderPolicy} : {}),
       ...(reviewScope ? {reviewScope} : {}),
@@ -285,7 +318,8 @@ async function prepareNotification(tx, db, data, nowMs, alertRevision) {
         reviewState: reviewScope ? "pending" : "not_applicable",
         deliveryState: queueEmail ? "pending" : "web_only",
         deliveryUpdatedAt: null,
-        reminderState: queueEmail && reviewScope && !crisisAlert ?
+        reminderState: queueEmail && reviewScope &&
+            (!crisisAlert || crisisReminder) ?
           "waiting" : "not_applicable",
         reminderStopReason: null,
         remindersCaptured: 0, lastReminderState: null,
@@ -307,7 +341,9 @@ async function prepareNotification(tx, db, data, nowMs, alertRevision) {
       if (scheduleReminder) {
         tx.create(scheduleRef(db, ref, "reminder"), {
           ...target, kind: "reminder",
-          dueAtMs: nowMs + reminderPolicy.firstMinutes * MINUTE_MS,
+          ...(crisisReminder ? {crisisReminder} : {}),
+          [crisisReminder ? "crisisDueAtMs" : "dueAtMs"]:
+            nowMs + reminderPolicy.firstMinutes * MINUTE_MS,
         });
       }
     }
@@ -508,7 +544,11 @@ async function tickUrgentReminder30QA(app, {recipientUid, mode, id},
     const notice = noticeDoc.data();
     const expected = original.get("scope");
     const existing = stateDoc.data();
-    if (!expected || !notice?.reviewScope || notice.crisisAlert === true ||
+    if (notice?.crisisReminder === true && !crisisRemindersEnabled()) {
+      return {status: "disabled"};
+    }
+    if (!expected || !notice?.reviewScope ||
+        (notice.crisisAlert === true && notice.crisisReminder !== true) ||
         existing?.status === "stopped") {
       advanceSchedule(tx, work);
       const status = existing?.status === "stopped" ? "stopped" : "not_queued";
@@ -548,11 +588,11 @@ async function tickUrgentReminder30QA(app, {recipientUid, mode, id},
       await tx.get(scheduleRef(db, ref, "email")) : null;
     const initialHasDue = Number.isSafeInteger(initialWork?.get("dueAtMs"));
     const nextDueAtMs = Math.max(state.dueAtMs, state.retryAtMs ?? 0,
-        work?.get("dueAtMs") ?? 0,
+        deadline(work) ?? 0,
         work?.exists ? initialEvaluated + MINUTE_MS : 0,
         initialHasDue ? nowMs + MINUTE_MS : 0);
     if (nowMs < nextDueAtMs) {
-      if (work?.get("dueAtMs") !== nextDueAtMs) {
+      if (deadline(work) !== nextDueAtMs) {
         advanceSchedule(tx, work, nextDueAtMs);
       }
       if (!existing) {
@@ -561,7 +601,7 @@ async function tickUrgentReminder30QA(app, {recipientUid, mode, id},
         projectOperations(tx, db, notice, {
           reminderState: "active", nextReminderAtMs: nextDueAtMs,
         }, updatedAt);
-      } else if (work?.get("dueAtMs") !== nextDueAtMs && work?.exists) {
+      } else if (deadline(work) !== nextDueAtMs && work?.exists) {
         projectOperations(tx, db, notice, {
           nextReminderAtMs: nextDueAtMs,
         }, Timestamp.now());
@@ -606,7 +646,7 @@ async function tickUrgentReminder30QA(app, {recipientUid, mode, id},
 async function postponeScheduleError(db, snapshot, nowMs) {
   return db.runTransaction(async (tx) => {
     const latest = await tx.get(snapshot.ref);
-    if (latest.get("dueAtMs") !== snapshot.get("dueAtMs")) return;
+    if (deadline(latest) !== deadline(snapshot)) return;
     const previous = latest.get("infrastructureErrors");
     const count = Number.isSafeInteger(previous) && previous >= 0 ?
       previous : 0;
@@ -614,7 +654,7 @@ async function postponeScheduleError(db, snapshot, nowMs) {
     const quarantined = infrastructureErrors >= MAX_SCHEDULE_ERRORS;
     tx.update(snapshot.ref, {
       infrastructureErrors, quarantined,
-      dueAtMs: quarantined ? null : nowMs + MINUTE_MS,
+      [deadlineField(latest)]: quarantined ? null : nowMs + MINUTE_MS,
     });
   });
 }
@@ -630,12 +670,19 @@ async function runNotificationSchedule30QA(app,
     throw new TypeError("Invalid QA page size.");
   }
   const nowMs = scheduleTime(clock);
-  const snapshot = await db.collection(SCHEDULE_COLLECTION)
-      .where("dueAtMs", ">=", 0).where("dueAtMs", "<=", nowMs)
-      .orderBy("dueAtMs").limit(limit + 1).get();
+  const due = (field) => db.collection(SCHEDULE_COLLECTION)
+      .where(field, ">=", 0).where(field, "<=", nowMs)
+      .orderBy(field).limit(limit + 1).get();
+  const pages = await Promise.all([
+    due("dueAtMs"),
+    ...(crisisRemindersEnabled() ? [due("crisisDueAtMs")] : []),
+  ]);
+  const pending = pages.flatMap((page) => page.docs)
+      .sort((left, right) => deadline(left) - deadline(right));
   const outcomes = {};
-  for (const work of snapshot.docs.slice(0, limit)) {
-    const {kind, id, recipientUid, mode, dueAtMs} = work.data();
+  for (const work of pending.slice(0, limit)) {
+    const {kind, id, recipientUid, mode} = work.data();
+    const dueAtMs = deadline(work);
     let status;
     try {
       validateScope(recipientUid, mode);
@@ -657,7 +704,7 @@ async function runNotificationSchedule30QA(app,
     }
     outcomes[status] = (outcomes[status] ?? 0) + 1;
   }
-  return {hasMore: snapshot.size > limit, outcomes};
+  return {hasMore: pending.length > limit, outcomes};
 }
 
 function requestScope(request, ...extraKeys) {
@@ -765,8 +812,8 @@ async function confirmNotificationCenter30Review(request) {
     const current = await reviewAssignment(tx, db, uid, scope.therapyId);
     if (scope.therapistId !== current.therapistId) throw denied();
     if (notice.reviewedAt) return {reviewedAtMs: notice.reviewedAt.toMillis()};
-    const hasReminders = notice.crisisAlert !== true &&
-      operationsRef(db, notice) &&
+    const hasReminders = (notice.crisisAlert !== true ||
+      notice.crisisReminder === true) && operationsRef(db, notice) &&
       (await tx.get(emailRecord(ref, "email_outbox"))).exists;
     const reviewedAt = Timestamp.now();
     tx.update(ref, {
