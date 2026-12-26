@@ -1417,6 +1417,7 @@ async function manageAvailability(request) {
 }
 
 module.exports = {
+  authorizeTherapyActor,
   manageAvailability,
   changeAppointmentStatus,
   changeTherapyStatus,

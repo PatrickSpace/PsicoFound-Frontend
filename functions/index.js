@@ -250,6 +250,12 @@ exports.rescheduleAppointment = onCall(
     {minInstances: 0, timeoutSeconds: 30},
     rescheduleAppointment,
 );
+const {localPresence23Enabled, manageAppointmentPresence23} =
+  require("./src/appointments/presence23");
+exports.manageAppointmentPresence23 = onCall(
+    {localGate: localPresence23Enabled, verifiedEmailRequired: true},
+    manageAppointmentPresence23,
+);
 exports.changeAppointmentStatus = onCall(
     {minInstances: 0, timeoutSeconds: 30},
     changeAppointmentStatus,
