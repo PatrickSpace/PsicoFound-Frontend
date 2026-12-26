@@ -63,7 +63,8 @@ function onCall(options, handler) {
           const professional = user?.roles?.includes("psychologist") ||
             user?.rol === "psicologo";
           const professionalAction = professional && (PROFESSIONAL_CALLS.has(handler.name) ||
-            SHARED_CALLS.has(handler.name) && request.data?.mode === "psychologist");
+            SHARED_CALLS.has(handler.name) && request.data?.mode === "psychologist" ||
+            handler.name === "manageAiShare28" && request.data?.action === "read");
           if (state?.status === "deletion_requested" &&
               (state.receipt?.scope === "whole_account" || !professionalAction)) {
             throw new HttpsError("permission-denied", "Tu perfil está en revisión de privacidad.");

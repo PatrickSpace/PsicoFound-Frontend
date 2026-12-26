@@ -22,6 +22,7 @@ async function requireActiveAuth(app, uid) {
   if (user?.disabled !== false || user.emailVerified !== true) {
     throw new HttpsError("permission-denied", "Solicitud IA no disponible.");
   }
+  return user.customClaims;
 }
 
 function contextDigest(context, sourceVersion) {

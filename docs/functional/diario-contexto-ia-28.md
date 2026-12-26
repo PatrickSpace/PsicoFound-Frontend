@@ -86,3 +86,13 @@ Activa `VITE_ENABLE_AI_SUMMARY_28_QA=true` junto con las flags de cliente de dia
 La pantalla vuelve a consultar la ficha mientras está abierta. Un conflicto deja visible la versión vigente tras revalidar el borrador. Si hay cambios locales del paciente, puede recuperarlos de forma explícita en esa misma ficha. Si se pierde el recibo de una operación, el reintento conserva sus identificadores. El cambio de terapia, la caducidad y el retiro de consentimiento cierran la vista. Los cambios del formulario se mantienen solo en la pestaña y no se recuperan tras perder esa autorización.
 
 Ejecuta `tests/browser/ai-summary-28.spec.mjs` en Chromium de escritorio y móvil con Vite y Auth, Firestore y Functions emulados. Prueba con la flag de ficha activa, con solo esa flag apagada y con la de contexto apagada. El caso confirma que sigue disponible el diario manual, comprueba conflicto entre sesiones, recuperación de cambios, doble clic, pérdida de recibo, descarte y revocación frente a una respuesta retrasada. Los permisos de compartir y el mantenimiento periódico quedan fuera de esta fase.
+
+### Permisos independientes de ficha y conversación
+
+`manageAiShare28` requiere `ENABLE_AI_SHARE_28_QA=true` y las flags previas, exclusivamente en los emuladores locales de `demo-lurems-followup`. Recibe `therapyId`, `recordId` (el ID del registro confirmado) y `action`.
+
+- `status` es del paciente titular y devuelve `summary`, `conversation`, `eligible`, `revision` y `authorityVersion`. Guardar una ficha deja ambos permisos apagados.
+- `set` recibe los dos booleanos explícitos, `revision` y `authorityVersion` de la consulta, `operationId` y `confirm: true`. Un reintento idéntico devuelve el estado vigente sin reactivar accesos. El historial guarda únicamente actor, terapia, vínculo, revisión, permisos y fecha, sin texto clínico.
+- `read` recibe `resource: "summary"` o `resource: "conversation"`. Solo el psicólogo actualmente vinculado puede leer el recurso autorizado. Se excluye el rol Admin. El lector entrega la ficha sin correcciones históricas o los turnos sin ficha. Las colecciones siguen privadas para clientes Firestore.
+
+El permiso del diario es una condición adicional, independiente del consentimiento para contexto IA. Su retiro invalida también los accesos históricos a ficha y chat. Volver a compartir el diario exige una nueva autorización por registro. Se verifica vigencia de las fuentes mediante sus versiones sin leer su texto para esta comprobación. Cambiar el vínculo no transfiere registros ni permisos. Este bloque añade endpoints de QA; queda pendiente su interfaz. Para reproducir, ejecuta `tests/ai-share-28.integration.test.mjs` con la flag nueva activa y apagada.

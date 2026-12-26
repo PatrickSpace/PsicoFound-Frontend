@@ -240,33 +240,49 @@ function buildEntry(row) {
   return {emotions, note: summaryText(row.note, 360)};
 }
 
-async function assemble(db, tx, ctx) {
+async function sourceSnapshots(db, tx, ctx, metadataOnly) {
   const diary = (collection) => db.collection(collection)
       .where("terapiaId", "==", ctx.therapyId).orderBy("createdAt", "desc")
-      .select("terapiaId", "pacienteUid", "terapeutaId", "createdAt",
+      .select(...(metadataOnly ? [] :
+        ["terapiaId", "pacienteUid", "terapeutaId", "createdAt",
           "archived", "archivedAt", "status", "emotions", "mood",
-          "intensity", "note").limit(24);
+          "intensity", "note"])).limit(24);
   const goals = db.collection("therapy_goals")
       .where("terapiaId", "==", ctx.therapyId).where("status", "==", "active")
-      .select("terapiaId", "pacienteUid", "terapeutaId", "title", "description")
+      .select(...(metadataOnly ? [] :
+        ["terapiaId", "pacienteUid", "terapeutaId", "title", "description"]))
       .limit(12);
   const appointment = resourceId(ctx.initialAppointmentId) ?
     tx.getAll(db.doc(`citas/${ctx.initialAppointmentId}`), {
-      fieldMask: ["terapiaId", "pacienteUid", "terapeutaId", "estado",
-        "paymentStatus", "surveySummarySnapshot.motivoConsulta",
-        "surveySummarySnapshot.temas"],
+      fieldMask: metadataOnly ? ["terapiaId"] :
+        ["terapiaId", "pacienteUid", "terapeutaId", "estado", "paymentStatus",
+          "surveySummarySnapshot.motivoConsulta",
+          "surveySummarySnapshot.temas"],
     }) : [];
-  const [manual, legacy, goalRows, orientation, initial] = await Promise.all([
+  const ref = orientationRef(db, ctx);
+  const orientation = metadataOnly ?
+    tx.getAll(ref, {fieldMask: ["revision"]}).then(([doc]) => doc) :
+    tx.get(ref);
+  return Promise.all([
     tx.get(diary(diaryCollection)), tx.get(diary("emotional_checkins")),
-    tx.get(goals), tx.get(orientationRef(db, ctx)), appointment,
+    tx.get(goals), orientation, appointment,
   ]);
+}
+
+function sourceStamps([manual, legacy, goalRows, orientation, initial]) {
+  return [
+    ...manual.docs, ...legacy.docs, ...goalRows.docs, orientation, ...initial,
+  ].map(stamp);
+}
+
+async function assemble(db, tx, ctx) {
+  const sources = await sourceSnapshots(db, tx, ctx, false);
+  const [manual, legacy, goalRows, orientation, initial] = sources;
   const record = initial[0]?.data();
   const source = withinTherapy(record, ctx) && record.estado !== "cancelada" &&
     record.paymentStatus === "confirmed" ? record.surveySummarySnapshot : null;
   const instructions = orientation.data();
-  const sourceVersion = [
-    ...manual.docs, ...legacy.docs, ...goalRows.docs, orientation, ...initial,
-  ].map(stamp);
+  const sourceVersion = sourceStamps(sources);
   const context = {
     diary: [...manual.docs, ...legacy.docs].map((doc) => doc.data())
         .filter((row) => currentEntry(row, ctx))
@@ -322,8 +338,23 @@ function readAiContextForUse28QA(app, request, ticket) {
   return projectAiContextForUse28QA(app, request, ticket, (context) => context);
 }
 
+// Sharing checks source freshness without reading the source text.
+async function withAiRecordAuthority28QA(app, request, therapyId, role, work) {
+  const db = qaDb(app);
+  return db.runTransaction(async (tx) => {
+    const ctx = await therapyAccess(db, tx, request, therapyId, role);
+    const consent = (await tx.get(consentRef(db, therapyId))).data();
+    const revision = allowedConsent(consent, ctx) ? consent.revision : null;
+    const sourceVersion = async () => sourceStamps(
+        await sourceSnapshots(db, tx, ctx, true),
+    );
+    return work({db, tx, ctx, revision, sourceVersion});
+  });
+}
+
 module.exports = {
-  projectAiContextForUse28QA, localAiContext28Enabled,
+  withAiRecordAuthority28QA, projectAiContextForUse28QA,
+  localAiContext28Enabled,
   manageAiContextConsent28, manageAiOrientation28,
   prepareAiContext28QA, readAiContextForUse28QA, withAiContextAuthority28QA,
 };
