@@ -89,7 +89,13 @@
         cancellable
         @reschedule="openRescheduleDialog(nextAppointment)"
         @cancel="openCancelDialog(nextAppointment)"
-      />
+      >
+        <template v-if="canCheckPresence(nextAppointment)" #presence>
+          <v-card-actions class="px-4 pb-4">
+            <v-btn color="secondary" variant="tonal" @click="openPresence(nextAppointment)">Presencia</v-btn>
+          </v-card-actions>
+        </template>
+      </NextAppointmentCard>
 
       <section v-if="unresolvedAppointments.length" class="mb-5" aria-label="Citas pendientes de resolver">
         <h2 class="text-h6 mb-3">Citas pendientes de resolver</h2>
@@ -109,7 +115,13 @@
           :cancellable="Boolean(appointment.citaId)"
           @reschedule="openRescheduleDialog(appointment)"
           @cancel="openCancelDialog(appointment)"
-        />
+        >
+          <template v-if="canCheckPresence(appointment)" #presence>
+            <v-card-actions class="px-4 pb-4">
+              <v-btn color="secondary" variant="tonal" @click="openPresence(appointment)">Presencia</v-btn>
+            </v-card-actions>
+          </template>
+        </NextAppointmentCard>
       </section>
 
       <v-row align="stretch">
@@ -195,6 +207,12 @@
 
       <PatientPaymentsCard :patient-uid="currentUser?.uid || ''" />
 
+      <AppointmentPresenceDialog
+        v-if="appointmentPresenceQA"
+        v-model="presenceDialog"
+        :appointment="presenceAppointment"
+        mode="patient"
+      />
       <CitaDialog
         v-model="dialog"
         :terapia-id="dialogAppointment?.terapiaId || activeTherapy?.id || ''"
@@ -254,9 +272,11 @@ import { useRouter } from "vue-router";
 import LayoutDefault from "@/components/Layout/Layoutmain.vue";
 import CitaDialog from "@/components/Terapias/CitaDialog.vue";
 import NextAppointmentCard from "@/components/Terapias/NextAppointmentCard.vue";
+import AppointmentPresenceDialog from "@/components/Terapias/AppointmentPresenceDialog.vue";
 import TherapyAppointmentsTable from "@/components/Terapias/TherapyAppointmentsTable.vue";
 import PatientPaymentsCard from "@/components/Payments/PatientPaymentsCard.vue";
 import { useAuthStore } from "@/store/auth";
+import { appointmentPresenceQA } from "@/services/appointmentPresenceService";
 import {
   cancelAppointment,
   createOperationId,
@@ -303,6 +323,19 @@ const openAppointments = computed(() => scopedTherapies.value
       return status === "pendiente" || status === "confirmada";
     })
     .sort((a, b) => appointmentStart(a) - appointmentStart(b)));
+const presenceDialog = ref(false);
+const presenceId = ref("");
+function canCheckPresence(appointment) {
+  return appointmentPresenceQA && appointment.citaId && appointment.estado === "confirmada" &&
+    scopedTherapies.value.some(therapy => therapy.id === appointment.terapiaId && therapy.estado === "activo");
+}
+const presenceAppointment = computed(() => openAppointments.value.find(
+  appointment => appointment.citaId === presenceId.value && canCheckPresence(appointment)
+));
+function openPresence(appointment) {
+  presenceId.value = appointment.citaId;
+  presenceDialog.value = true;
+}
 const nextAppointment = computed(() => openAppointments.value.find(
   (appointment) => appointmentStart(appointment) > now.value
 ) || null);

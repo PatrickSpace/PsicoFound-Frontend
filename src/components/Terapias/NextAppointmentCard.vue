@@ -91,6 +91,8 @@
       </v-row>
     </v-card-text>
 
+    <slot name="presence" />
+
     <v-divider class="mx-4" />
 
     <v-card-actions class="next-session-actions px-4 pt-4 pb-2">

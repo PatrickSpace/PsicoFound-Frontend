@@ -192,10 +192,18 @@
                 ></v-empty-state>
               </template>
 
-              <template #item.estado="{ value }">
+              <template #item.estado="{ item, value }">
                 <v-chip :color="statusColor(value)" size="small" variant="tonal">
                   {{ value || "pendiente" }}
                 </v-chip>
+                <div v-if="canCheckPresence(item)" class="mt-1">
+                  <v-btn
+                    color="secondary"
+                    variant="tonal"
+                    size="small"
+                    @click="openPresence(item)"
+                  >Presencia</v-btn>
+                </div>
               </template>
 
               <template #item.meetingUrl="{ item }">
@@ -311,6 +319,12 @@
         </v-card>
       </template>
 
+      <AppointmentPresenceDialog
+        v-if="appointmentPresenceQA"
+        v-model="presenceDialog"
+        :appointment="presenceAppointment"
+        mode="psychologist"
+      />
       <CitaDialog
         v-model="dialog"
         :terapia-id="editingAppointment?.terapiaId || ''"
@@ -499,9 +513,11 @@ import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { storeToRefs } from "pinia";
 import LayoutDefault from "@/components/Layout/Layoutmain.vue";
 import CitaDialog from "@/components/Terapias/CitaDialog.vue";
+import AppointmentPresenceDialog from "@/components/Terapias/AppointmentPresenceDialog.vue";
 import ProfessionalSetupCard from "@/components/onboarding/ProfessionalSetupCard.vue";
 import { useAppContextStore } from "@/store/appContext";
 import { useAuthStore } from "@/store/auth";
+import { appointmentPresenceQA } from "@/services/appointmentPresenceService";
 import { getTherapistByUserUid } from "@/services/psicologoService";
 import { getTherapiesByTherapist } from "@/services/terapiaService";
 import {
@@ -661,6 +677,19 @@ const appointments = computed(() =>
     }))
   )
 );
+const presenceDialog = ref(false);
+const presenceId = ref("");
+function canCheckPresence(appointment) {
+  return appointmentPresenceQA && appointment.citaId && appointment.estado === "confirmada" &&
+    therapies.value.some(therapy => therapy.id === appointment.terapiaId && therapy.estado === "activo");
+}
+const presenceAppointment = computed(() => appointments.value.find(
+  appointment => appointment.citaId === presenceId.value && canCheckPresence(appointment)
+));
+function openPresence(appointment) {
+  presenceId.value = appointment.citaId;
+  presenceDialog.value = true;
+}
 
 const filteredAppointments = computed(() => {
   const query = search.value.toString().trim().toLowerCase();
