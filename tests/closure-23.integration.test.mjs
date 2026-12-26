@@ -1,17 +1,22 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { accounts, password } from "./helpers/followup-fixtures.mjs";
 import { adminApps, adminAuth, adminFirestore } from "./helpers/admin-sdk.mjs";
-import { httpCall, seedPatient, seedSlots } from "./helpers/patient-http.mjs";
+import { httpCall, seedPatient, seedSlots, reserve } from "./helpers/patient-http.mjs";
 import { syntheticCommercial } from "./helpers/pilot-policy.mjs";
 
 const require = createRequire(import.meta.url);
 const { manageAppointmentPresence23 } = require("../functions/src/appointments/presence23");
 const { manageAppointmentClosure23 } = require("../functions/src/appointments/closure23");
+const { runClosureExpiry23QA } = require("../functions/src/appointments/closure23Expiry");
 const { validateCommercialPolicy } = require("../functions/src/payments/commercialPolicy");
 const { createCheckout, applyProviderPayment } = require("../functions/src/payments/paymentAutomation");
 const enabled = process.env.ENABLE_APPOINTMENT_CLOSURE_23_QA === "true";
+const expiryEnabled = process.env.ENABLE_APPOINTMENT_CLOSURE_EXPIRY_23_QA === "true";
 const Timestamp = adminFirestore.Timestamp;
 const hours48 = 48 * 60 * 60_000;
 
@@ -215,7 +220,9 @@ test("exact 48h boundary, insufficient evidence, dispute and concurrent decision
       body: JSON.stringify({ email: "patient-b@example.test", password, returnSecureToken: true }),
     });
     const { idToken } = await caller.json();
-    assert.equal((await fetch(`http://127.0.0.1:8080/v1/projects/demo-lurems-followup/databases/(default)/documents/${closure(db, "weak").path}`, {
+    const firestoreHost = process.env.FIRESTORE_EMULATOR_HOST;
+    assert.match(firestoreHost, /^127\.0\.0\.1:(8080|8189)$/);
+    assert.equal((await fetch(`http://${firestoreHost}/v1/projects/demo-lurems-followup/databases/(default)/documents/${closure(db, "weak").path}`, {
       headers: { authorization: "Bearer " + idToken },
     })).status, 403);
   } finally { await adminApps.deleteApp(app); }
@@ -231,5 +238,125 @@ test("closure flag off leaves quotes and Admin context unchanged", { skip: enabl
     assert.equal((await context("disabled-closure")).closure, undefined);
     assert.ok((await quote("therapist-a", "b-active")).quoteId);
     assert.equal((await closure(db, "disabled-closure").get()).exists, false);
+  } finally { await adminApps.deleteApp(app); }
+});
+
+async function pendingClosure(db, actors, id, closedAt, therapyId = "b-active") {
+  const start = closedAt - 3_600_000;
+  if (therapyId !== "b-active") {
+    await db.doc(`terapias/${therapyId}`).set({
+      pacienteUid: accounts.B.uid, terapeutaId: "therapist-a", estado: "activo", citas: [],
+    });
+  }
+  await seedCita(db, id, start, { therapyId });
+  await presence(actors.professional, id, "psychologist", start);
+  await presence(actors.patient, id, "patient", start);
+  const row = await at(actors.professional, id, "psychologist", "declare", closedAt);
+  assert.equal(row.state, "pending_confirmation");
+  return { ...row, start };
+}
+
+test("local runner releases a due reservation without a participant visiting the closure", { skip: !enabled || !expiryEnabled }, async () => {
+  const app = await seedPatient();
+  const db = adminFirestore.getFirestore(app);
+  try {
+    const actors = { patient: await identity(app, "B"), professional: await identity(app, "A") };
+    const row = await pendingClosure(db, actors, "runner-due", Date.now() - hours48 - 60_000);
+    await seedSlots(db);
+    await blocked(quote("therapist-a", "b-active"));
+    await blocked(httpCall("B", "reserveAppointment", {
+      mode: "patient", terapiaId: "b-active", terapeutaId: "therapist-a",
+      availabilitySlotId: "review-ten", quoteId: "stale-quote", requestId: "runner-blocked",
+    }));
+    const early = await runClosureExpiry23QA(app, { clock: () => row.deadlineAtMs - 1 });
+    assert.equal(early.attempted, 0);
+    assert.equal((await closure(db, "runner-due").get()).get("state"), "pending_confirmation");
+
+    const cli = fileURLToPath(new URL("../functions/scripts/appointment-23-expiry.js", import.meta.url));
+    const { stdout } = await promisify(execFile)(process.execPath, [cli, "--once"], { timeout: 25_000 });
+    const report = JSON.parse(stdout);
+    assert.equal(report.outcomes.eligible, 1);
+    assert.equal(Object.hasOwn(report, "nextCursor"), false);
+    const completed = (await db.doc("citas/runner-due").get()).data();
+    assert.equal(completed.estado, "realizada");
+    assert.equal(completed.version, 2);
+    assert.equal(completed.attendedAt, undefined);
+    assert.equal((await context("runner-due")).closure.reason, "window_expired");
+    assert.equal((await context("runner-due")).closure.settlementEligible, true);
+    assert.equal((await runClosureExpiry23QA(app)).attempted, 0);
+    assert.equal((await db.doc("citas/runner-due").get()).get("version"), 2);
+    assert.ok((await reserve("review-ten", "runner-reservation")).appointmentId);
+    assert.ok((await db.collection("professional_transfers").get()).empty);
+    assert.ok((await db.collection("therapy_lumis_qa").get()).empty);
+  } finally { await adminApps.deleteApp(app); }
+});
+
+test("bounded expiry batches retain insufficient evidence, disputes and races", { skip: !enabled || !expiryEnabled }, async () => {
+  const app = await seedPatient();
+  const db = adminFirestore.getFirestore(app);
+  try {
+    const actors = { patient: await identity(app, "B"), professional: await identity(app, "A") };
+    const closed = Date.now() - hours48 - 60_000;
+    const limit = closed + hours48;
+    const weak = await pendingClosure(db, actors, "a-weak", closed);
+    await db.doc(`appointment_presence_23_qa/a-weak/windows/${weak.start}`)
+      .update({ patient: adminFirestore.FieldValue.delete() });
+    await pendingClosure(db, actors, "b-duplicate", closed, "b-duplicate-therapy");
+    await pendingClosure(db, actors, "c-disputed", closed, "b-disputed-therapy");
+    const dispute = await at(actors.patient, "c-disputed", "patient", "dispute", limit - 1);
+    assert.equal(dispute.reason, "patient_dispute");
+
+    await assert.rejects(runClosureExpiry23QA(app, { limit: 26 }), TypeError);
+    const opts = { clock: () => limit, limit: 1 };
+    const first = await runClosureExpiry23QA(app, opts);
+    assert.equal(first.attempted, 1);
+    assert.equal(first.outcomes.review_required, 1);
+    assert.equal(first.hasMore, true);
+    const pages = await Promise.all([1, 2].map(() => runClosureExpiry23QA(app, {
+      ...opts, cursor: first.nextCursor,
+    })));
+    assert.equal(pages.reduce((total, p) => total + p.outcomes.eligible, 0), 1);
+    assert.equal((await db.doc("citas/b-duplicate").get()).get("version"), 2);
+    assert.equal((await context("a-weak")).closure.reason, "one_sided_evidence");
+    assert.equal((await context("c-disputed")).closure.reason, "patient_dispute");
+    await blocked(quote("therapist-a", "b-active"));
+    await blocked(quote("therapist-a", "b-disputed-therapy"));
+
+    for (const action of ["confirm", "dispute"]) {
+      const id = `race-${action}`;
+      await pendingClosure(db, actors, id, closed, id + "-therapy");
+      await Promise.all([
+        at(actors.patient, id, "patient", action, limit - 1),
+        runClosureExpiry23QA(app, opts),
+      ]);
+      const latest = (await closure(db, id).get()).data();
+      const appointment = (await db.doc(`citas/${id}`).get()).data();
+      if (latest.patientDecision?.action === "dispute") {
+        assert.equal(latest.state, "review_required");
+        assert.equal(appointment.estado, "confirmada");
+      } else {
+        assert.equal(latest.state, "eligible");
+        assert.equal(appointment.version, 2);
+        assert.ok(["patient_confirmed", "window_expired"].includes(latest.reason));
+      }
+      assert.equal((await runClosureExpiry23QA(app, opts)).attempted, 0);
+    }
+    await pendingClosure(db, actors, "revoked", closed, "b-revoked-therapy");
+    await db.doc("privacy_17_patients/patient-b/blocked/therapist-a").set({ blocked: true });
+    assert.equal((await runClosureExpiry23QA(app, opts)).outcomes.review_required, 1);
+    assert.equal((await context("revoked")).closure.reason, "appointment_inconsistent");
+    await blocked(quote("therapist-a", "b-revoked-therapy"));
+  } finally { await adminApps.deleteApp(app); }
+});
+
+test("runner flag off leaves even an overdue closure and its hold untouched", { skip: !enabled || expiryEnabled }, async () => {
+  const app = await seedPatient();
+  const db = adminFirestore.getFirestore(app);
+  try {
+    const actors = { patient: await identity(app, "B"), professional: await identity(app, "A") };
+    await pendingClosure(db, actors, "runner-off", Date.now() - hours48 - 60_000);
+    await assert.rejects(runClosureExpiry23QA(app), { code: "failed-precondition" });
+    assert.equal((await closure(db, "runner-off").get()).get("state"), "pending_confirmation");
+    await blocked(quote("therapist-a", "b-active"));
   } finally { await adminApps.deleteApp(app); }
 });

@@ -7,8 +7,8 @@ const {readClosureEvidence, validId} = require("./presence23");
 const {normalizeModality} = require("../matching/modality");
 const {resolveSchedule} = require("./schedulePolicy.mjs");
 const {blockRef} = require("../accounts/privacy17Gate");
-const {project, closureCollection, lockCollection, localClosure23Enabled} =
-  require("./closure23Gate");
+const {project, closureCollection, lockCollection, localClosure23Enabled,
+  localClosureExpiry23Enabled} = require("./closure23Gate");
 
 const responseWindowMs = 48 * 60 * 60_000;
 function statusView(row, mode, now, canDeclare = false) {
@@ -56,39 +56,20 @@ async function manageAppointmentClosure23(request, {clock = Date.now} = {}) {
   }
   return db.runTransaction(async (tx) => {
     const now = clock();
-    const appointmentRef = db.doc(`citas/${appointmentId}`);
-    const appointment = (await tx.get(appointmentRef)).data();
-    if (!validId(appointment?.terapiaId)) throw unavailable();
-    const therapyRef = db.doc(`terapias/${appointment.terapiaId}`);
-    const therapy = (await tx.get(therapyRef)).data();
-    if (!validId(therapy?.pacienteUid) || !validId(therapy.terapeutaId) ||
-        therapy.pacienteUid !== appointment.pacienteUid ||
-        therapy.terapeutaId !== appointment.terapeutaId) throw unavailable();
-    const {therapist: actorTherapist} =
-      await authorizeTherapyActor(tx, db, auth, therapy, mode);
-    const therapist = actorTherapist ?? (await tx.get(db.doc(
-        `therapists/${therapy.terapeutaId}`,
-    ))).data();
-    const block = (await tx.get(blockRef(
-        db, therapy.pacienteUid, therapy.terapeutaId,
-    ))).data();
-    if (!validId(therapist?.uid) || therapist.uid === therapy.pacienteUid ||
-        therapist.activo === false || block?.blocked === true) {
-      throw unavailable();
-    }
-
+    const subject = await readClosureSubject(tx, db, appointmentId);
+    if (!subject) throw unavailable();
+    const {appointment, therapy, therapyRef} = subject;
+    const {therapist} = await authorizeTherapyActor(
+        tx, db, auth, therapy, mode,
+    );
+    const scope = await readClosureScope(tx, db, subject, therapist);
+    if (!scope) throw unavailable();
+    const {startAtMs} = scope;
     const ref = db.doc(`${closureCollection}/${appointmentId}`);
     const current = (await tx.get(ref)).data();
-    const startAtMs = resolveSchedule(appointment).start?.getTime() ?? null;
-    const scope = {
-      startAtMs, modality: normalizeModality(appointment.modalidad),
-      patientUid: therapy.pacienteUid, therapistId: therapy.terapeutaId,
-      professionalUid: therapist.uid,
-    };
-    if (current && (current.therapyId !== therapyRef.id ||
-        current.patientUid !== scope.patientUid ||
-        current.professionalUid !== scope.professionalUid ||
-        current.therapistId !== scope.therapistId)) throw unavailable();
+    if (current && !sameClosureScope(current, therapyRef.id, scope)) {
+      throw unavailable();
+    }
     if (!current && action === "status") {
       const canDeclare = mode === "psychologist" &&
         therapy.estado === "activo" && appointment.estado === "confirmada" &&
@@ -124,16 +105,9 @@ async function manageAppointmentClosure23(request, {clock = Date.now} = {}) {
           "Esta cita aún no admite cierre.");
     }
 
-    const matchingAppointment = canClose && (!current ||
-      (version === current.appointmentVersion &&
-       startAtMs === current.startAtMs && scope.modality === current.modality));
-    let evidence = {
-      state: "review_required", reason: "appointment_inconsistent",
-    };
-    if (matchingAppointment && startAtMs !== null &&
-        ["remoto", "presencial"].includes(scope.modality)) {
-      evidence = await readClosureEvidence(tx, db, appointmentId, scope, now);
-    }
+    const evidence = await closureEvidence(
+        tx, db, appointmentId, subject, scope, current, now,
+    );
     if (!current) {
       const review = evidence.state === "review_required";
       const row = {
@@ -148,51 +122,160 @@ async function manageAppointmentClosure23(request, {clock = Date.now} = {}) {
       return statusView(row, mode, now);
     }
 
-    const expired = now >= current.deadlineAtMs;
-    const patientDecision = !expired && decision && !current.patientDecision ?
-      {action, atMs: now} : current.patientDecision;
-    const pending = !patientDecision && !expired &&
-      evidence.state !== "review_required";
-    const alreadyInReview = current.state === "review_required" &&
-      patientDecision === current.patientDecision;
-    if (pending || alreadyInReview) {
-      return statusView(current, mode, now);
-    }
-    const eligible = current.state === "pending_confirmation" &&
-      evidence.state === "both_present" &&
-      patientDecision?.action !== "dispute";
-    const outcome = patientDecision ? "patient_confirmed" : "window_expired";
-    const next = {
-      ...current, patientDecision,
-      state: eligible ? "eligible" : "review_required",
-      reason: patientDecision?.action === "dispute" ? "patient_dispute" :
-        current.reason ?? (eligible ? outcome :
-          evidence.reason ?? "insufficient_evidence"),
-    };
-    tx.set(ref, next);
-    if (eligible) {
-      const update = {
-        estado: "realizada", version: version + 1,
-        completedBy: current.professionalUid,
-        completedAt: Timestamp.fromMillis(current.closedAtMs),
-        updatedAt: Timestamp.fromMillis(now),
-      };
-      const summary = appointmentSummary({
-        ...appointment, ...update, id: appointmentId,
-      });
-      tx.update(appointmentRef, update);
-      tx.update(therapyRef, {
-        citas: replaceAppointmentSummary(therapy.citas, appointmentId, summary),
-        updatedAt: update.updatedAt,
-      });
-      tx.delete(lockRef);
-    }
+    const next = advanceClosure(tx, current, {
+      ...subject, ref, lockRef, evidence, now,
+      decisionAction: decision ? action : null,
+    });
     return statusView(next, mode, now);
   });
+}
+
+async function readClosureSubject(tx, db, appointmentId) {
+  if (!validId(appointmentId)) return null;
+  const appointmentRef = db.doc(`citas/${appointmentId}`);
+  const appointment = (await tx.get(appointmentRef)).data();
+  if (!validId(appointment?.terapiaId)) return null;
+  const therapyRef = db.doc(`terapias/${appointment.terapiaId}`);
+  const therapy = (await tx.get(therapyRef)).data();
+  if (!validId(therapy?.pacienteUid) || !validId(therapy.terapeutaId) ||
+      therapy.pacienteUid !== appointment.pacienteUid ||
+      therapy.terapeutaId !== appointment.terapeutaId) return null;
+  return {appointmentRef, appointment, therapyRef, therapy};
+}
+
+async function readClosureScope(tx, db, subject, actorTherapist) {
+  const {appointment, therapy} = subject;
+  const therapist = actorTherapist ?? (await tx.get(db.doc(
+      `therapists/${therapy.terapeutaId}`,
+  ))).data();
+  const block = (await tx.get(blockRef(
+      db, therapy.pacienteUid, therapy.terapeutaId,
+  ))).data();
+  if (!validId(therapist?.uid) || therapist.uid === therapy.pacienteUid ||
+      therapist.activo === false || block?.blocked === true) return null;
+  return {
+    startAtMs: resolveSchedule(appointment).start?.getTime() ?? null,
+    modality: normalizeModality(appointment.modalidad),
+    patientUid: therapy.pacienteUid, therapistId: therapy.terapeutaId,
+    professionalUid: therapist.uid,
+  };
+}
+
+function sameClosureScope(row, therapyId, scope) {
+  return row.therapyId === therapyId && row.patientUid === scope.patientUid &&
+    row.professionalUid === scope.professionalUid &&
+    row.therapistId === scope.therapistId;
+}
+
+function closureEvidence(tx, db, id, {appointment, therapy}, scope, row, now) {
+  const matchingAppointment = therapy.estado === "activo" &&
+    appointment.estado === "confirmada" && (!row ||
+      (Number(appointment.version || 1) === row.appointmentVersion &&
+       scope.startAtMs === row.startAtMs && scope.modality === row.modality));
+  if (matchingAppointment && scope.startAtMs !== null &&
+      ["remoto", "presencial"].includes(scope.modality)) {
+    return readClosureEvidence(tx, db, id, scope, now);
+  }
+  return {state: "review_required", reason: "appointment_inconsistent"};
+}
+
+function advanceClosure(tx, current, {
+  ref, lockRef, evidence, now, decisionAction = null,
+  appointment, appointmentRef, therapy, therapyRef,
+}) {
+  const expired = now >= current.deadlineAtMs;
+  const canRespond = !expired && !current.patientDecision;
+  const patientDecision = canRespond && decisionAction ?
+    {action: decisionAction, atMs: now} : current.patientDecision;
+  const pending = !patientDecision && !expired &&
+    evidence.state !== "review_required";
+  const alreadyInReview = current.state === "review_required" &&
+    patientDecision === current.patientDecision;
+  if (pending || alreadyInReview) return current;
+
+  const eligible = current.state === "pending_confirmation" &&
+    evidence.state === "both_present" && patientDecision?.action !== "dispute";
+  const outcome = patientDecision ? "patient_confirmed" : "window_expired";
+  const next = {
+    ...current, patientDecision,
+    state: eligible ? "eligible" : "review_required",
+    reason: patientDecision?.action === "dispute" ? "patient_dispute" :
+      current.reason ?? (eligible ? outcome :
+        evidence.reason ?? "insufficient_evidence"),
+  };
+  tx.set(ref, next);
+  if (eligible) {
+    const update = {
+      estado: "realizada", version: Number(appointment.version || 1) + 1,
+      completedBy: current.professionalUid,
+      completedAt: Timestamp.fromMillis(current.closedAtMs),
+      updatedAt: Timestamp.fromMillis(now),
+    };
+    const summary = appointmentSummary({
+      ...appointment, ...update, id: appointmentRef.id,
+    });
+    tx.update(appointmentRef, update);
+    tx.update(therapyRef, {
+      citas: replaceAppointmentSummary(
+          therapy.citas, appointmentRef.id, summary,
+      ),
+      updatedAt: update.updatedAt,
+    });
+    tx.delete(lockRef);
+  }
+  return next;
+}
+
+async function expireAppointmentClosure23(db, appointmentId, now) {
+  if (!localClosureExpiry23Enabled() || db.projectId !== project) {
+    throw new HttpsError("failed-precondition",
+        "Vencimiento solo en QA local.");
+  }
+  if (!Number.isSafeInteger(now) || now < 0) {
+    throw new TypeError("Invalid QA expiry time.");
+  }
+  return db.runTransaction(async (tx) => {
+    const ref = db.doc(`${closureCollection}/${appointmentId}`);
+    const current = (await tx.get(ref)).data();
+    if (current?.state !== "pending_confirmation" ||
+        !Number.isSafeInteger(current.deadlineAtMs) ||
+        current.deadlineAtMs > now) return "skipped";
+
+    const subject = await readClosureSubject(tx, db, appointmentId);
+    const scope = subject && await readClosureScope(tx, db, subject);
+    let evidence = {
+      state: "review_required", reason: "appointment_inconsistent",
+    };
+    let lockRef;
+    if (scope && sameClosureScope(current, subject.therapyRef.id, scope)) {
+      lockRef = db.doc(`${lockCollection}/${subject.therapyRef.id}`);
+      const lock = await tx.get(lockRef);
+      const validWindow = Number.isSafeInteger(current.closedAtMs) &&
+        current.closedAtMs >= scope.startAtMs &&
+        current.deadlineAtMs === current.closedAtMs + responseWindowMs;
+      const decision = current.patientDecision;
+      const validDecision = decision == null ||
+        (["confirm", "dispute"].includes(decision.action) &&
+         Number.isSafeInteger(decision.atMs) &&
+         decision.atMs >= current.closedAtMs &&
+         decision.atMs < current.deadlineAtMs);
+      if (lock.get("appointmentId") === appointmentId && validWindow &&
+          validDecision && current.reason === null) {
+        evidence = await closureEvidence(
+            tx, db, appointmentId, subject, scope, current, now,
+        );
+      } else if (!lock.exists) {
+        tx.create(lockRef, {appointmentId});
+      }
+    }
+    return advanceClosure(tx, current, {
+      ...subject, ref, lockRef, evidence, now,
+    }).state;
+  }, {maxAttempts: 3});
 }
 
 function unavailable() {
   return new HttpsError("permission-denied", "Cierre de cita no disponible.");
 }
 
-module.exports = {manageAppointmentClosure23};
+module.exports = {manageAppointmentClosure23, expireAppointmentClosure23};

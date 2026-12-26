@@ -7,13 +7,19 @@ const lockCollection = "therapy_closure_23_qa";
 function localPresence23Enabled(env = process.env) {
   return env.ENABLE_APPOINTMENT_PRESENCE_23_QA === "true" &&
     env.FUNCTIONS_EMULATOR === "true" && env.GCLOUD_PROJECT === project &&
-    env.FIRESTORE_EMULATOR_HOST === "127.0.0.1:8080" &&
+    ["127.0.0.1:8080", "127.0.0.1:8189"]
+        .includes(env.FIRESTORE_EMULATOR_HOST) &&
     env.FIREBASE_AUTH_EMULATOR_HOST === "127.0.0.1:9099";
 }
 
 function localClosure23Enabled() {
   return process.env.ENABLE_APPOINTMENT_CLOSURE_23_QA === "true" &&
     localPresence23Enabled();
+}
+
+function localClosureExpiry23Enabled() {
+  return process.env.ENABLE_APPOINTMENT_CLOSURE_EXPIRY_23_QA === "true" &&
+    localClosure23Enabled();
 }
 
 async function hasClosureBookingHold(db, read, therapyId) {
@@ -33,4 +39,4 @@ async function assertClosureBookingAllowed(db, read, therapyId) {
 
 module.exports = {project, closureCollection, lockCollection,
   localPresence23Enabled, localClosure23Enabled, assertClosureBookingAllowed,
-  hasClosureBookingHold};
+  hasClosureBookingHold, localClosureExpiry23Enabled};
