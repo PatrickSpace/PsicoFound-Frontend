@@ -8,6 +8,8 @@ const {
 const {
   prepareAiConsumption28QA, consumeAiContext28QA, requireActiveAuth,
 } = require("./aiConsumer28");
+const {prepareCrisisNotification28QA} = require("../notifications/inbox30");
+const {readCrisisAlertRevision28} = require("./crisisAlertConsent28");
 const {getCrisisResult} = require("../safety/suicideRisk");
 const {localCrisisLumisEnabled} = require("../lumis/usageLedger");
 const {claimDraftLumis28QA, readDraftLumis28QA} = require("./aiDraftLumis28");
@@ -158,19 +160,34 @@ async function appendTurn(app, request, data,
     {waitForResponse, beforeFixture}) {
   const support = process.env.ENABLE_AI_DRAFT_CRISIS_28_QA === "true" &&
     Boolean(getCrisisResult(data.text));
-  const fallback = () => withAiContextAuthority28QA(
+  const preflight = await withAiContextAuthority28QA(
+      app, request, data.therapyId, async (access) => {
+        requireQa(app);
+        const turn = await checkTurn(access, data, support);
+        const alertRevision = support && !turn.receipt ?
+          await readCrisisAlertRevision28(access) : null;
+        return {...turn, alertRevision};
+      },
+  );
+  const prepareAlert = (access) => prepareCrisisNotification28QA(
+      access, data.draftId, preflight.alertRevision,
+  );
+  const fixedResponse = (withNotice) => withAiContextAuthority28QA(
       app, request, data.therapyId, async (access) => {
         requireQa(app);
         await checkTurn(access, data, true);
+        if (withNotice) (await prepareAlert(access))?.();
         return {state: "support", message: fixedSupport};
       },
   );
-  const preflight = await withAiContextAuthority28QA(
-      app, request, data.therapyId, (access) => {
-        requireQa(app);
-        return checkTurn(access, data, support);
-      },
-  );
+  const fallback = async () => {
+    try {
+      return await fixedResponse(true);
+    } catch {
+      // A failed notice write must never delay the fixed support response.
+      return fixedResponse(false);
+    }
+  };
   if (preflight.receipt) return {state: "saved", ...preflight.receipt};
   if (support && (!localCrisisLumisEnabled() ||
       preflight.row.turns.length >= maxTurns)) return fallback();
@@ -201,9 +218,11 @@ async function appendTurn(app, request, data,
         requireQa(app);
         const turn = await checkTurn(access, data);
         if (turn.receipt) return usage ? null : turn.receipt;
+        const stageAlert = support ? await prepareAlert(access) : null;
         if (usage && (await usage.accept(access.tx)).status !== "settled") {
           return null;
         }
+        stageAlert?.();
         const {snapshot, row, now} = turn;
         const version = row.version + 1;
         access.tx.update(snapshot.ref, {
@@ -220,7 +239,20 @@ async function appendTurn(app, request, data,
   } catch (error) {
     if (!usage) throw error;
   }
-  if (usage) await usage.discard();
+  if (!support) {
+    if (usage) await usage.discard();
+  } else {
+    try {
+      if (usage) await usage.discard();
+    } catch {
+      // Any existing hold remains with the QA reconciliation process.
+    }
+    try {
+      return await fixedResponse(false);
+    } catch {
+      // A lost link or revoked context still prevents a late response.
+    }
+  }
   return {state: "discarded"};
 }
 

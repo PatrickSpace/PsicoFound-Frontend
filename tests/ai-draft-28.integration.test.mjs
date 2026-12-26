@@ -616,3 +616,134 @@ test("only the current authorized draft can opt into separate public balance pro
     await adminApps.deleteApp(app);
   }
 });
+
+const alertsEnabled = process.env.ENABLE_AI_DRAFT_ALERTS_28_QA === "true";
+const { captureUrgentEmail30QA, tickUrgentReminder30QA } = require("../functions/src/notifications/inbox30");
+const alertConsent = (action = "status", revision, who = "B", therapy = therapyId) =>
+  httpCall(who, "manageCrisisAlertConsent28", {
+    therapyId: therapy, action, ...(action === "status" ? {} : { revision }),
+    ...(action === "grant" ? { confirm: true } : {}),
+  });
+const crisisInbox = (who = "A", mode = "psychologist") =>
+  httpCall(who, "listNotificationCenter30", { mode });
+const reviewCrisis = (id, who = "A", mode = "psychologist") =>
+  httpCall(who, "confirmNotificationCenter30Review", { mode, id });
+
+test("consented crisis notice is generic, scoped to the linked professional and idempotent", {
+  skip: !enabled || !metered || !crisisEnabled || !alertsEnabled,
+}, async () => {
+  const app = await seedPrivacy17({ currentShared: false });
+  const db = adminFirestore.getFirestore(app);
+  try {
+    assert.deepEqual(await alertConsent(), { enabled: false, revision: 0 });
+    await deny(alertConsent("status", undefined, "A"));
+    await deny(alertConsent("grant", 0, "C"));
+    await deny(alertConsent("status", undefined, "B", "a-personal"));
+    await assert.rejects(httpCall("B", "manageCrisisAlertConsent28", {
+      action: "grant", therapyId, revision: 0, confirm: false,
+    }), { code: "invalid-argument" });
+    await consent("grant", 0);
+    const start = await open("crisis-alert-start");
+    const send = (version, id) => draft("append", content(start.draftId, version, id, crisisText));
+    assert.equal((await send(0, "no-consent-alert")).state, "saved");
+    assert.deepEqual((await crisisInbox()).items, []);
+    await alertConsent("grant", 0);
+    await Promise.all([send(1, "first-alert-case"), send(1, "first-alert-case")]);
+    assert.equal((await send(2, "second-alert-case")).state, "saved");
+    const { items, unreadCount } = await crisisInbox();
+    assert.equal(items.length, 1);
+    assert.equal(unreadCount, 1);
+    const [notice] = items;
+    assert.equal(notice.title, "Aviso urgente de prueba");
+    assert.equal(notice.canConfirmReview, true);
+    assert.equal(JSON.stringify(notice).includes(therapyId), false);
+    assert.deepEqual((await crisisInbox("D")).items, []);
+    assert.deepEqual((await crisisInbox("B", "patient")).items, []);
+    await deny(reviewCrisis(notice.id, "D"));
+    await deny(reviewCrisis(notice.id, "A", "patient"));
+    const source = db.doc(`notification_center_qa/${accounts.A.uid}/roles/psychologist/items/${notice.id}`);
+    const target = { recipientUid: accounts.A.uid, mode: "psychologist", id: notice.id };
+    assert.equal((await captureUrgentEmail30QA(app, target)).status, "captured");
+    const [email] = (await source.collection("email_captures").get()).docs;
+    assert.deepEqual(Object.keys(email.data()).sort(), ["body", "link", "occurredAt", "reference", "subject"]);
+    assert.equal(JSON.stringify(email.data()).includes(crisisText), false);
+    assert.equal(JSON.stringify(email.data()).includes(therapyId), false);
+    const [projection] = (await db.collection("notification_center_30_operations_qa").get()).docs;
+    for (const key of ["crisisAlert", "alertRevision", "therapyId", "draftId", "patientUid", "professionalUid", "body"]) {
+      assert.equal(projection.get(key), undefined);
+    }
+    assert.equal(projection.get("reminderState"), "not_applicable");
+    assert.equal((await tickUrgentReminder30QA(app, target)).status, "not_queued");
+    assert.equal((await db.collection("therapy_ai_record_shares_qa").get()).empty, true);
+    assert.equal((await db.doc(`therapy_diary_consents/${therapyId}`).get()).exists, false);
+    const first = await reviewCrisis(notice.id);
+    assert.deepEqual(await reviewCrisis(notice.id), first);
+    assert.equal((await reviewCrisis(notice.id)).reviewedAtMs, first.reviewedAtMs);
+  } finally {
+    await adminApps.deleteApp(app);
+  }
+});
+
+test("crisis alert revisions fence grant, revoke and reassignment races while help remains", {
+  skip: !enabled || !metered || !crisisEnabled || !alertsEnabled,
+}, async () => {
+  const app = await seedPrivacy17();
+  const db = adminFirestore.getFirestore(app);
+  const { auth } = await credentials(app, "B");
+  try {
+    await consent("grant", 0);
+    const start = await open("crisis-race-start");
+    const turn = (version, id) => content(start.draftId, version, id, crisisText);
+    const delayed = await pauseTurn(app, auth, turn(0, "consent-granted-late"));
+    try { await alertConsent("grant", 0); } finally { delayed.release(); }
+    assert.equal((await delayed.result).state, "saved");
+    assert.deepEqual((await crisisInbox()).items, []);
+    const revoking = await pauseTurn(app, auth, turn(1, "consent-revoked-late"));
+    try {
+      await alertConsent("revoke", 1);
+      await alertConsent("grant", 2);
+    } finally { revoking.release(); }
+    assert.equal((await revoking.result).state, "saved");
+    assert.deepEqual((await crisisInbox()).items, []);
+
+    const reserve = db.doc(`therapy_lumis_qa/${therapyId}/crisis/${start.draftId}`);
+    await reserve.update({ remainingBudgetMicros: 0 });
+    const result = await draft("append", turn(2, "free-notice-fallback"));
+    assert.equal(result.state, "support");
+    assert.match(result.message, /servicios de emergencia/);
+    const [seen] = (await crisisInbox()).items;
+    assert.ok(seen.id);
+    await alertConsent("revoke", 3);
+    assert.deepEqual(await crisisInbox(), { items: [], unreadCount: 0, nextCursor: null });
+    await deny(reviewCrisis(seen.id));
+    await deny(httpCall("A", "markNotificationCenter30Read", { mode: "psychologist", id: seen.id }));
+    const target = { recipientUid: accounts.A.uid, mode: "psychologist", id: seen.id };
+    assert.equal((await captureUrgentEmail30QA(app, target)).status, "suppressed");
+    assert.equal((await draft("append", turn(2, "free-after-revocation"))).state, "support");
+    await alertConsent("grant", 4);
+    assert.equal((await draft("append", turn(2, "repeat-after-regrant"))).state, "support");
+    assert.deepEqual((await crisisInbox()).items, []);
+    await db.doc("terapias/b-active").update({ terapeutaId: "therapist-d" });
+    assert.deepEqual((await crisisInbox("D")).items, []);
+    assert.deepEqual((await alertConsent()).enabled, false);
+  } finally {
+    await adminApps.deleteApp(app);
+  }
+});
+
+test("alert flag off leaves crisis support available and queues no notices", {
+  skip: !enabled || !metered || !crisisEnabled || alertsEnabled ||
+    process.env.ENABLE_NOTIFICATION_CENTER_30_QA !== "true",
+}, async () => {
+  const app = await seedPrivacy17();
+  try {
+    await assert.rejects(alertConsent("grant", 0), { code: "failed-precondition" });
+    await consent("grant", 0);
+    const start = await open("alerts-flag-off-qa");
+    assert.equal((await draft("append", content(start.draftId, 0, "flags-off-support", crisisText))).state, "saved");
+    assert.match((await draft("resume")).turns[0].answer, /servicios de emergencia/);
+    assert.deepEqual((await crisisInbox()).items, []);
+  } finally {
+    await adminApps.deleteApp(app);
+  }
+});

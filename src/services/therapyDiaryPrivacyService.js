@@ -78,3 +78,11 @@ export function notifyAiSharingChange() {
   channel?.postMessage("changed");
   channel?.close();
 }
+
+export const crisisAlerts28QA = aiDraft28QA &&
+  import.meta.env.VITE_ENABLE_NOTIFICATION_CENTER_30_QA === "true" &&
+  import.meta.env.VITE_ENABLE_AI_DRAFT_ALERTS_28_QA === "true";
+
+export function manageCrisisAlertConsent28(therapyId, action, options = {}) {
+  return callFollowup("manageCrisisAlertConsent28", { therapyId, action, ...options });
+}

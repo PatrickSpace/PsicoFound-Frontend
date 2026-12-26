@@ -8,6 +8,10 @@ const {requirePatientRole} = require("../accounts/accessPolicy");
 const {blockRef} = require("../accounts/privacy17Gate");
 const {rolesOf} = require("../accounts/rolesOf");
 
+const {
+  canAccessCrisisNotice28, readCrisisAlertRevision28,
+} = require("../therapy/crisisAlertConsent28");
+
 const PROJECT = "demo-lurems-followup";
 const MODES = ["patient", "psychologist"];
 const TEMPLATES = Object.freeze({
@@ -226,38 +230,46 @@ async function enqueueNotification30QA(app, data, nowMs = Date.now()) {
       !Number.isSafeInteger(nowMs) || nowMs < 0 || nowMs > MAX_TIMESTAMP_MS) {
     throw new TypeError("Invalid synthetic notification.");
   }
+  return db.runTransaction(async (tx) =>
+    (await prepareNotification(tx, db, data, nowMs))());
+}
+
+async function prepareNotification(tx, db, data, nowMs, alertRevision) {
+  const {eventId, recipientUid, mode, priority, therapyId} = data;
+  const crisisAlert = alertRevision !== undefined;
   const id = createHash("sha256").update(eventId).digest("hex");
   const ref = items(db, recipientUid, mode).doc(id);
-  return db.runTransaction(async (tx) => {
-    await requireInboxRole(tx, db, recipientUid, mode);
-    const prior = (await tx.get(ref)).data();
-    if (prior) {
-      if (prior.priority !== priority ||
-          (prior.reviewScope?.therapyId ?? prior.therapyId) !== therapyId) {
-        throw new Error("Conflicting notification event replay.");
-      }
-      return {id, created: false};
+  await requireInboxRole(tx, db, recipientUid, mode);
+  const prior = (await tx.get(ref)).data();
+  if (prior) {
+    if (prior.priority !== priority ||
+        (prior.reviewScope?.therapyId ?? prior.therapyId) !== therapyId) {
+      throw new Error("Conflicting notification event replay.");
     }
-    const queueEmail = therapyId !== undefined && urgentEmailEnabled();
-    const scopedPatient = mode === "patient" && therapyId !== undefined;
-    const emailScope = (queueEmail || scopedPatient) ?
-      await requireEmailAssignment(tx, db, recipientUid, mode, therapyId) :
-      null;
-    const reviewScope = mode === "psychologist" && therapyId !== undefined ?
-      (emailScope ? {therapyId, therapistId: emailScope.therapistId} :
-        await reviewAssignment(tx, db, recipientUid, therapyId)) : null;
-    const scheduleEmail = queueEmail && scheduleEnabled() &&
-      remindersEnabled();
-    const scheduleReminder = scheduleEmail && reviewScope;
-    let reminderPolicy = null;
-    if (queueEmail && reviewScope && adminCadenceEnabled()) {
-      reminderPolicy = await readAdminReminderPolicy(tx, db);
-    } else if (scheduleReminder) {
-      reminderPolicy = await readReminderPolicy(tx, db);
-    }
-    const operationsReference = operationsEnabled() ? randomUUID() : null;
-    const createdAt = Timestamp.fromMillis(nowMs);
+    return () => ({id, created: false});
+  }
+  const queueEmail = therapyId !== undefined && urgentEmailEnabled();
+  const scopedPatient = mode === "patient" && therapyId !== undefined;
+  const emailScope = (queueEmail || scopedPatient) ?
+    await requireEmailAssignment(tx, db, recipientUid, mode, therapyId) :
+    null;
+  const reviewScope = mode === "psychologist" && therapyId !== undefined ?
+    (emailScope ? {therapyId, therapistId: emailScope.therapistId} :
+      await reviewAssignment(tx, db, recipientUid, therapyId)) : null;
+  const scheduleEmail = queueEmail && scheduleEnabled() &&
+    remindersEnabled();
+  const scheduleReminder = scheduleEmail && reviewScope && !crisisAlert;
+  let reminderPolicy = null;
+  if (queueEmail && reviewScope && !crisisAlert && adminCadenceEnabled()) {
+    reminderPolicy = await readAdminReminderPolicy(tx, db);
+  } else if (scheduleReminder) {
+    reminderPolicy = await readReminderPolicy(tx, db);
+  }
+  const operationsReference = operationsEnabled() ? randomUUID() : null;
+  const createdAt = Timestamp.fromMillis(nowMs);
+  return () => {
     tx.create(ref, {
+      ...(crisisAlert ? {crisisAlert, alertRevision} : {}),
       ...(operationsReference ? {operationsReference} : {}),
       ...(reminderPolicy ? {reminderPolicy} : {}),
       ...(reviewScope ? {reviewScope} : {}),
@@ -273,7 +285,8 @@ async function enqueueNotification30QA(app, data, nowMs = Date.now()) {
         reviewState: reviewScope ? "pending" : "not_applicable",
         deliveryState: queueEmail ? "pending" : "web_only",
         deliveryUpdatedAt: null,
-        reminderState: queueEmail && reviewScope ? "waiting" : "not_applicable",
+        reminderState: queueEmail && reviewScope && !crisisAlert ?
+          "waiting" : "not_applicable",
         reminderStopReason: null,
         remindersCaptured: 0, lastReminderState: null,
         lastReminderCapturedAt: null, nextReminderAtMs: null,
@@ -299,7 +312,18 @@ async function enqueueNotification30QA(app, data, nowMs = Date.now()) {
       }
     }
     return {id, created: true};
-  });
+  };
+}
+
+// Binds the #30 event to the same transaction as the authorized chat turn.
+async function prepareCrisisNotification28QA(access, draftId, revision) {
+  if (revision === null ||
+      await readCrisisAlertRevision28(access) !== revision) return null;
+  const {db, tx, ctx} = access;
+  return prepareNotification(tx, db, {
+    eventId: `draft-crisis-28-${draftId}`, recipientUid: ctx.professionalUid,
+    mode: "psychologist", priority: "urgent", therapyId: ctx.therapyId,
+  }, Date.now(), revision);
 }
 
 // Internal simulator. The capture and receipt commit together; no transport.
@@ -356,6 +380,9 @@ async function captureUrgentEmail30QA(app, {recipientUid, mode, id},
 
 async function emailSuppression(tx, db, notice, expected, recipientUid, mode) {
   if (notice?.priority !== "urgent") return "notice_unavailable";
+  if (!await canAccessCrisisNotice28(tx, db, recipientUid, notice)) {
+    return "authorization_changed";
+  }
   if (notice.reviewedAt) return "already_reviewed";
   try {
     const scope = await requireEmailAssignment(
@@ -481,7 +508,8 @@ async function tickUrgentReminder30QA(app, {recipientUid, mode, id},
     const notice = noticeDoc.data();
     const expected = original.get("scope");
     const existing = stateDoc.data();
-    if (!expected || !notice?.reviewScope || existing?.status === "stopped") {
+    if (!expected || !notice?.reviewScope || notice.crisisAlert === true ||
+        existing?.status === "stopped") {
       advanceSchedule(tx, work);
       const status = existing?.status === "stopped" ? "stopped" : "not_queued";
       return {status};
@@ -669,12 +697,28 @@ async function listNotificationCenter30(request) {
     await requireInboxRole(tx, db, uid, mode);
     const page = await tx.get(query.limit(PAGE_SIZE + 1));
     const count = await tx.get(collection.where("readAt", "==", null).count());
-    const visible = page.docs.slice(0, PAGE_SIZE);
+    const docs = page.docs.slice(0, PAGE_SIZE);
+    const checks = new Map();
+    const allowed = (doc) => {
+      if (doc.get("crisisAlert") !== true) return true;
+      const key = JSON.stringify([
+        doc.get("reviewScope"), doc.get("alertRevision"),
+      ]);
+      if (!checks.has(key)) {
+        checks.set(key, canAccessCrisisNotice28(tx, db, uid, doc.data()));
+      }
+      return checks.get(key);
+    };
+    const visible = await Promise.all(docs.map(allowed));
+    const unreadAlerts = mode === "psychologist" ? await tx.get(
+        collection.where("crisisAlert", "==", true).where("readAt", "==", null),
+    ) : null;
+    const unread = await Promise.all((unreadAlerts?.docs ?? []).map(allowed));
     return {
-      items: visible.map((doc) => present(doc, mode)),
-      unreadCount: count.data().count,
-      nextCursor: page.size > PAGE_SIZE ?
-        visible.at(-1).get("orderKey") : null,
+      items: docs.filter((_doc, i) => visible[i])
+          .map((doc) => present(doc, mode)),
+      unreadCount: count.data().count - unread.filter((value) => !value).length,
+      nextCursor: page.size > PAGE_SIZE ? docs.at(-1).get("orderKey") : null,
     };
   }, {readOnly: true});
 }
@@ -694,7 +738,8 @@ async function markNotificationCenter30Read(request) {
   return db.runTransaction(async (tx) => {
     await requireInboxRole(tx, db, uid, mode);
     const doc = await tx.get(ref);
-    if (!doc.exists) throw denied();
+    if (!doc.exists ||
+        !await canAccessCrisisNotice28(tx, db, uid, doc.data())) throw denied();
     const prior = doc.get("readAt");
     if (prior) return {readAtMs: prior.toMillis()};
     const readAt = Timestamp.now();
@@ -713,13 +758,15 @@ async function confirmNotificationCenter30Review(request) {
     await requireInboxRole(tx, db, uid, mode);
     const notice = (await tx.get(ref)).data();
     const scope = notice?.reviewScope;
-    if (notice?.priority !== "urgent" || !isDocId(scope?.therapyId)) {
+    if (notice?.priority !== "urgent" || !isDocId(scope?.therapyId) ||
+        !await canAccessCrisisNotice28(tx, db, uid, notice)) {
       throw denied();
     }
     const current = await reviewAssignment(tx, db, uid, scope.therapyId);
     if (scope.therapistId !== current.therapistId) throw denied();
     if (notice.reviewedAt) return {reviewedAtMs: notice.reviewedAt.toMillis()};
-    const hasReminders = operationsRef(db, notice) &&
+    const hasReminders = notice.crisisAlert !== true &&
+      operationsRef(db, notice) &&
       (await tx.get(emailRecord(ref, "email_outbox"))).exists;
     const reviewedAt = Timestamp.now();
     tx.update(ref, {
@@ -741,5 +788,5 @@ module.exports = {
   localInbox30Enabled, enqueueNotification30QA, captureUrgentEmail30QA,
   listNotificationCenter30, markNotificationCenter30Read,
   confirmNotificationCenter30Review, tickUrgentReminder30QA,
-  runNotificationSchedule30QA,
+  runNotificationSchedule30QA, prepareCrisisNotification28QA,
 };

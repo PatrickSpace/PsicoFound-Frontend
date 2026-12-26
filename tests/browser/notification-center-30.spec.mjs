@@ -1,7 +1,9 @@
 import { expect, test } from "@playwright/test";
 import { createRequire } from "node:module";
 import { accounts, password, seedFollowup } from "../helpers/followup-fixtures.mjs";
-import { adminFirestore } from "../helpers/admin-sdk.mjs";
+import { adminApps, adminFirestore } from "../helpers/admin-sdk.mjs";
+import { seedPrivacy17 } from "../helpers/privacy17-fixtures.mjs";
+import { httpCall } from "../helpers/patient-http.mjs";
 
 const require = createRequire(import.meta.url);
 const { enqueueNotification30QA } = require("../../functions/src/notifications/inbox30");
@@ -196,5 +198,69 @@ test("captured urgent links require login and lead to the correct private inbox"
     } finally {
       await context.close();
     }
+  }
+});
+
+test("consented crisis signal reaches the professional inbox and can be reviewed", async ({ page, browser, baseURL }) => {
+  test.skip(process.env.PLAYWRIGHT_CRISIS_ALERT_28_QA !== "true");
+  test.setTimeout(120_000);
+  const app = await seedPrivacy17({ currentShared: false });
+  const db = adminFirestore.getFirestore(app);
+  const professional = await browser.newPage({ baseURL, viewport: page.viewportSize() });
+  const enabled = process.env.VITE_ENABLE_AI_DRAFT_ALERTS_28_QA === "true";
+  const button = (view, name) => view.getByRole("button", { name, exact: true });
+  const crisisText = "Pienso quitarme la vida";
+  try {
+    await db.doc("terapias/b-active").update({ fechaCreacion: "2026-08-14" });
+    await signIn(page, "B", "patient");
+    await page.goto("/registro-emocional");
+    await page.getByRole("combobox", { name: "Diario de la terapia" }).locator("..").click();
+    await page.getByRole("option", { name: /13\/8\/2026|14\/8\/2026/ }).click();
+    if (enabled) {
+      await expect(page.getByText("Avisos desactivados para esta terapia")).toBeVisible();
+      await button(page, "Autorizar avisos de apoyo").click();
+      await button(page, "Cancelar").click();
+      await expect(page.getByText("Avisos desactivados para esta terapia")).toBeVisible();
+      await button(page, "Autorizar avisos de apoyo").click();
+      await button(page, "Confirmar permiso de avisos").click();
+      await expect(page.getByText("Avisos autorizados para esta terapia")).toBeVisible();
+      await expect(page.getByText("Contexto IA desactivado")).toBeVisible();
+    } else {
+      await expect(button(page, "Autorizar avisos de apoyo")).toHaveCount(0);
+    }
+    await button(page, "Autorizar contexto IA").click();
+    await button(page, "Confirmar permiso de contexto IA").click();
+    await button(page, "Crear borrador").click();
+    await page.getByRole("textbox", { name: "Mensaje de prueba" }).fill(crisisText);
+    await button(page, "Enviar y guardar en borrador").click();
+    await expect(page.getByText(/servicios de emergencia de tu localidad/).first()).toBeVisible();
+
+    await signIn(professional, "A", "psychologist");
+    await professional.goto("/psicologo/sesiones");
+    await professional.getByRole("button", { name: /^Notificaciones/ }).click();
+    const dialog = professional.getByRole("dialog", { name: "Notificaciones" });
+    const rows = dialog.getByRole("listitem").filter({ hasText: "Aviso urgente de prueba" });
+    if (!enabled) {
+      await expect(dialog.getByText("Sin notificaciones.", { exact: true })).toBeVisible();
+      await expect(rows).toHaveCount(0);
+      return;
+    }
+    await expect(rows).toHaveCount(1);
+    await expect(dialog.getByText(crisisText, { exact: true })).toHaveCount(0);
+    await expect(rows).toContainText("Pendiente de revisión");
+    await rows.getByRole("button", { name: "Confirmar revisión" }).click();
+    await expect(rows).toContainText("Revisada ·");
+    await button(page, "Retirar permiso de avisos").click();
+    await expect(page.getByText("Avisos desactivados para esta terapia")).toBeVisible();
+    await expect(page.getByText("Contexto IA autorizado")).toBeVisible();
+    await professional.reload();
+    await professional.getByRole("button", { name: /^Notificaciones/ }).click();
+    await expect(dialog.getByText("Sin notificaciones.", { exact: true })).toBeVisible();
+    await expect(rows).toHaveCount(0);
+    const state = await httpCall("B", "manageAiDraft28", { therapyId: "b-active", action: "resume" });
+    expect(state.turns).toHaveLength(1);
+  } finally {
+    await professional.context().close();
+    await adminApps.deleteApp(app);
   }
 });

@@ -375,7 +375,7 @@ async function withAiRecordAuthority28QA(app, request, therapyId, role, work) {
 }
 
 module.exports = {
-  withAiRecordAuthority28QA, projectAiContextForUse28QA,
+  withAiRecordAuthority28QA, projectAiContextForUse28QA, storedTherapyAccess,
   localAiContext28Enabled, currentDraftAuthority28QA,
   manageAiContextConsent28, manageAiOrientation28,
   prepareAiContext28QA, readAiContextForUse28QA, withAiContextAuthority28QA,

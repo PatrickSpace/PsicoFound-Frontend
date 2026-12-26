@@ -46,6 +46,8 @@
       </v-dialog>
     </template>
     <p v-if="status" class="text-body-2 mt-2 mb-0" role="status">{{ status }}</p>
+    <TherapyCrisisAlertConsent v-if="!professional && ready && crisisAlerts28QA"
+      :therapy-id="therapyId" />
     <slot v-if="!professional && ready && !busy && state.enabled"
       :revision="state.revision" :reload-consent="load" />
   </v-card>
@@ -53,7 +55,8 @@
 
 <script setup>
 import { onMounted, ref } from "vue";
-import { manageAiContextConsent28, manageAiOrientation28 } from "@/services/therapyDiaryPrivacyService";
+import TherapyCrisisAlertConsent from "@/components/Diary/TherapyCrisisAlertConsent.vue";
+import { crisisAlerts28QA, manageAiContextConsent28, manageAiOrientation28 } from "@/services/therapyDiaryPrivacyService";
 
 const props = defineProps({
   therapyId: { type: String, required: true },
