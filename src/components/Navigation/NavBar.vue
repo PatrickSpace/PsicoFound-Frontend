@@ -83,6 +83,15 @@
           </v-card>
         </v-menu>
         <v-btn
+          v-if="caseCenter34QA && inboxIdentity && ['patient', 'psychologist'].includes(appContext.activeMode)"
+          icon="mdi-clipboard-plus-outline"
+          class="nav-icon-btn"
+          aria-label="Centro de casos"
+          title="Centro de casos"
+          variant="text"
+          :to="{ name: 'case-center-34-qa' }"
+        />
+        <v-btn
           icon
           class="nav-icon-btn"
           aria-label="Enviar feedback"
@@ -134,6 +143,7 @@ import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { storeToRefs } from "pinia";
 import { useRoute, useRouter } from "vue-router";
 import NotificationCenterBell from "@/components/Navigation/NotificationCenterBell.vue";
+import { caseCenter34QA } from "@/services/caseCenter34Service";
 import { notificationCenterQA } from "@/services/notificationCenter30Service";
 import FeedbackDialog from "@/components/Navigation/FeedbackDialog.vue";
 import { resolveFeedbackFormUrl } from "@/config/feedbackForm";

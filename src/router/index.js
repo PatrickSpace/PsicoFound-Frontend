@@ -1,3 +1,4 @@
+import { caseCenter34QA } from "@/services/caseCenter34Service";
 import { professionalSettlement33QA } from "@/services/professionalSettlement33Service";
 import { therapyDiaryPrivacyQA } from "@/services/therapyDiaryPrivacyService";
 import { createRouter, createWebHistory } from "vue-router";
@@ -32,6 +33,11 @@ import { shouldRouteToAdmin, ADMIN_MOVED_PATH } from "@/utils/adminPortal";
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes: [
+    ...(caseCenter34QA ? [{
+      path: "/centro-de-casos", name: "case-center-34-qa",
+      component: () => import("@/views/mainviews/CaseCenter34View.vue"),
+      meta: { modes: ["patient", "psychologist"] },
+    }] : []),
     ...(therapyDiaryPrivacyQA ? [{
       path: "/cuenta-y-privacidad-qa", name: "privacy-17-qa",
       component: () => import("@/views/mainviews/Privacy17LifecycleView.vue"),
