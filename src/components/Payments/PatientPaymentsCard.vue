@@ -102,6 +102,11 @@
                 >
                   Ya pagué: solicitar revisión
                 </v-btn>
+                <AppointmentAbsenceChoice
+                  v-if="appointmentAbsenceQA && operation.appointmentId && operation.status === 'confirmed'"
+                  :key="patientUid + ':' + operation.id"
+                  :operation-id="operation.id"
+                />
                 <v-btn
                   v-if="operation.status === 'confirmed'"
                   color="warning"
@@ -164,6 +169,8 @@
 
 <script setup>
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import AppointmentAbsenceChoice from "@/components/Payments/AppointmentAbsenceChoice.vue";
+import { appointmentAbsenceQA } from "@/services/appointmentAbsenceService";
 import FeedbackDialog from "@/components/Navigation/FeedbackDialog.vue";
 import { formatAgendaInstant } from "@/utils/dateTime";
 import { paymentDeadlineMillis, paymentWindow } from "@/utils/paymentDeadline";
