@@ -1,4 +1,5 @@
 const {syncSessionBudgetQA} = require("../lumis/sessionBudget");
+const {stopDiaryReminder} = require("../notifications/diaryReminder28");
 const {enforcePrivacyBooking} = require("../accounts/privacy17Gate");
 /* eslint-disable max-len */
 const {registerFormalization37Qa} = require("../onboarding/formalization37Qa");
@@ -1319,6 +1320,9 @@ async function changeTherapyStatus(request) {
       markActiveTherapyAddition(transaction, capacityGuard);
     }
     const now = FieldValue.serverTimestamp();
+    if (status !== therapy.estado) {
+      stopDiaryReminder(transaction, db, therapy.pacienteUid, therapyId);
+    }
     transaction.update(therapyRef, {estado: status, updatedAt: now});
     transaction.create(db.collection("longitudinal_history").doc(), {
       pacienteUid: therapy.pacienteUid,

@@ -18,9 +18,14 @@ const {
   localCrisisAlerts28Enabled,
 } = require("../therapy/crisisAlertConsent28");
 
+const {agendaDate} = require("../appointments/schedulePolicy.mjs");
+const {
+  diaryReminderRef, diarySchedule, nextDiaryOccurrence, canScheduleDiary,
+} = require("./diaryReminder28");
 const {caseNoticeCode, caseTitles} = require("./case34Access");
 
-const PROJECT = "demo-lurems-followup";
+const {PROJECT, localInbox30Enabled, localDiaryReminders28Enabled} =
+  require("./notificationCenter30Gate");
 const MODES = ["patient", "psychologist"];
 const TEMPLATES = Object.freeze({
   urgent: {rank: 0, title: "Aviso urgente de prueba", action: "sessions"},
@@ -41,15 +46,6 @@ const DEFAULT_REMINDER_POLICY = Object.freeze({
 });
 const QA_WEB_ORIGIN = "http://127.0.0.1:5178";
 const MAX_MS = 8_640_000_000_000_000;
-
-function localInbox30Enabled(env = process.env) {
-  return env.ENABLE_NOTIFICATION_CENTER_30_QA === "true" &&
-    env.FUNCTIONS_EMULATOR === "true" &&
-    env.GCLOUD_PROJECT === PROJECT &&
-    ["127.0.0.1:8080", "127.0.0.1:8189"]
-        .includes(env.FIRESTORE_EMULATOR_HOST) &&
-    env.FIREBASE_AUTH_EMULATOR_HOST === "127.0.0.1:9099";
-}
 
 function denied() {
   return new HttpsError("permission-denied", "Aviso no disponible.");
@@ -95,6 +91,7 @@ function scheduleTime(clock) {
 
 // Disabled crisis jobs stay out of the regular due-work scan.
 function deadlineField(snapshot) {
+  if (snapshot?.get("kind") === "diary28") return "diaryDueAtMs";
   if (snapshot?.get("kind") === "closure23") return "closureDueAtMs";
   return snapshot?.get("crisisReminder") === true ? "crisisDueAtMs" : "dueAtMs";
 }
@@ -233,8 +230,9 @@ function present(doc, mode, access) {
     ...(value.caseEvent ? {caseCode: access} : {}),
     title: value.caseEvent ? caseTitles[value.case34.kind] :
       value.closureReminder23 ? "Recordatorio de confirmación de sesión" :
-      template.title,
+      value.diaryReminder28 ? "Recordatorio personal" : template.title,
     actionPath: value.caseEvent ? "/centro-de-casos" :
+      value.diaryReminder28 ? "/registro-emocional" :
       template.action === "sessions" ?
       SESSION_PATH[mode] : "/configuracion",
     createdAtMs: value.createdAt.toMillis(),
@@ -271,6 +269,7 @@ async function prepareNotification(
     tx, db, data, nowMs, alertRevision, closureReminder23 = false,
 ) {
   const {eventId, recipientUid, mode, priority, therapyId} = data;
+  const diaryReminder28 = data.diaryReminder28 === true;
   const crisisAlert = alertRevision !== undefined;
   const id = createHash("sha256").update(eventId).digest("hex");
   const ref = items(db, recipientUid, mode).doc(id);
@@ -279,6 +278,7 @@ async function prepareNotification(
   if (prior) {
     if (prior.priority !== priority ||
         Boolean(prior.closureReminder23) !== closureReminder23 ||
+        Boolean(prior.diaryReminder28) !== diaryReminder28 ||
         (prior.reviewScope?.therapyId ?? prior.therapyId) !== therapyId) {
       throw new Error("Conflicting notification event replay.");
     }
@@ -314,12 +314,14 @@ async function prepareNotification(
   }
   const scheduleReminder = scheduleEmail && reviewScope &&
     (!crisisAlert || crisisReminder);
-  const operationsReference = operationsEnabled() ? randomUUID() : null;
+  const operationsReference = !diaryReminder28 && operationsEnabled() ?
+    randomUUID() : null;
   const createdAt = Timestamp.fromMillis(nowMs);
   return () => {
     tx.create(ref, {
       ...(crisisAlert ? {crisisAlert, alertRevision} : {}),
       ...(closureReminder23 ? {closureReminder23} : {}),
+      ...(diaryReminder28 ? {diaryReminder28} : {}),
       ...(crisisReminder ? {crisisReminder} : {}),
       ...(operationsReference ? {operationsReference} : {}),
       ...(reminderPolicy ? {reminderPolicy} : {}),
@@ -715,6 +717,85 @@ async function tickClosureReminder23(db, work, nowMs, simulateFailure) {
   });
 }
 
+async function manageDiaryReminder28(request) {
+  const db = inbox(getApp());
+  if (!localDiaryReminders28Enabled()) throw denied();
+  const {uid, mode, data} = requestScope(
+      request, "therapyId", "action", "days", "time",
+  );
+  const {therapyId, action} = data;
+  if (mode !== "patient") throw denied();
+  if (!isDocId(therapyId) || !["status", "save", "disable"].includes(action)) {
+    throw new HttpsError("invalid-argument", "Revisa el recordatorio.");
+  }
+  const plan = action === "save" ? diarySchedule(data) : null;
+  const nowMs = Date.now();
+  const ref = diaryReminderRef(db, uid, therapyId);
+  return db.runTransaction(async (tx) => {
+    await requireInboxRole(tx, db, uid, mode);
+    if (!await canScheduleDiary(tx, db, uid, therapyId)) throw denied();
+    const previous = (await tx.get(ref)).data();
+    if (action === "disable") {
+      if (previous) tx.delete(ref);
+      return {enabled: false};
+    }
+    if (plan) {
+      const sameSchedule = previous && !previous.quarantined &&
+        previous.time === plan.time &&
+        JSON.stringify(previous.days) === JSON.stringify(plan.days);
+      if (!sameSchedule) {
+        const occurrence = nextDiaryOccurrence(nowMs, plan);
+        tx.set(ref, {kind: "diary28", recipientUid: uid, therapyId, ...plan,
+          diaryDueAtMs: occurrence, occurrenceAtMs: occurrence,
+          infrastructureErrors: 0});
+      }
+      return {enabled: true, ...plan};
+    }
+    return previous && !previous.quarantined ?
+      {enabled: true, days: previous.days, time: previous.time} :
+      {enabled: false};
+  });
+}
+
+async function tickDiaryReminder28(db, work, nowMs, simulateFailure) {
+  return db.runTransaction(async (tx) => {
+    const latest = await tx.get(work.ref);
+    if (staleSchedule(latest, deadline(work), nowMs)) return "stale";
+    const {recipientUid, therapyId, occurrenceAtMs} = latest.data();
+    validateScope(recipientUid, "patient");
+    if (!isDocId(therapyId) || !Number.isSafeInteger(occurrenceAtMs) ||
+        diaryReminderRef(db, recipientUid, therapyId).path !== work.ref.path) {
+      throw new Error("Invalid QA diary reminder.");
+    }
+    try {
+      await requireInboxRole(tx, db, recipientUid, "patient");
+      if (!await canScheduleDiary(tx, db, recipientUid, therapyId)) {
+        throw denied();
+      }
+    } catch (error) {
+      if (error.code !== "permission-denied") throw error;
+      advanceSchedule(tx, latest);
+      return "suppressed";
+    }
+    const plan = diarySchedule(latest.data());
+    const next = nextDiaryOccurrence(nowMs, plan);
+    let status = "skipped";
+    // A missed local minute is skipped, including retries after that minute.
+    if (nowMs >= occurrenceAtMs && nowMs - occurrenceAtMs < MINUTE_MS) {
+      if (simulateFailure) throw new Error("QA capture unavailable.");
+      const day = agendaDate(new Date(occurrenceAtMs));
+      const prepare = await prepareNotification(tx, db, {
+        eventId: `${latest.id}-${day}`, recipientUid, mode: "patient",
+        priority: "general", diaryReminder28: true,
+      }, nowMs);
+      status = prepare().created ? "captured" : "stale";
+    }
+    tx.update(latest.ref, {diaryDueAtMs: next, occurrenceAtMs: next,
+      infrastructureErrors: 0});
+    return status;
+  });
+}
+
 async function postponeScheduleError(db, snapshot, nowMs) {
   return db.runTransaction(async (tx) => {
     const latest = await tx.get(snapshot.ref);
@@ -726,7 +807,8 @@ async function postponeScheduleError(db, snapshot, nowMs) {
     const quarantined = infrastructureErrors >= MAX_SCHEDULE_ERRORS;
     tx.update(snapshot.ref, {
       infrastructureErrors, quarantined,
-      [deadlineField(latest)]: quarantined ? null : nowMs + MINUTE_MS,
+      [deadlineField(latest)]: quarantined ? null :
+        nowMs + (latest.get("kind") === "diary28" ? 1000 : MINUTE_MS),
     });
   });
 }
@@ -735,9 +817,12 @@ async function postponeScheduleError(db, snapshot, nowMs) {
 async function runNotificationSchedule30QA(app,
     {clock = Date.now, limit = 10, simulateFailure = false} = {}) {
   const db = inbox(app);
-  const closureReminders = closureReminders23Enabled();
-  if (!scheduleEnabled() || !urgentEmailEnabled() ||
-      (!remindersEnabled() && !closureReminders)) {
+  const email = urgentEmailEnabled();
+  const closureReminders = email && closureReminders23Enabled();
+  const diaryReminders = localDiaryReminders28Enabled();
+  const urgentReminders = email && remindersEnabled();
+  if (!scheduleEnabled() || (!urgentReminders && !closureReminders &&
+      !diaryReminders)) {
     throw new HttpsError("failed-precondition", "Ejecución QA inactiva.");
   }
   if (!Number.isInteger(limit) || limit < 1 || limit > PAGE_SIZE) {
@@ -748,9 +833,10 @@ async function runNotificationSchedule30QA(app,
       .where(field, ">=", 0).where(field, "<=", nowMs)
       .orderBy(field).limit(limit + 1).get();
   const pages = await Promise.all([
-    ...(remindersEnabled() ? [due("dueAtMs")] : []),
+    ...(urgentReminders ? [due("dueAtMs")] : []),
     ...(closureReminders ? [due("closureDueAtMs")] : []),
-    ...(crisisRemindersEnabled() ? [due("crisisDueAtMs")] : []),
+    ...(email && crisisRemindersEnabled() ? [due("crisisDueAtMs")] : []),
+    ...(diaryReminders ? [due("diaryDueAtMs")] : []),
   ]);
   const pending = pages.flatMap((page) => page.docs)
       .sort((left, right) => deadline(left) - deadline(right));
@@ -760,7 +846,9 @@ async function runNotificationSchedule30QA(app,
     const dueAtMs = deadline(work);
     let status;
     try {
-      if (kind === "closure23") {
+      if (kind === "diary28") {
+        status = await tickDiaryReminder28(db, work, nowMs, simulateFailure);
+      } else if (kind === "closure23") {
         status = (await tickClosureReminder23(db, work, nowMs, simulateFailure))
             .status;
       } else {
@@ -931,4 +1019,5 @@ module.exports = {
   listNotificationCenter30, markNotificationCenter30Read,
   confirmNotificationCenter30Review, tickUrgentReminder30QA,
   runNotificationSchedule30QA, prepareCrisisNotification28QA,
+  localDiaryReminders28Enabled, manageDiaryReminder28,
 };

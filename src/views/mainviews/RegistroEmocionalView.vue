@@ -43,6 +43,8 @@
       <TherapySelect v-if="therapyDiaryPrivacyQA && diaryTherapies.length"
         label="Diario de la terapia" :items="diaryOptions" :model-value="diaryTherapyId"
         class="mb-3" variant="outlined" @update:model-value="selectDiary" />
+      <DiaryReminder v-if="diaryReminders28QA && manualDiaryQA && isPatientMode && activeTherapy && !loading && !errorMessage"
+        :key="`${currentUser?.uid}-${activeTherapy.id}`" :therapy-id="activeTherapy.id" />
       <TherapyAiContext v-if="aiContext28QA && (isPatientMode || isPsychologistMode) && selectedDiary?.estado === 'activo' && !loading && !errorMessage"
         :key="`${currentUser?.uid}-${isPsychologistMode}-${selectedDiary.id}`" :therapy-id="selectedDiary.id"
         :professional="isPsychologistMode">
@@ -398,6 +400,8 @@
 import { careGuide } from "@/services/patientCareGuideService";
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { storeToRefs } from "pinia";
+import DiaryReminder from "@/components/Diary/DiaryReminder.vue";
+import { diaryReminders28QA } from "@/services/notificationCenter30Service";
 import LayoutDefault from "@/components/Layout/Layoutmain.vue";
 import { useAuthStore } from "@/store/auth";
 import { useAppContextStore } from "@/store/appContext";

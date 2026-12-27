@@ -19,3 +19,12 @@ export function markNotificationCenterRead(mode, id) {
 export function confirmNotificationCenterReview(mode, id) {
   return callFollowup("confirmNotificationCenter30Review", { mode, id });
 }
+
+export const diaryReminders28QA = notificationCenterQA &&
+  import.meta.env.VITE_ENABLE_DIARY_REMINDERS_28_QA === "true";
+
+export function manageDiaryReminder28(therapyId, action, schedule = {}) {
+  return callFollowup("manageDiaryReminder28", {
+    therapyId, action, mode: "patient", ...schedule,
+  });
+}

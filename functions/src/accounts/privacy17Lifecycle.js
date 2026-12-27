@@ -1,3 +1,4 @@
+const {stopDiaryReminder} = require("../notifications/diaryReminder28");
 const {formalization37Enabled} = require("../onboarding/formalization37Qa");
 const {FieldValue, getFirestore} = require("firebase-admin/firestore");
 const {HttpsError} = require("firebase-functions/v2/https");
@@ -272,6 +273,10 @@ async function managePrivacy17Profile(request) {
     );
     const closeIds = new Set(closing.map((doc) => doc.id));
     for (const therapy of therapies) {
+      if (therapy.get("estado") === "activo" &&
+          (nextStatus !== "active" || closeIds.has(therapy.id))) {
+        stopDiaryReminder(tx, db, uid, therapy.id);
+      }
       if (summaries.has(therapy.id) || closeIds.has(therapy.id)) {
         tx.update(therapy.ref, {
           ...(summaries.has(therapy.id) ?

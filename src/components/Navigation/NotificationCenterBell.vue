@@ -75,7 +75,8 @@
                 :loading="busyId === notice.id && pendingAction === 'open'" :disabled="loading || Boolean(busyId)"
                 @click="handleNotice(notice, true)">
                 {{ notice.actionPath === "/centro-de-casos" ? "Ir a mis casos" :
-                  notice.actionPath === "/configuracion" ? "Ir a configuración" : "Ir a sesiones" }}
+                  notice.actionPath === "/configuracion" ? "Ir a configuración" :
+                  notice.actionPath === "/registro-emocional" ? "Ir al diario" : "Ir a sesiones" }}
               </v-btn>
             </div>
           </li>
@@ -130,6 +131,7 @@ const bellLabel = computed(() => count.value === null
 function safePath(path) {
   const sessions = props.mode === "patient" ? "/sesiones" : "/psicologo/sesiones";
   return path === sessions || path === "/configuracion" ||
+    (props.mode === "patient" && path === "/registro-emocional") ||
     (caseCenter34QA && path === "/centro-de-casos");
 }
 

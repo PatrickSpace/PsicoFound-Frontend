@@ -177,8 +177,13 @@ exports.requestPaymentRefundReview = onCall(
 exports.manageAvailability = onCall(manageAvailability);
 const {
   localInbox30Enabled, listNotificationCenter30, markNotificationCenter30Read,
-  confirmNotificationCenter30Review,
+  confirmNotificationCenter30Review, localDiaryReminders28Enabled,
+  manageDiaryReminder28,
 } = require("./src/notifications/inbox30");
+exports.manageDiaryReminder28 = onCall(
+    {localGate: localDiaryReminders28Enabled, verifiedEmailRequired: true},
+    manageDiaryReminder28,
+);
 const inbox30Options = {localGate: localInbox30Enabled, verifiedEmailRequired: true};
 exports.listNotificationCenter30 = onCall(inbox30Options, listNotificationCenter30);
 exports.markNotificationCenter30Read = onCall(inbox30Options, markNotificationCenter30Read);
