@@ -17,6 +17,10 @@
           <v-checkbox v-model="consent" :disabled="busy" label="Acepto el uso biométrico simulado para verificar mi identidad." />
           <v-btn color="primary" :loading="busy" :disabled="!consent" @click="start">Iniciar simulación</v-btn>
         </template>
+        <template v-else-if="identity.awaitingCallback">
+          <p class="mb-3">Estamos esperando el resultado de la verificación simulada.</p>
+          <v-btn color="primary" :loading="busy" @click="load">Consultar resultado</v-btn>
+        </template>
         <v-btn v-else color="primary" :loading="busy" @click="verify">
           {{ error ? "Reintentar verificación" : "Ejecutar verificación simulada" }}
         </v-btn>

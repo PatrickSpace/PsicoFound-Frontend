@@ -1,65 +1,24 @@
 import assert from "node:assert/strict";
-import { createHmac, randomUUID } from "node:crypto";
-import { createRequire } from "node:module";
+import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { adminFirestore } from "./helpers/admin-sdk.mjs";
 import { httpCall, seedPatient } from "./helpers/patient-http.mjs";
+import { bindDiditFixture, deliver, sign } from "./helpers/didit36-fixtures.mjs";
 
-const require = createRequire(import.meta.url);
-const { agendaDate } = require("../functions/src/appointments/schedulePolicy.mjs");
-const base = "http://127.0.0.1:5001/demo-lurems-followup/southamerica-east1/";
 const enabled = process.env.ENABLE_PATIENT_IDENTITY_36_CALLBACK_QA === "true";
-const key = process.env.DIDIT_IDENTITY_36_CALLBACK_QA_SECRET;
 const manage = (action, input) => httpCall("B", "managePatientIdentity36", { action, ...input });
 
-function sign(raw, secret = key) {
-  return createHmac("sha256", secret).update(raw).digest("hex");
-}
-
-function deliver(event, { raw = JSON.stringify(event), signature = sign(raw),
-  timestamp = event.timestamp, simpleOnly = false } = {}) {
-  return fetch(base + "diditIdentity36CallbackTest", {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-timestamp": String(timestamp),
-      [simpleOnly ? "x-signature-simple" : "x-signature"]: signature },
-    body: raw,
-  }).then((response) => response.status);
-}
-
-async function setup({ age = 18, registry = "match", documentType = "PE_DNI" } = {}) {
+async function setup(options) {
   const db = adminFirestore.getFirestore(await seedPatient());
   await db.doc("users/patient-b").update({ identity36NewPatient: true });
   const pending = await manage("start", { consentVersion: "didit-pe-dni-qa-v1", biometricConsent: true });
-  const session = db.collection("patient_identity_36_callback_sessions_qa").doc(randomUUID());
-  const binding = {
-    synthetic: true, uid: "patient-b", reference: pending.reference,
-    applicationId: randomUUID(), workflowId: randomUUID(), workflowVersion: 1,
-    documentNode: "dni", livenessNode: "live", faceMatchNode: "face", documentType, registry,
-  };
-  await session.set(binding);
-  const timestamp = Math.floor(Date.now() / 1000);
-  const day = agendaDate(new Date(timestamp * 1000));
-  const dob = String(Number(day.slice(0, 4)) - age) + day.slice(4);
-  const event = {
-    timestamp, created_at: timestamp, environment: "sandbox", event_id: randomUUID(),
-    application_id: binding.applicationId, workflow_id: binding.workflowId, workflow_version: 1,
-    vendor_data: pending.reference, session_id: session.id, status: "Approved", webhook_type: "status.updated",
-    decision: {
-      session_id: session.id, workflow_id: binding.workflowId, status: "Approved",
-      id_verifications: [{
-        node_id: "dni", status: "Approved", document_type: "Identity Card", issuing_state: "PER",
-        verification_method: "document", date_of_birth: dob, document_number: "SAMPLE-NOT-PERSISTED",
-      }],
-      liveness_checks: [{ node_id: "live", status: "Approved" }],
-      face_matches: [{ node_id: "face", status: "Approved", selfie: "SAMPLE-NOT-PERSISTED" }],
-    },
-  };
+  const { event, session, binding } = await bindDiditFixture(db, pending.reference, options);
   const read = async () => db.doc("patient_identity_36_qa/patient-b").get();
-  return { db, event, pending, read, session };
+  return { db, event, pending, read, session, binding };
 }
 
 test("Didit callback is guarded, authenticates raw bytes and applies one transition", async () => {
-  const { event, pending, read, session } = await setup();
+  const { event, pending, read, session, binding } = await setup();
   if (!enabled) {
     assert.equal(await deliver(event), 404);
     assert.equal((await read()).get("status"), "pending");
@@ -86,7 +45,9 @@ test("Didit callback is guarded, authenticates raw bytes and applies one transit
   const verified = await read();
   assert.deepEqual(Object.keys(verified.data()).sort(),
     ["consentVersion", "consentedAtMs", "decidedAtMs", "method", "reference", "status"]);
-  assert.equal((await session.get()).get("lastEventId"), event.event_id);
+  assert.deepEqual((await session.get()).data(), {
+    ...binding, lastEventId: event.event_id, lastEventAt: event.created_at,
+  });
   const earlier = { ...event, event_id: randomUUID(), created_at: event.created_at - 1, status: "Declined" };
   assert.equal(await deliver(earlier), 204);
   assert.deepEqual((await read()).updateTime, verified.updateTime);

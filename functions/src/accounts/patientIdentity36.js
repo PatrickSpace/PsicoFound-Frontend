@@ -128,6 +128,8 @@ async function managePatientIdentity36(request) {
       const needsVerification = await identityRequired(uid, user);
       return {...patientView(saved),
         required: needsVerification,
+        awaitingCallback: identity36CallbackEnabled() &&
+          saved?.method === callbackMethod && saved.status === "pending",
         canContinue: !needsVerification || (saved?.status === "verified" &&
           saved.method === verificationMethod() &&
           saved.consentVersion === consentVersion)};

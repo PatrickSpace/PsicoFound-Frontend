@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { test } from "node:test";
 import { adminAuth, adminFirestore } from "./helpers/admin-sdk.mjs";
+import { deliver } from "./helpers/didit36-fixtures.mjs";
 import { password } from "./helpers/followup-fixtures.mjs";
 import { httpCall, seedPatient, seedSlots, reserve } from "./helpers/patient-http.mjs";
 
@@ -24,6 +25,9 @@ test("identity mock, survey and booking through real emulator callables", async 
   const initialConversation = (await conversation.get()).updateTime;
   const survey = (uid) => httpCall(uid, "startProfileChatConversation", {});
   if (!enabled) {
+    assert.equal(await deliver({ timestamp: Math.floor(Date.now() / 1000) }, {
+      signature: "0".repeat(64),
+    }), 404);
     await assert.rejects(start("B"), { code: "failed-precondition" });
     assert.ok((await survey("B")).sessionId);
     assert.equal((await db.collection("patient_identity_36_qa").get()).size, 0);
