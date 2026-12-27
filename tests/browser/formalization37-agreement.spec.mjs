@@ -80,16 +80,16 @@ test("professional QA acceptance, download and version change", async ({ page, c
 
   // Seed the previously reviewed checks. The final decision uses the Admin callable.
   const { checks } = (await form.get()).data();
-  for (const key of Object.keys(checks)) checks[key].status = key === "identity" ? "review" : "approved";
+  for (const key of Object.keys(checks)) checks[key].status = key === "license" ? "review" : "approved";
   await form.update({ checks, status: "review" });
   await db.doc("formalization_37_reviewers_qa/review-admin").set({ enabled: true });
   await db.doc(`professional_formalization_37_evidence_qa/${reference}`).set({
     synthetic: true, uid: professional, reference, checks: {
-      identity: { source: "qa_manual_record", outcome: "approve", observedAtMs: Date.now() },
+      license: { source: "qa_manual_record", outcome: "approve", observedAtMs: Date.now() },
     },
   });
   assert.equal((await httpCall("review-admin", "manageFormalization37Qa", {
-    action: "record", reference, check: "identity", transition: "approve", version: 0,
+    action: "record", reference, check: "license", transition: "approve", version: 0,
   })).status, "approved");
   await page.getByRole("button", { name: "Actualizar acuerdo" }).click();
   await expect(page.getByText(/SIN VALOR CONTRACTUAL/)).toBeVisible();
@@ -141,4 +141,42 @@ test("professional QA acceptance, download and version change", async ({ page, c
   assert.equal(await readPublicProfile(reference), 200);
   assert.equal((await form.collection("agreement_receipts").get()).size, 2);
   assert.deepEqual((await existing.get()).updateTime, bookedBefore.updateTime);
+
+  const Timestamp = adminFirestore.Timestamp;
+  const license = (await form.get()).get("license37");
+  assert.equal(license.outcome, "valid");
+  const current = Date.now();
+  await form.update({ "license37.expiresAt": Timestamp.fromMillis(current - 1) });
+  assert.equal(await readPublicProfile(reference), 403);
+  const expired = { code: "failed-precondition", details: { reason: "formalization_37_license_expired" } };
+  await assert.rejects(httpCall("B", "getBookingQuote", { therapistId: reference }), expired);
+  const booking = { mode: "patient", terapeutaId: reference, terapiaId: "formalization37-open",
+    requestId: "formalization37-license-expired" };
+  await assert.rejects(httpCall("B", "reserveAppointment", booking), expired);
+  assert.deepEqual((await existing.get()).updateTime, bookedBefore.updateTime);
+
+  const fixture = db.doc(`formalization_37_license_evidence_qa/${reference}`);
+  const review = (outcome, version) => httpCall("review-admin", "manageFormalization37Qa", {
+    action: "license", reference, outcome, version,
+  });
+  for (const [outcome, version] of [["valid", 1], ["lost", 2]]) {
+    await fixture.set({ synthetic: true, source: "qa_manual_license", uid: professional,
+      reference, version, outcome, observedAtMs: Date.now() });
+    const [first, repeat] = await Promise.all([review(outcome, version), review(outcome, version)]);
+    assert.deepEqual(first.license, repeat.license);
+    assert.equal(first.license.status, outcome === "valid" ? "current" : "lost");
+    assert.equal(await readPublicProfile(reference), outcome === "valid" ? 200 : 403);
+  }
+  const care = db.doc("citas/formalization37-care");
+  await care.set({ estado: "confirmada", pacienteUid: "patient-b", terapeutaId: reference,
+    terapiaId: "formalization37-open", meetingUrl: "https://example.test/qa-session" });
+  await assert.rejects(httpCall("B", "getFormalization37Meeting", { appointmentId: care.id }), {
+    code: "failed-precondition", details: { reason: "formalization_37_license_lost" },
+  });
+  await assert.rejects(httpCall("C", "getFormalization37Meeting", { appointmentId: care.id }),
+    { code: "permission-denied" });
+  const reviewQueue = await httpCall("review-admin", "manageFormalization37Qa", { action: "care", reference });
+  assert.ok(reviewQueue.records.some(row => row.reference === existing.id));
+  assert.deepEqual((await existing.get()).updateTime, bookedBefore.updateTime);
+  assert.equal((await form.collection("license_audit").get()).size, 2);
 });

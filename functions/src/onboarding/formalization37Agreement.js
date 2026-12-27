@@ -48,25 +48,89 @@ function currentAcceptance(item, document) {
     item.acceptance.reviewVersion === item.version);
 }
 
-async function formalizationPublicationAllowed(db, read, profile) {
+function licenseState(item, now = Date.now()) {
+  const review = item?.license37;
+  if (review?.outcome === "lost") return "lost";
+  return review?.outcome === "valid" && now < review.expiresAt?.toMillis() ?
+    "valid" : "expired";
+}
+
+async function publicationRestriction(db, read, profile) {
   const reference = profile?.formalization37Reference;
-  if (!reference) return true;
-  if (!formalization37Enabled(db)) return false;
+  if (!reference) return null;
+  if (!formalization37Enabled(db)) return "agreement_required";
   const [item, policy] = await Promise.all([
     read(db.doc(casePath(reference))), read(db.doc(policyPath)),
   ]);
   const saved = item.data();
-  return saved?.uid === profile.uid &&
-    saved?.acceptance?.version === profile.formalization37Version &&
-    currentAcceptance(saved, currentAgreement(policy));
+  if (saved?.uid !== profile.uid) return "agreement_required";
+  const license = licenseState(saved);
+  if (license !== "valid") return `license_${license}`;
+  return saved.acceptance?.version === profile.formalization37Version &&
+    currentAcceptance(saved, currentAgreement(policy)) ?
+    null : "agreement_required";
+}
+
+async function formalizationPublicationAllowed(db, read, profile) {
+  return await publicationRestriction(db, read, profile) === null;
 }
 
 async function requireFormalizationPublication(db, read, profile) {
-  if (!await formalizationPublicationAllowed(db, read, profile)) {
-    throw new HttpsError("failed-precondition",
-        "El profesional debe aceptar el acuerdo de prueba vigente.",
-        {reason: "formalization_37_agreement_required"});
+  const reason = await publicationRestriction(db, read, profile);
+  if (reason) {
+    const message = reason === "agreement_required" ?
+      "El profesional debe aceptar el acuerdo de prueba vigente." :
+      "La habilitación profesional requiere revisión administrativa.";
+    throw new HttpsError("failed-precondition", message,
+        {reason: `formalization_37_${reason}`});
   }
+}
+
+async function requireCare37(db, read, profile) {
+  const reference = profile?.formalization37Reference;
+  if (reference && db.projectId === "demo-lurems-followup") {
+    const item = (await read(db.doc(casePath(reference)))).data();
+    if (item?.uid === profile.uid && licenseState(item) === "lost") {
+      throw new HttpsError("failed-precondition",
+          "Atención bloqueada. La cita requiere revisión operativa.",
+          {reason: "formalization_37_license_lost"});
+    }
+  }
+}
+
+async function getFormalization37Meeting(request) {
+  const db = getFirestore();
+  if (!formalization37Enabled(db)) {
+    throw new HttpsError("failed-precondition", "Enlace solo en QA local.");
+  }
+  if (!request.auth) throw new HttpsError("unauthenticated", "Inicia sesión.");
+  requireVerifiedEmail(request.auth);
+  const {appointmentId} = request.data || {};
+  const id = (value) => typeof value === "string" &&
+    /^[A-Za-z0-9_-]{1,160}$/.test(value);
+  const denied = () => new HttpsError(
+      "permission-denied", "Cita no disponible.");
+  if (!id(appointmentId)) throw denied();
+  return db.runTransaction(async (tx) => {
+    const appointment = (await tx.get(db.doc(`citas/${appointmentId}`))).data();
+    if (!id(appointment?.terapeutaId) || !id(appointment.terapiaId) ||
+        appointment.estado !== "confirmada") throw denied();
+    const [therapist, therapy, user] = await tx.getAll(
+        db.doc(`therapists/${appointment.terapeutaId}`),
+        db.doc(`terapias/${appointment.terapiaId}`),
+        db.doc(`users/${request.auth.uid}`),
+    );
+    if (!user.exists || (user.get("accountStatus") &&
+        user.get("accountStatus") !== "active") ||
+        therapy.get("terapeutaId") !== appointment.terapeutaId ||
+        therapy.get("pacienteUid") !== appointment.pacienteUid ||
+        ![appointment.pacienteUid, therapist.get("uid")]
+            .includes(request.auth.uid)) throw denied();
+    await requireCare37(db, (ref) => tx.get(ref), therapist.data());
+    const url = appointment.meetingUrl;
+    if (typeof url !== "string" || !/^https:\/\//i.test(url)) throw denied();
+    return {url};
+  });
 }
 
 function activationProfile(data, uid, reference, version) {
@@ -125,7 +189,8 @@ async function manageFormalization37Agreement(request) {
     if (action === "status") {
       const history = await tx.get(caseRef.collection("agreement_receipts"));
       return {enrolled: true, review: item.status,
-        agreement: reviewed(item) ? current : null, accepted,
+        agreement: reviewed(item) && licenseState(item) === "valid" ?
+          current : null, accepted,
         copies: history.docs.filter((record) => record.get("actorUid") === uid)
             .map((record) => record.id)};
     }
@@ -141,7 +206,8 @@ async function manageFormalization37Agreement(request) {
       return {version, text: saved.text, integrity: saved.integrity,
         reference: saved.reference, acceptedAtMs: saved.acceptedAtMs};
     }
-    if (!reviewed(item) || !current || version !== current.version ||
+    if (!reviewed(item) || licenseState(item) !== "valid" ||
+        !current || version !== current.version ||
         integrity !== current.integrity ||
         versions.indexOf(item.acceptance?.version) >
           versions.indexOf(version)) {
@@ -191,4 +257,5 @@ async function manageFormalization37Agreement(request) {
 }
 
 module.exports = {manageFormalization37Agreement,
-  formalizationPublicationAllowed, requireFormalizationPublication};
+  formalizationPublicationAllowed, requireFormalizationPublication,
+  requireCare37, getFormalization37Meeting};

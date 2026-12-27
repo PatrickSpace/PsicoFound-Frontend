@@ -213,8 +213,10 @@
 
               <template #item.meetingUrl="{ item }">
                 <div class="meeting-actions">
-                  <v-btn
-                    v-if="item.meetingUrl"
+                  <Formalization37Join v-if="formalization37QA && item.meetingUrl"
+                  :appointment-id="item.citaId">Abrir</Formalization37Join>
+                <v-btn
+                    v-else-if="item.meetingUrl"
                     :href="item.meetingUrl"
                     target="_blank"
                     rel="noopener noreferrer"
@@ -514,6 +516,8 @@
 </template>
 
 <script setup>
+import Formalization37Join from "@/components/Terapias/Formalization37Join.vue";
+import { formalization37QA } from "@/services/formalization37Service";
 import { professionalSettlement33QA } from "@/services/professionalSettlement33Service";
 import { useRoute as useNotificationRoute, useRouter } from "vue-router";
 const notificationRoute = useNotificationRoute();

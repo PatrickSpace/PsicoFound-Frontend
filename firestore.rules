@@ -234,7 +234,9 @@ service cloud.firestore {
       let review = get(/databases/$(database)/documents/professional_formalization_37_qa/$(data.formalization37Reference)).data;
       let policy = get(/databases/$(database)/documents/formalization_37_agreement_policy_qa/current).data;
       return policy.synthetic == true && policy.enabled == true && review.synthetic == true && review.uid == data.uid &&
-        review.status == 'approved' && review.acceptance.reviewVersion == review.version &&
+        review.status == 'approved' && review.license37.outcome == 'valid' &&
+        request.time < review.license37.expiresAt &&
+        review.acceptance.reviewVersion == review.version &&
         review.acceptance.version == data.formalization37Version &&
         data.formalization37Version == policy.version;
     }

@@ -31,8 +31,10 @@
       <span v-else class="text-caption">Sin resumen compartido</span>
     </template>
     <template #item.meetingUrl="{ item }">
-      <a
-        v-if="item.meetingUrl"
+      <Formalization37Join v-if="formalization37QA && item.meetingUrl"
+                  :appointment-id="item.citaId || item.id">Enlace listo</Formalization37Join>
+                <a
+        v-else-if="item.meetingUrl"
         :href="item.meetingUrl"
         target="_blank"
         rel="noopener noreferrer"
@@ -81,6 +83,8 @@
 </template>
 
 <script setup>
+import Formalization37Join from "@/components/Terapias/Formalization37Join.vue";
+import { formalization37QA } from "@/services/formalization37Service";
 import { AGENDA_NOTICE, agendaPresentation, formatAgendaInstant } from "@/utils/dateTime";
 import { computed, ref, watch, onBeforeUnmount } from "vue";
 import { getLongitudinalHistoryPage } from "@/services/longitudinalHistoryService";

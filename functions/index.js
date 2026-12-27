@@ -336,8 +336,11 @@ if (identity36.registerIdentity36()) {
 }
 
 if (require("./src/onboarding/formalization37Qa").registerFormalization37Qa()) {
+  const agreement37 = require("./src/onboarding/formalization37Agreement");
   exports.manageFormalization37Agreement = onCall(
-      {minInstances: 0},
-      require("./src/onboarding/formalization37Agreement").manageFormalization37Agreement,
+      {minInstances: 0}, agreement37.manageFormalization37Agreement,
+  );
+  exports.getFormalization37Meeting = onCall(
+      {minInstances: 0}, agreement37.getFormalization37Meeting,
   );
 }

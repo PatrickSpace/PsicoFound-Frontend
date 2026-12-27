@@ -1,3 +1,4 @@
+const {requireCare37} = require("../onboarding/formalization37Agreement");
 const {getFirestore, Timestamp} = require("firebase-admin/firestore");
 const {HttpsError} = require("firebase-functions/v2/https");
 const {authorizeTherapyActor, appointmentSummary} =
@@ -64,6 +65,7 @@ async function manageAppointmentClosure23(request, {clock = Date.now} = {}) {
     const {therapist} = await authorizeTherapyActor(
         tx, db, auth, therapy, mode,
     );
+    if (declare) await requireCare37(db, (ref) => tx.get(ref), therapist);
     const scope = await readClosureScope(tx, db, subject, therapist);
     if (!scope) throw unavailable();
     const {startAtMs} = scope;

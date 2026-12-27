@@ -1,3 +1,4 @@
+const {requireCare37} = require("../onboarding/formalization37Agreement");
 const {getFirestore, Timestamp} = require("firebase-admin/firestore");
 const {HttpsError} = require("firebase-functions/v2/https");
 const {authorizeTherapyActor} = require("./appointmentHandlers");
@@ -87,6 +88,9 @@ async function manageAppointmentPresence23(request, {now = Date.now} = {}) {
     if (!validId(therapist?.uid) || therapist.activo === false ||
         block.get("blocked") === true) throw denied();
 
+    if (action === "present") {
+      await requireCare37(db, (ref) => tx.get(ref), therapist);
+    }
     const modality = normalizeModality(appointment.modalidad);
     if (!["remoto", "presencial"].includes(modality)) {
       throw new HttpsError("failed-precondition", "Modalidad por revisar.");

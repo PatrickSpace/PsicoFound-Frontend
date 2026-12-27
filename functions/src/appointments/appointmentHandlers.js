@@ -1,7 +1,8 @@
 const {syncSessionBudgetQA} = require("../lumis/sessionBudget");
 const {enforcePrivacyBooking} = require("../accounts/privacy17Gate");
 /* eslint-disable max-len */
-const {requireFormalizationPublication} = require("../onboarding/formalization37Agreement");
+const {registerFormalization37Qa} = require("../onboarding/formalization37Qa");
+const {requireFormalizationPublication, requireCare37} = require("../onboarding/formalization37Agreement");
 const {assertReceptionAllowed, usableSlots} = require("../onboarding/professionalSetup");
 const firestoreAdmin = require("firebase-admin/firestore");
 const {FieldValue, Timestamp} = require("firebase-admin/firestore");
@@ -594,10 +595,16 @@ async function loadPaidRescheduleQuote(transaction, db, uid, appointmentId, next
     const creditWallet = (await transaction.get(walletRef)).data();
     const therapist = (await transaction.get(db.doc(`therapists/${therapy.terapeutaId}`))).data();
     if (!therapist || therapist.activo === false) throw new HttpsError("failed-precondition", "Profesional no disponible.");
+    await requireCare37(db, (ref) => transaction.get(ref), therapist);
     const price = await resolveBookingQuote(db, ref => transaction.get(ref), therapy.terapeutaId, therapist, slot, nextSlotId, quoteStageContext(therapy, therapyRef.id));
     const quote = buildCreditQuote({appointment:{...current,id:appointmentId},funding,
       newPriceMinor:price.amountMinor, creditWallet, now, slotId:nextSlotId, rateId:price.rateId, rateVersion:price.rateVersion});
     return {appointmentRef, current, therapyRef, therapy, slotRef, schedule, quote, dynamic:{walletRef,creditWallet,fundingRef,funding,price}};
+  }
+  if (registerFormalization37Qa()) {
+    const therapist = (await transaction.get(
+        db.doc(`therapists/${therapy.terapeutaId}`))).data();
+    await requireCare37(db, (ref) => transaction.get(ref), therapist);
   }
   const quote = payment?.therapistId === therapy.terapeutaId ?
     quotePaidReschedule({...current, id: appointmentId}, payment, now) : {status: "manual_review"};
@@ -922,6 +929,9 @@ async function rescheduleAppointment(request) {
       const therapy = (await transaction.get(therapyRef)).data();
       if (!therapy) throw new HttpsError("failed-precondition", "La terapia asociada no existe.");
       const actor = await authorizeTherapyActor(transaction, db, auth, therapy, data.mode || "patient");
+      if (actor.mode === "psychologist") {
+        await requireCare37(db, (ref) => transaction.get(ref), actor.therapist);
+      }
       await assertClosureBookingAllowed(db, (ref) => transaction.get(ref), therapyRef.id);
       await enforcePrivacyBooking(db, transaction, therapy.pacienteUid, therapy.terapeutaId);
       assertCommercialChange(current, actor.mode, "reschedule");
@@ -1037,6 +1047,9 @@ async function changeAppointmentStatus(request) {
       const therapy = (await transaction.get(therapyRef)).data();
       if (!therapy) throw new HttpsError("failed-precondition", "La terapia asociada no existe.");
       const actor = await authorizeTherapyActor(transaction, db, auth, therapy, data.mode || "patient");
+      if (actor.mode === "psychologist") {
+        await requireCare37(db, (ref) => transaction.get(ref), actor.therapist);
+      }
       await assertClosureBookingAllowed(db, (ref) => transaction.get(ref), therapyRef.id);
 
       if (data.sessionAction || requestedStatus === "realizada" || current.estado === "realizada" && requestedStatus === "confirmada") {
@@ -1194,6 +1207,9 @@ async function updateAppointmentDetails(request) {
       const therapy = (await transaction.get(therapyRef)).data();
       if (!therapy) throw new HttpsError("failed-precondition", "La terapia asociada no existe.");
       const actor = await authorizeTherapyActor(transaction, db, auth, therapy, data.mode || "patient");
+      if (actor.mode === "psychologist") {
+        await requireCare37(db, (ref) => transaction.get(ref), actor.therapist);
+      }
       await assertClosureBookingAllowed(db, (ref) => transaction.get(ref), therapyRef.id);
       if (actor.mode === "patient" && !isOpenAppointment(current.estado)) {
         throw new HttpsError("failed-precondition", "La cita ya no admite cambios del paciente.");

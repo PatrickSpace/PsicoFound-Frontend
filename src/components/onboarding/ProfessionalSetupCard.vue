@@ -11,7 +11,7 @@
     <v-alert v-if="error" type="error" variant="tonal" class="my-3" role="alert">{{ error }}</v-alert>
     <template v-if="state">
       <v-alert v-if="state.formalizationAgreementPending" type="warning" variant="tonal" class="my-3">
-        Acepta la versión vigente del acuerdo de prueba para habilitar nuevas reservas.
+        Consulta el acuerdo vigente y el estado de habilitación profesional antes de abrir nuevas reservas.
       </v-alert>
       <p v-if="!state.welcomeDismissed && !state.completedAt" class="my-3">
         Bienvenido a tu consulta en Lurems. Revisa tus datos, elige tu tarifa y abre tus primeros horarios.

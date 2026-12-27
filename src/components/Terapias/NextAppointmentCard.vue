@@ -72,8 +72,10 @@
                       : "Tu psicólogo agregará aquí el enlace de Zoom, Google Meet u otra herramienta."
                   }}
                 </span>
+                <Formalization37Join v-if="formalization37QA && meetingUrl"
+                  :appointment-id="appointment.citaId || appointment.id">Entrar a la sesión</Formalization37Join>
                 <v-btn
-                  v-if="meetingUrl"
+                  v-else-if="meetingUrl"
                   :href="meetingUrl"
                   target="_blank"
                   rel="noopener noreferrer"
@@ -130,6 +132,8 @@
 </template>
 
 <script setup>
+import Formalization37Join from "@/components/Terapias/Formalization37Join.vue";
+import { formalization37QA } from "@/services/formalization37Service";
 import { computed } from "vue";
 import { appointmentStart, DEFAULT_TIME_ZONE, resolveSchedule, AGENDA_NOTICE } from "@/utils/dateTime";
 
