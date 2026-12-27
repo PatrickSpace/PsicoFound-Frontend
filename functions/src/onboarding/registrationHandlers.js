@@ -1,3 +1,4 @@
+const {enrollFormalization37Qa} = require("./formalization37Qa");
 const {identity36Enabled} = require("../accounts/patientIdentity36");
 /* eslint-disable max-len */
 const firestoreAdmin = require("firebase-admin/firestore");
@@ -191,10 +192,15 @@ async function submitPsychologistApplication(request) {
       throw new HttpsError("failed-precondition", "Acepta los documentos legales vigentes antes de continuar.");
     }
     const roles = registrationRoles(existingUser, independent);
+    const formalization37Qa = await enrollFormalization37Qa(
+        transaction, db, auth.uid, requestRef.id, application.modalities,
+        Boolean(existingUser.professionalProfileId) || roles.includes(PSYCHOLOGIST_ROLE),
+    );
     const now = FieldValue.serverTimestamp();
     transaction.create(requestRef, {
       userUid: auth.uid, userEmail: token.email || existingUser.email || "",
       userName: application.professionalName, ...application,
+      ...(formalization37Qa ? {formalization37Qa: true} : {}),
       status: "pending", createdAt: now, updatedAt: now,
     });
     transaction.set(userRef, {
