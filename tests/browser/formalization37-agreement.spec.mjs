@@ -59,6 +59,7 @@ async function readPublicProfile(reference) {
 
 test("professional QA acceptance, download and version change", async ({ page, context }) => {
   test.skip(process.env.RUN_FORMALIZATION_37_BROWSER_QA !== "true");
+  test.setTimeout(120_000);
   const { db, reference } = await seed(context);
   await login(page);
   if (!enabled) {
@@ -78,19 +79,23 @@ test("professional QA acceptance, download and version change", async ({ page, c
     { code: "permission-denied" });
   assert.equal((await profile.get()).exists, false);
 
-  // Seed the previously reviewed checks. The final decision uses the Admin callable.
   const { checks } = (await form.get()).data();
-  for (const key of Object.keys(checks)) checks[key].status = key === "license" ? "review" : "approved";
-  await form.update({ checks, status: "review" });
+  const names = Object.keys(checks);
   await db.doc("formalization_37_reviewers_qa/review-admin").set({ enabled: true });
   await db.doc(`professional_formalization_37_evidence_qa/${reference}`).set({
-    synthetic: true, uid: professional, reference, checks: {
-      license: { source: "qa_manual_record", outcome: "approve", observedAtMs: Date.now() },
-    },
+    synthetic: true, uid: professional, reference, checks: Object.fromEntries(names.map(check =>
+      [check, { source: "qa_manual_record", outcome: "approve", observedAtMs: Date.now() }])),
   });
-  assert.equal((await httpCall("review-admin", "manageFormalization37Qa", {
-    action: "record", reference, check: "license", transition: "approve", version: 0,
-  })).status, "approved");
+  let reviewed = { version: 0 };
+  for (const check of names) {
+    for (const transition of ["begin", "approve"]) {
+      reviewed = await httpCall("review-admin", "manageFormalization37Qa", {
+        action: "record", reference, check, transition, version: reviewed.version,
+      });
+    }
+  }
+  assert.equal(reviewed.status, "approved");
+  assert.equal((await form.collection("audit").get()).size, 16);
   await page.getByRole("button", { name: "Actualizar acuerdo" }).click();
   await expect(page.getByText(/SIN VALOR CONTRACTUAL/)).toBeVisible();
   const accept = page.getByRole("button", { name: "Aceptar versión de prueba" });
