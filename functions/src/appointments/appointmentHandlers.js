@@ -454,6 +454,8 @@ async function reserveAppointment(request, deps = {}) {
         terapeutaNombre: appointment.terapeutaNombre,
         modalidad: appointment.modalidad,
         estado: "activo",
+        ...(mode === "patient" && therapist.formalization37Reference &&
+          registerFormalization37Qa() ? {formalization37Origin: "lurems"} : {}),
         ...(stageContext?.stage === EXPLORATION ? {etapaTerapeutica: EXPLORATION} : {}),
         fechaCreacion: new Date().toISOString(),
         createdAt: now,

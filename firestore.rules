@@ -233,7 +233,10 @@ service cloud.firestore {
     function currentFormalization37(data) {
       let review = get(/databases/$(database)/documents/professional_formalization_37_qa/$(data.formalization37Reference)).data;
       let policy = get(/databases/$(database)/documents/formalization_37_agreement_policy_qa/current).data;
-      return policy.synthetic == true && policy.enabled == true && review.synthetic == true && review.uid == data.uid &&
+      let exit = /databases/$(database)/documents/privacy_17_professionals/$(data.formalization37Reference);
+      return (!exists(exit) || get(exit).data.status == 'active') &&
+        !(review.get('conductRestriction', '') in ['suspension', 'termination']) &&
+        policy.synthetic == true && policy.enabled == true && review.synthetic == true && review.uid == data.uid &&
         review.status == 'approved' && review.license37.outcome == 'valid' &&
         request.time < review.license37.expiresAt &&
         review.acceptance.reviewVersion == review.version &&

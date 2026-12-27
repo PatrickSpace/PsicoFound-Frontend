@@ -1,3 +1,4 @@
+const {formalization37Enabled} = require("../onboarding/formalization37Qa");
 const {FieldValue, getFirestore} = require("firebase-admin/firestore");
 const {HttpsError} = require("firebase-functions/v2/https");
 const {blockRef, privacyEnabled} = require("./privacy17Gate");
@@ -386,14 +387,33 @@ async function managePrivacy17Professional(request) {
     if (action === "status") {
       const docs = await tx.get(appointments
           .where("estado", "in", ["pendiente", "confirmada"]));
-      return {status, appointments: docs.docs.map((doc) => ({
+      return {status, formalization37: formalization37Enabled(db) &&
+        Boolean(professional.get("formalization37Reference")),
+      notice: state.get("formalization37Notice") ?? null,
+      appointments: docs.docs.map((doc) => ({
         id: doc.id,
         startsAt: resolveSchedule(doc.data()).start?.toISOString() || null,
       }))};
     }
     if (action === "start" && data.confirm === true) {
       if (status === "active") {
+        const formalization37 = formalization37Enabled(db) &&
+          Boolean(professional.get("formalization37Reference"));
+        if (formalization37 && auth.token?.email_verified !== true) {
+          throw errors.denied();
+        }
+        const exception = data.noticeException ?? null;
+        const validException = ["force_majeure", "professional_impediment"]
+            .includes(exception);
+        if ((exception !== null && (!formalization37 || !validException)) ||
+            Object.keys(data).some((key) =>
+              !["action", "confirm", "noticeException"].includes(key))) {
+          throw new HttpsError("invalid-argument", "Revisa el preaviso.");
+        }
+        const notice = {requestedAtMs: now, earliestCloseAtMs: now +
+          15 * 86_400_000, exception};
         tx.set(stateRef, {
+          ...(formalization37 ? {formalization37Notice: notice} : {}),
           status: "closing", uid, version: (state.data()?.version || 0) + 1,
           updatedAt: at,
         }, {merge: true});

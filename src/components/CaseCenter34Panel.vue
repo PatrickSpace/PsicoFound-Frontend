@@ -36,6 +36,9 @@
           <v-text-field v-if="categoryInfo.reference" v-model="referenceId" :label="categoryInfo.reference"
             :hint="category === 'support' ? 'Opcional. Usa el código de una solicitud de soporte propia.' : 'Usa el identificador exacto de un registro propio.'" persistent-hint
             maxlength="200" variant="outlined" :disabled="busy" />
+          <p v-if="category === 'external_solicitation'" class="mb-3">
+            Reporta una invitación activa surgida durante una terapia de Lurems. Tu libertad de elegir profesional se mantiene.
+          </p>
           <v-textarea v-model="openingBody" label="Describe el caso" counter="600" maxlength="600"
             variant="outlined" :disabled="busy" />
           <v-checkbox v-model="openingAck" :label="notice" :disabled="busy" />
@@ -62,10 +65,14 @@
           <v-btn v-if="detail.continuation.next" :disabled="busy" variant="text"
             @click="open(detail.continuation.next.id)">Caso de seguimiento {{ detail.continuation.next.code }}</v-btn>
         </div>
+        <p v-if="detail.conduct?.responseUntilMs" class="mb-3">
+          Plazo de respuesta: {{ date(detail.conduct.responseUntilMs) }}.
+          {{ detail.conduct.responded ? "Respuesta registrada." : "" }}
+        </p>
         <h3 class="text-subtitle-1 font-weight-bold">Historial</h3>
         <ol class="pl-4 mb-4">
           <li v-for="event in detail.events" :key="event.version" class="mb-3">
-            <p><strong>{{ event.speaker === "admin" ? "Soporte" : "Solicitante" }}</strong>
+            <p><strong>{{ speakers[event.speaker] }}</strong>
               · <time :datetime="new Date(event.atMs).toISOString()">{{ date(event.atMs) }}</time></p>
             <p v-if="event.type === 'reopened'" class="text-caption">Caso reabierto</p>
             <p v-if="event.body" class="case-text">{{ event.body }}</p>
@@ -95,6 +102,7 @@
 
 <script setup>
 import { computed, onMounted, ref } from "vue";
+import { formalization37QA } from "@/services/formalization37Service";
 import { callCaseCenter34 } from "@/services/caseCenter34Service";
 
 const props = defineProps({ mode: { type: String, required: true } });
@@ -104,11 +112,13 @@ const categories = {
   payment: { label: "Pago", kind: "payment", reference: "Identificador de pago", mode: "patient" },
   privacy: { label: "Privacidad", kind: "request", reference: "Código de solicitud de privacidad" },
   settlement: { label: "Liquidación", kind: "settlement", reference: "Identificador de liquidación", mode: "psychologist" },
+  ...(formalization37QA ? { external_solicitation: { label: "Captación activa externa", kind: "therapy", reference: "Identificador de terapia", mode: "patient" } } : {}),
 };
 const states = {
   received: "Recibido", in_review: "En revisión", waiting_requester: "Esperando tu respuesta",
   resolved: "Resuelto", closed: "Cerrado",
 };
+const speakers = { admin: "Soporte", requester: "Solicitante", respondent: "Profesional" };
 const notice = "Confirmo que el texto no contiene datos clínicos, secretos ni datos de pago.";
 const date = (at) => new Intl.DateTimeFormat("es-PE", { dateStyle: "short", timeStyle: "short" }).format(at);
 const screen = ref("list");
@@ -134,7 +144,9 @@ const continuationAction = computed(() => detail.value?.continuation?.action);
 const replyLabel = computed(() => ({
   reopen: "Reabrir caso", followup: "Crear caso de seguimiento",
 }[continuationAction.value] || "Enviar mensaje"));
-const canReply = computed(() => ["received", "in_review", "waiting_requester"].includes(detail.value?.status));
+const canReply = computed(() => props.mode === "psychologist" && detail.value?.conduct
+  ? detail.value.conduct.canRespond
+  : ["received", "in_review", "waiting_requester"].includes(detail.value?.status));
 
 const call = (action, data) => callCaseCenter34(props.mode, action, data);
 

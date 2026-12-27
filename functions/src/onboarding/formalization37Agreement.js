@@ -59,11 +59,18 @@ async function publicationRestriction(db, read, profile) {
   const reference = profile?.formalization37Reference;
   if (!reference) return null;
   if (!formalization37Enabled(db)) return "agreement_required";
-  const [item, policy] = await Promise.all([
+  const [item, policy, privacy] = await Promise.all([
     read(db.doc(casePath(reference))), read(db.doc(policyPath)),
+    read(db.doc(`privacy_17_professionals/${reference}`)),
   ]);
   const saved = item.data();
   if (saved?.uid !== profile.uid) return "agreement_required";
+  if (privacy.exists && privacy.get("status") !== "active") {
+    return "exit_active";
+  }
+  if (["suspension", "termination"].includes(saved.conductRestriction)) {
+    return "conduct_restriction";
+  }
   const license = licenseState(saved);
   if (license !== "valid") return `license_${license}`;
   return saved.acceptance?.version === profile.formalization37Version &&
@@ -78,8 +85,12 @@ async function formalizationPublicationAllowed(db, read, profile) {
 async function requireFormalizationPublication(db, read, profile) {
   const reason = await publicationRestriction(db, read, profile);
   if (reason) {
-    const message = reason === "agreement_required" ?
-      "El profesional debe aceptar el acuerdo de prueba vigente." :
+    const messages = {
+      agreement_required: "El profesional debe aceptar el acuerdo vigente.",
+      exit_active: "El profesional está en proceso de baja o cierre.",
+      conduct_restriction: "El perfil tiene una restricción administrativa.",
+    };
+    const message = messages[reason] ??
       "La habilitación profesional requiere revisión administrativa.";
     throw new HttpsError("failed-precondition", message,
         {reason: `formalization_37_${reason}`});
