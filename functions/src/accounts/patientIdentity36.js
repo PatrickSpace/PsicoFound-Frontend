@@ -1,0 +1,123 @@
+const {randomUUID} = require("node:crypto");
+const {getAuth} = require("firebase-admin/auth");
+const {getFirestore} = require("firebase-admin/firestore");
+const {HttpsError} = require("firebase-functions/v2/https");
+const {ageOnDate, requirePatientRole, requireVerifiedEmail} =
+  require("./accessPolicy");
+const {agendaDate} = require("../appointments/schedulePolicy.mjs");
+
+const project = "demo-lurems-followup";
+const consentVersion = "didit-pe-dni-qa-v1";
+const resultRef = (db, uid) => db.doc(`patient_identity_36_qa/${uid}`);
+
+function registerIdentity36() {
+  return process.env.FUNCTIONS_EMULATOR === "true" &&
+    process.env.GCLOUD_PROJECT === project;
+}
+
+function identity36Enabled(db) {
+  return registerIdentity36() && db.projectId === project &&
+    process.env.ENABLE_PATIENT_IDENTITY_36_QA === "true" &&
+    ["127.0.0.1:8080", "127.0.0.1:8189"].includes(
+        process.env.FIRESTORE_EMULATOR_HOST,
+    ) && process.env.FIREBASE_AUTH_EMULATOR_HOST === "127.0.0.1:9099";
+}
+
+function required() {
+  return new HttpsError("failed-precondition",
+      "Completa la verificación de identidad del paciente.",
+      {reason: "patient_identity_required"});
+}
+
+async function requirePatientIdentity36(db, uid, tx) {
+  if (!identity36Enabled(db)) return;
+  const read = (ref) => tx ? tx.get(ref) : ref.get();
+  const cutoff = Number(process.env.PATIENT_IDENTITY_36_QA_CUTOVER_MS);
+  if (!Number.isSafeInteger(cutoff) || cutoff < 1) {
+    throw new HttpsError("failed-precondition", "Falta el corte de QA.");
+  }
+  const [account, snapshot] = await Promise.all([
+    getAuth().getUser(uid), read(db.doc(`users/${uid}`)),
+  ]);
+  const created = Date.parse(account.metadata.creationTime);
+  if (!Number.isFinite(created)) throw required();
+  if (created < cutoff && snapshot.get("identity36NewPatient") !== true) return;
+  const result = (await read(resultRef(db, uid))).data();
+  if (result?.status !== "verified" || result.method !== "didit_mock" ||
+      result.consentVersion !== consentVersion) throw required();
+}
+
+// A fixture is populated only by the emulator test runner. The callable
+// never accepts identity signals, dates, images, or provider credentials.
+function diditMockOutcome(data, today) {
+  if (data?.synthetic !== true || data.registry === "unavailable") {
+    throw new HttpsError("failed-precondition",
+        "Cotejo simulado no disponible.");
+  }
+  const age = ageOnDate(data.birthDate, today);
+  if (data.documentType !== "PE_DNI" || data.authentic !== true ||
+      data.liveness !== true || data.faceMatch !== true ||
+      age === null || age < 18) return "rejected";
+  if (data.registry === "discrepancy") return "review";
+  return data.registry === "match" ? "verified" : "rejected";
+}
+
+async function managePatientIdentity36(request) {
+  const db = getFirestore();
+  if (!identity36Enabled(db)) {
+    throw new HttpsError("failed-precondition",
+        "Verificación solo en QA local.");
+  }
+  if (!request.auth) throw new HttpsError("unauthenticated", "Inicia sesión.");
+  requireVerifiedEmail(request.auth);
+  const {uid} = request.auth;
+  const data = request.data || {};
+  const {action} = data;
+  const fields = {status: [], start: ["consentVersion", "biometricConsent"],
+    verify: ["reference"]};
+  if (typeof action !== "string" || !Object.hasOwn(fields, action) ||
+      Object.keys(data).some((key) => key !== "action" &&
+        !fields[action].includes(key)) ||
+      (action === "start" && (data.biometricConsent !== true ||
+        data.consentVersion !== consentVersion)) ||
+      (action === "verify" && typeof data.reference !== "string")) {
+    throw new HttpsError("invalid-argument", "Revisa la solicitud de QA.");
+  }
+  return db.runTransaction(async (tx) => {
+    const [account, privacy] = await tx.getAll(db.doc(`users/${uid}`),
+        db.doc(`privacy_17_patients/${uid}`));
+    const user = account.data();
+    requirePatientRole(user);
+    if (user.patientOnboardingStatus !== "complete" ||
+        (user.accountStatus && user.accountStatus !== "active") ||
+        (privacy.exists && privacy.get("status") !== "active")) {
+      throw new HttpsError("permission-denied", "Perfil no disponible.");
+    }
+    const ref = resultRef(db, uid);
+    const saved = (await tx.get(ref)).data();
+    if (action === "status") {
+      return saved || {status: "pending", consentVersion};
+    }
+    if (action === "start") {
+      if (saved) return saved;
+      const pending = {status: "pending", method: "didit_mock",
+        reference: randomUUID(), consentVersion, consentedAtMs: Date.now()};
+      tx.create(ref, pending);
+      return pending;
+    }
+    if (!saved || data.reference !== saved.reference ||
+        saved.consentVersion !== consentVersion) throw required();
+    if (saved.status !== "pending") return saved;
+    const fixtures = db.collection("patient_identity_36_fixtures_qa");
+    const fixture = await tx.get(fixtures
+        .doc(uid));
+    const now = Date.now();
+    const status = diditMockOutcome(fixture.data(), agendaDate(new Date(now)));
+    const result = {...saved, status, decidedAtMs: now};
+    tx.set(ref, result);
+    return result;
+  });
+}
+
+module.exports = {registerIdentity36, identity36Enabled,
+  requirePatientIdentity36, managePatientIdentity36};

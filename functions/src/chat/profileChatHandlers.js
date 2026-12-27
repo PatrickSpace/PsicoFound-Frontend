@@ -12,8 +12,15 @@ const {surveyAttemptCount} = require("./surveyAttempts");
 const {MAX_OUTPUT_TOKENS, PROVIDER_TIMEOUT_MS} = require("../ai/admissionPolicy");
 const {assertProviderApproved} = require("../ai/providerPolicy");
 
-async function startProfileChatConversation(request) {
+const {requirePatientIdentity36} = require("../accounts/patientIdentity36");
+
+async function requireIdentityForSurvey(request) {
   await requirePatientAccess(request);
+  await requirePatientIdentity36(firestoreAdmin.getFirestore(), request.auth.uid);
+}
+
+async function startProfileChatConversation(request) {
+  await requireIdentityForSurvey(request);
   const db = firestoreAdmin.getFirestore();
   const uid = request.auth.uid;
   return db.runTransaction(async (tx) => {
@@ -52,7 +59,7 @@ async function startProfileChatConversation(request) {
 }
 
 async function sendProfileChatMessage(request) {
-  await requirePatientAccess(request);
+  await requireIdentityForSurvey(request);
   return createSurveyService({db: firestoreAdmin.getFirestore(), generate: getProfileChatAIResult, authorize: assertProviderApproved})
       .send(request.auth.uid, request.data || {});
 }
@@ -64,7 +71,7 @@ async function getProfileChatAIResult(input) {
   return {...result.data || {}, usage: result.usage, model: result.model};
 }
 async function updateProfilePreferences(request) {
-  await requirePatientAccess(request);
+  await requireIdentityForSurvey(request);
   const requested = request.data?.profile;
   const allowed = new Set(["motivoConsulta", "soloConversar", "temas", "enfoque", "preferenciaEdad", "preferenciaGenero", "modalidad", "disponibilidad", "presupuesto", "ciudad", "observaciones"]);
   if (!requested || typeof requested !== "object" || Array.isArray(requested) || Object.keys(requested).some((key) => !allowed.has(key))) {
@@ -95,7 +102,7 @@ async function updateProfilePreferences(request) {
   });
 }
 async function confirmProfileSummary(request) {
-  await requirePatientAccess(request);
+  await requireIdentityForSurvey(request);
   const uid = request.auth.uid;
   const db = firestoreAdmin.getFirestore();
   return db.runTransaction(async (tx) => {
@@ -140,7 +147,7 @@ function buildApprovedSummary(profile) {
   };
 }
 async function resetProfileChatConversation(request) {
-  await requirePatientAccess(request);
+  await requireIdentityForSurvey(request);
   const uid = request.auth.uid; const db = firestoreAdmin.getFirestore();
   const requestId = request.data?.requestId || randomUUID();
   if (!/^[A-Za-z0-9_-]{8,100}$/.test(requestId)) throw new HttpsError("invalid-argument", "Identificador de reinicio inválido.");

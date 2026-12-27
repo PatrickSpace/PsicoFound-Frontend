@@ -1,3 +1,4 @@
+const {identity36Enabled} = require("../accounts/patientIdentity36");
 /* eslint-disable max-len */
 const firestoreAdmin = require("firebase-admin/firestore");
 const {FieldValue} = require("firebase-admin/firestore");
@@ -64,6 +65,9 @@ async function finalizeRegistration(request) {
       payload.createdAt = now;
       payload.lastActivityAt = now;
       payload.accountStatus = "active";
+      if (intent === PATIENT_ROLE && identity36Enabled(db)) {
+        payload.identity36NewPatient = true;
+      }
     }
 
     let consentRef; let priorConsent;
@@ -147,6 +151,10 @@ async function completePatientOnboarding(request) {
           rol: getLegacyRole(independent ? completedRoles : roles.length ? roles : [PATIENT_ROLE], independent),
           registrationIntent: existing.registrationIntent || PATIENT_ROLE,
           onboardingStatus: independent && existing.registrationIntent === PSYCHOLOGIST_ROLE ? existing.onboardingStatus : "complete",
+          ...(identity36Enabled(db) &&
+            existing.registrationIntent === "psychologist" &&
+            existing.patientOnboardingStatus !== "complete" ?
+            {identity36NewPatient: true} : {}),
           patientOnboardingStatus: "complete",
           updatedAt: now,
           ...(!snapshot.exists ? {createdAt: now, lastActivityAt: now, accountStatus: "active"} : {}),
