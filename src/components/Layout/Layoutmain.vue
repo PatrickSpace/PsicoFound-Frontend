@@ -14,6 +14,7 @@
     />
     <v-main class="layout-main-content">
       <v-container class="layout-container px-10">
+        <PatientTerms35Notice v-if="patientTerms35QA && appContext.activeMode === 'patient'" />
         <PatientCareGuide />
         <ProductGuide />
         <slot name="default"></slot>
@@ -24,6 +25,8 @@
 </template>
 
 <script setup>
+import { defineAsyncComponent } from "vue";
+import { patientTerms35QA } from "@/services/patientTerms35Service";
 import NavDrawer from "@/components/Navigation/NavDrawer.vue";
 import PatientCareGuide from "@/components/onboarding/PatientCareGuide.vue";
 import ProductGuide from "@/components/onboarding/ProductGuide.vue";
@@ -31,6 +34,7 @@ import NavBar from "@/components/Navigation/NavBar.vue";
 import BottomNav from "@/components/Navigation/BottomNav.vue";
 import { useAppContextStore } from "@/store/appContext";
 
+const PatientTerms35Notice = defineAsyncComponent(() => import("@/components/onboarding/PatientTerms35Notice.vue"));
 const appContext = useAppContextStore();
 </script>
 <style>

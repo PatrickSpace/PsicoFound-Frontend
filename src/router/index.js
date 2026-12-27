@@ -1,4 +1,5 @@
 import { callPatientIdentity36, identityRoute, patientIdentity36QA } from "@/services/patientIdentity36Service";
+import { callPatientTerms35, patientTerms35QA, termsRoute } from "@/services/patientTerms35Service";
 import { caseCenter34QA } from "@/services/caseCenter34Service";
 import { professionalSettlement33QA } from "@/services/professionalSettlement33Service";
 import { therapyDiaryPrivacyQA } from "@/services/therapyDiaryPrivacyService";
@@ -34,6 +35,11 @@ import { shouldRouteToAdmin, ADMIN_MOVED_PATH } from "@/utils/adminPortal";
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes: [
+    ...(patientTerms35QA ? [{
+      path: "/onboarding/terminos-prueba", name: "patient-terms-35-qa",
+      component: () => import("@/views/onboarding/PatientTerms35View.vue"),
+      meta: { modes: ["patient"] },
+    }] : []),
     ...(patientIdentity36QA ? [{
       path: "/onboarding/identidad", name: "patient-identity-qa",
       component: () => import("@/views/onboarding/PatientIdentity36View.vue"),
@@ -314,6 +320,17 @@ router.beforeEach(async (to) => {
         if (identity.canContinue !== true) return identityRoute(to.fullPath);
       } catch (error) {
         if (error.details?.reason !== "identity36_disabled") return identityRoute(to.fullPath);
+      }
+    }
+
+    if (patientTerms35QA &&
+        !(to.name === "elegirterapeuta" && to.query.crisis === "1") &&
+        ["Inicioencuesta", "encuesta", "elegirterapeuta"].includes(to.name)) {
+      if (appContext.activeMode !== "patient") return defaultRouteForMode(appContext.activeMode);
+      try {
+        if (!(await callPatientTerms35("check")).accepted) return termsRoute(to.fullPath);
+      } catch (error) {
+        if (error.details?.reason !== "patient_terms_35_disabled") return termsRoute(to.fullPath);
       }
     }
 

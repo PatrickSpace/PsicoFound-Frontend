@@ -324,6 +324,13 @@ exports.maintainPaymentReservations = onSchedule({schedule: "every 1 minutes", t
 
 exports.refreshOwnPaymentReservation = onCall({minInstances: 0, timeoutSeconds: 20}, require("./src/payments/paymentAutomation").refreshOwnPaymentReservation);
 
+const patientTerms35 = require("./src/accounts/patientTerms35");
+if (patientTerms35.registerPatientTerms35()) {
+  exports.managePatientTerms35 = onCall(
+      {minInstances: 0}, patientTerms35.managePatientTerms35,
+  );
+}
+
 const identity36 = require("./src/accounts/patientIdentity36");
 if (identity36.registerIdentity36()) {
   exports.managePatientIdentity36 = onCall(

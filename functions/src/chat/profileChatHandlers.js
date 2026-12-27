@@ -12,11 +12,14 @@ const {surveyAttemptCount} = require("./surveyAttempts");
 const {MAX_OUTPUT_TOKENS, PROVIDER_TIMEOUT_MS} = require("../ai/admissionPolicy");
 const {assertProviderApproved} = require("../ai/providerPolicy");
 
+const {requirePatientTerms35} = require("../accounts/patientTerms35");
 const {requirePatientIdentity36} = require("../accounts/patientIdentity36");
 
 async function requireIdentityForSurvey(request) {
   await requirePatientAccess(request);
-  await requirePatientIdentity36(firestoreAdmin.getFirestore(), request.auth.uid);
+  const db = firestoreAdmin.getFirestore();
+  await requirePatientIdentity36(db, request.auth.uid);
+  await requirePatientTerms35(db, request.auth.uid);
 }
 
 async function startProfileChatConversation(request) {
@@ -24,6 +27,7 @@ async function startProfileChatConversation(request) {
   const db = firestoreAdmin.getFirestore();
   const uid = request.auth.uid;
   return db.runTransaction(async (tx) => {
+    await requirePatientTerms35(db, uid, tx);
     const conversationRef = db.doc(`conversations/${uid}`);
     const profileRef = db.doc(`profiles/${uid}`);
     const conversation = (await tx.get(conversationRef)).data() || {};
@@ -79,6 +83,7 @@ async function updateProfilePreferences(request) {
   }
   const db = firestoreAdmin.getFirestore(); const uid = request.auth.uid;
   return db.runTransaction(async (tx) => {
+    await requirePatientTerms35(db, uid, tx);
     const conversationRef = db.doc(`conversations/${uid}`); const profileRef = db.doc(`profiles/${uid}`);
     const conversation = (await tx.get(conversationRef)).data() || {};
     const saved = (await tx.get(profileRef)).data() || {};
@@ -106,6 +111,7 @@ async function confirmProfileSummary(request) {
   const uid = request.auth.uid;
   const db = firestoreAdmin.getFirestore();
   return db.runTransaction(async (tx) => {
+    await requirePatientTerms35(db, uid, tx);
     const profileRef = db.doc(`profiles/${uid}`);
     const conversationRef = db.doc(`conversations/${uid}`);
     const [profileSnap, conversationSnap] = await Promise.all([
@@ -152,6 +158,7 @@ async function resetProfileChatConversation(request) {
   const requestId = request.data?.requestId || randomUUID();
   if (!/^[A-Za-z0-9_-]{8,100}$/.test(requestId)) throw new HttpsError("invalid-argument", "Identificador de reinicio inválido.");
   return db.runTransaction(async (tx) => {
+    await requirePatientTerms35(db, uid, tx);
     const conversationRef = db.doc(`conversations/${uid}`); const operationRef = db.doc(`profile_chat_operations/${uid}_reset_${requestId}`);
     const previous = (await tx.get(operationRef)).data();
     const conversation = (await tx.get(conversationRef)).data() || {};

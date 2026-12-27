@@ -410,6 +410,7 @@ import { DEFAULT_TIME_ZONE, AGENDA_NOTICE, agendaPresentation, inAgendaRange } f
 import { computed, reactive, ref, watch } from "vue";
 import { storeToRefs } from "pinia";
 import { useRouter } from "vue-router";
+import { patientTerms35QA, termsRoute } from "@/services/patientTerms35Service";
 import { identityRoute, patientIdentity36QA } from "@/services/patientIdentity36Service";
 import { useAuthStore } from "@/store/auth";
 import { useAppContextStore } from "@/store/appContext";
@@ -1229,6 +1230,12 @@ async function submitAppointment() {
       router.push("/sesiones");
     }
   } catch (error) {
+    if (patientTerms35QA && appContext.activeMode === "patient" &&
+        error.details?.reason === "patient_terms_35_required") {
+      emit("update:modelValue", false);
+      await router.push(termsRoute(router.currentRoute.value.fullPath));
+      return;
+    }
     if (patientIdentity36QA && appContext.activeMode === "patient" &&
         error.details?.reason === "patient_identity_required") {
       emit("update:modelValue", false);

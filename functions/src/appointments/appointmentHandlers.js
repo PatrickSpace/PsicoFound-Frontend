@@ -15,6 +15,7 @@ const {
   replaceAppointmentSummary,
   zonedDateTimeToDate,
 } = require("./appointmentDomain");
+const {requirePatientTerms35} = require("../accounts/patientTerms35");
 const {requirePatientIdentity36} = require("../accounts/patientIdentity36");
 const {requirePatientAccess, requirePatientRole} = require("../accounts/accessPolicy");
 const {assertCommercialChange, fingerprint} = require("../payments/commercialPolicy");
@@ -292,7 +293,10 @@ async function reserveAppointment(request, deps = {}) {
         return operation.data().result;
       }
 
-      if (mode === "patient") await requirePatientIdentity36(db, auth.uid, transaction);
+      if (mode === "patient") {
+        await requirePatientIdentity36(db, auth.uid, transaction);
+        await requirePatientTerms35(db, auth.uid, transaction);
+      }
 
       let therapySnapshot = requestedTherapyId ?
         await transaction.get(db.doc(`${COLLECTIONS.therapies}/${cleanId(requestedTherapyId, "terapia")}`)) : null;
@@ -383,7 +387,10 @@ async function reserveAppointment(request, deps = {}) {
 
       const therapyRef = therapySnapshot ? therapySnapshot.ref : db.collection(COLLECTIONS.therapies).doc();
       const patientUid = therapy ? therapy.pacienteUid : auth.uid;
-      if (mode !== "patient") await requirePatientIdentity36(db, patientUid, transaction);
+      if (mode !== "patient") {
+        await requirePatientIdentity36(db, patientUid, transaction);
+        await requirePatientTerms35(db, patientUid, transaction);
+      }
       const patientUser = patientUid === auth.uid ? actor.user :
         (await transaction.get(db.doc(`users/${patientUid}`))).data() || {};
       let approvedSurveySummary = null;
