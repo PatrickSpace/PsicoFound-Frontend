@@ -14,6 +14,8 @@
             </p>
           </div>
           <div class="page-header__actions">
+            <v-btn v-if="professionalSettlement33QA && appContext.activeMode === 'psychologist'"
+              color="secondary" variant="tonal" to="/psicologo/ingresos">Mis ingresos QA</v-btn>
             <v-btn
               color="secondary"
               variant="tonal"
@@ -512,6 +514,7 @@
 </template>
 
 <script setup>
+import { professionalSettlement33QA } from "@/services/professionalSettlement33Service";
 import { useRoute as useNotificationRoute, useRouter } from "vue-router";
 const notificationRoute = useNotificationRoute();
 const setupRouter = useRouter();

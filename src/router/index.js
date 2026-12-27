@@ -1,3 +1,4 @@
+import { professionalSettlement33QA } from "@/services/professionalSettlement33Service";
 import { therapyDiaryPrivacyQA } from "@/services/therapyDiaryPrivacyService";
 import { createRouter, createWebHistory } from "vue-router";
 import { useAuthStore } from "@/store/auth";
@@ -34,6 +35,11 @@ const router = createRouter({
     ...(therapyDiaryPrivacyQA ? [{
       path: "/cuenta-y-privacidad-qa", name: "privacy-17-qa",
       component: () => import("@/views/mainviews/Privacy17LifecycleView.vue"),
+    }] : []),
+    ...(professionalSettlement33QA ? [{
+      path: "/psicologo/ingresos", name: "psicologo-ingresos-qa",
+      component: () => import("@/views/psicologo/ProfessionalSettlement33View.vue"),
+      meta: { modes: ["psychologist"] },
     }] : []),
     { path: ADMIN_MOVED_PATH, name: "admin-moved", component: () => import("@/views/Auth/AdminMovedView.vue"), meta: { public: true } },
     { path: "/admin/:pathMatch(.*)*", redirect: ADMIN_MOVED_PATH },
