@@ -329,4 +329,8 @@ if (identity36.registerIdentity36()) {
   exports.managePatientIdentity36 = onCall(
       {minInstances: 0}, identity36.managePatientIdentity36,
   );
+  const {onRequest} = require("firebase-functions/v2/https");
+  exports.diditIdentity36CallbackTest = onRequest(
+      {minInstances: 0}, require("./src/accounts/diditIdentity36Callback").handle,
+  );
 }

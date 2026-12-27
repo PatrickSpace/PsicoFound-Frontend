@@ -23,6 +23,24 @@ function identity36Enabled(db) {
     ) && process.env.FIREBASE_AUTH_EMULATOR_HOST === "127.0.0.1:9099";
 }
 
+function identity36CallbackEnabled() {
+  return registerIdentity36() &&
+    process.env.ENABLE_PATIENT_IDENTITY_36_CALLBACK_QA === "true";
+}
+
+const callbackMethod = "didit_callback_mock";
+const verificationMethod = () => identity36CallbackEnabled() ?
+  callbackMethod : "didit_mock";
+
+function requireActiveIdentityProfile(user, privacy) {
+  requirePatientRole(user);
+  if (user.patientOnboardingStatus !== "complete" ||
+      (user.accountStatus && user.accountStatus !== "active") ||
+      (privacy.exists && privacy.get("status") !== "active")) {
+    throw new HttpsError("permission-denied", "Perfil no disponible.");
+  }
+}
+
 function required() {
   return new HttpsError("failed-precondition",
       "Completa la verificación de identidad del paciente.",
@@ -46,7 +64,7 @@ async function requirePatientIdentity36(db, uid, tx) {
   const snapshot = await read(db.doc(`users/${uid}`));
   if (!await identityRequired(uid, snapshot.data())) return;
   const result = (await read(resultRef(db, uid))).data();
-  if (result?.status !== "verified" || result.method !== "didit_mock" ||
+  if (result?.status !== "verified" || result.method !== verificationMethod() ||
       result.consentVersion !== consentVersion) throw required();
 }
 
@@ -91,12 +109,7 @@ async function managePatientIdentity36(request) {
     const [account, privacy] = await tx.getAll(db.doc(`users/${uid}`),
         db.doc(`privacy_17_patients/${uid}`));
     const user = account.data();
-    requirePatientRole(user);
-    if (user.patientOnboardingStatus !== "complete" ||
-        (user.accountStatus && user.accountStatus !== "active") ||
-        (privacy.exists && privacy.get("status") !== "active")) {
-      throw new HttpsError("permission-denied", "Perfil no disponible.");
-    }
+    requireActiveIdentityProfile(user, privacy);
     const ref = resultRef(db, uid);
     const saved = (await tx.get(ref)).data();
     if (action === "status") {
@@ -104,19 +117,22 @@ async function managePatientIdentity36(request) {
       return {...(saved || {status: "pending", consentVersion}),
         required: needsVerification,
         canContinue: !needsVerification || (saved?.status === "verified" &&
-          saved.method === "didit_mock" &&
+          saved.method === verificationMethod() &&
           saved.consentVersion === consentVersion)};
     }
     if (action === "start") {
       if (saved) return saved;
-      const pending = {status: "pending", method: "didit_mock",
+      const pending = {status: "pending", method: verificationMethod(),
         reference: randomUUID(), consentVersion, consentedAtMs: Date.now()};
       tx.create(ref, pending);
       return pending;
     }
     if (!saved || data.reference !== saved.reference ||
         saved.consentVersion !== consentVersion) throw required();
-    if (saved.status !== "pending") return saved;
+    if (saved.status !== "pending" || identity36CallbackEnabled()) {
+      return saved;
+    }
+    if (saved.method !== verificationMethod()) throw required();
     const fixtures = db.collection("patient_identity_36_fixtures_qa");
     const fixture = await tx.get(fixtures
         .doc(uid));
@@ -129,4 +145,6 @@ async function managePatientIdentity36(request) {
 }
 
 module.exports = {registerIdentity36, identity36Enabled,
+  identity36CallbackEnabled, callbackMethod, consentVersion, resultRef,
+  requireActiveIdentityProfile,
   requirePatientIdentity36, managePatientIdentity36};
