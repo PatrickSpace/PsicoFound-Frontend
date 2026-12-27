@@ -5,9 +5,14 @@
       <v-btn variant="text" size="small" :loading="loading" :disabled="busy" @click="load">Actualizar guía</v-btn>
     </div>
     <v-btn v-if="state" variant="text" size="small" class="mt-2" @click="openPreparationGuide">Guía de preparación</v-btn>
+    <v-btn v-if="formalization37QA && context.therapistProfile?.formalization37Reference"
+      variant="text" size="small" to="/onboarding/psicologo/pendiente">Acuerdo de prueba QA</v-btn>
     <v-progress-linear v-if="loading" indeterminate class="my-3" aria-label="Cargando preparación" />
     <v-alert v-if="error" type="error" variant="tonal" class="my-3" role="alert">{{ error }}</v-alert>
     <template v-if="state">
+      <v-alert v-if="state.formalizationAgreementPending" type="warning" variant="tonal" class="my-3">
+        Acepta la versión vigente del acuerdo de prueba para habilitar nuevas reservas.
+      </v-alert>
       <p v-if="!state.welcomeDismissed && !state.completedAt" class="my-3">
         Bienvenido a tu consulta en Lurems. Revisa tus datos, elige tu tarifa y abre tus primeros horarios.
         Tú decides cuándo empezar a recibir reservas.
@@ -88,6 +93,7 @@
 </template>
 
 <script setup>
+import { formalization37QA } from "@/services/formalization37Service";
 import GuidedSpotlight from "./GuidedSpotlight.vue";
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { useRoute } from 'vue-router';

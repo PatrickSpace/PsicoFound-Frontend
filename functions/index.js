@@ -334,3 +334,10 @@ if (identity36.registerIdentity36()) {
       {minInstances: 0}, require("./src/accounts/diditIdentity36Callback").handle,
   );
 }
+
+if (require("./src/onboarding/formalization37Qa").registerFormalization37Qa()) {
+  exports.manageFormalization37Agreement = onCall(
+      {minInstances: 0},
+      require("./src/onboarding/formalization37Agreement").manageFormalization37Agreement,
+  );
+}

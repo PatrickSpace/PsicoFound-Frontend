@@ -1,10 +1,12 @@
 <template>
   <OnboardingShell
     eyebrow="Revisión profesional"
-    title="Tu solicitud está en revisión"
-    subtitle="Un administrador validará tus datos antes de habilitar la vista profesional."
+    :title="formalizationEnrolled ? 'Formalización profesional QA' : 'Tu solicitud está en revisión'"
+    :subtitle="formalizationEnrolled ? 'Completa la revisión y el acuerdo de prueba.' : 'Un administrador validará tus datos antes de habilitar la vista profesional.'"
   >
-    <div class="pending-state">
+    <Formalization37Agreement v-if="formalization37QA && appContext.userProfile?.latestPsychologistRequestId"
+      @enrolled="formalizationEnrolled = $event" />
+    <div v-if="!formalizationEnrolled" class="pending-state">
       <v-avatar color="warning" variant="tonal" size="72">
         <v-icon size="38">mdi-clock-check-outline</v-icon>
       </v-avatar>
@@ -30,7 +32,7 @@
     </v-alert>
 
     <div class="pending-actions mt-7">
-      <v-btn
+      <v-btn v-if="!formalizationEnrolled"
         class="pf-btn-secondary"
         prepend-icon="mdi-refresh"
         :loading="checking"
@@ -63,6 +65,8 @@
 </template>
 
 <script setup>
+import Formalization37Agreement from "@/components/onboarding/Formalization37Agreement.vue";
+import { formalization37QA } from "@/services/formalization37Service";
 import { computed, ref } from "vue";
 import { useRouter } from "vue-router";
 import OnboardingShell from "@/components/onboarding/OnboardingShell.vue";
@@ -72,6 +76,7 @@ import { getLatestPsychologistRequestByUser } from "@/services/psychologistReque
 
 const router = useRouter();
 const appContext = useAppContextStore();
+const formalizationEnrolled = ref(false);
 const checking = ref(false);
 const errorMessage = ref("");
 const hasCompletedPatientRegistration = computed(() =>

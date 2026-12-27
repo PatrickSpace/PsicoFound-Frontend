@@ -1,6 +1,7 @@
 /* eslint-disable max-len */
 const {getFirestore, FieldValue} = require("firebase-admin/firestore");
 const {HttpsError} = require("firebase-functions/v2/https");
+const {formalizationPublicationAllowed, requireFormalizationPublication} = require("./formalization37Agreement");
 const {setupState} = require("./professionalSetup");
 
 function hasGuideRole(user, role) {
@@ -47,7 +48,11 @@ async function getProfessionalSetup(request) {
       return setupState(profile, rate, slots.docs.map((item) => item.data()), owner || {});
     }
     const context = await professionalContext(tx, db, request);
-    return setupState(context.profile, context.rate, context.slots, context.user);
+    const state = setupState(context.profile, context.rate, context.slots, context.user);
+    if (!await formalizationPublicationAllowed(db, (ref) => tx.get(ref), context.profile)) {
+      return {...state, acceptingBookings: false, canActivate: false, formalizationAgreementPending: true};
+    }
+    return state;
   });
 }
 
@@ -69,6 +74,7 @@ async function updateProfessionalSetup(request) {
       patch.reviewedProfileFingerprint = fingerprint;
     }
     if (action === "activate") {
+      await requireFormalizationPublication(db, (ref) => tx.get(ref), context.profile);
       if (activationFingerprint !== state.activationFingerprint) throw new HttpsError("aborted", "La tarifa o los horarios cambiaron. Revisa el resumen actualizado antes de activar.");
       if (!state.canActivate) throw new HttpsError("failed-precondition", "Revisa tu perfil, elige una tarifa real y abre un horario futuro antes de activar reservas.");
       Object.assign(patch, {setupVersion: 1, acceptingBookings: true, setupCompletedAt: context.profile.setupCompletedAt || FieldValue.serverTimestamp()});

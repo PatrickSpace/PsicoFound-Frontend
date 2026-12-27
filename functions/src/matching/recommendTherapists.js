@@ -1,3 +1,5 @@
+const {formalizationPublicationAllowed} =
+  require("../onboarding/formalization37Agreement");
 const {privacyEnabled} = require("../accounts/privacy17Gate");
 const firestoreAdmin = require("firebase-admin/firestore");
 const {
@@ -111,6 +113,8 @@ async function selectAvailableRecommendations(db, rankedTherapists, districtKey 
   const availability = new Map();
   let hasEligible = false;
   const evaluate = async (therapist) => {
+    if (!await formalizationPublicationAllowed(db,
+        (ref) => read(ref.path), therapist)) return null;
     if (therapist.setupVersion === 1) {
       if (!therapist.paymentRateId || !therapist.uid) return null;
       const [rate, owner] = await Promise.all([

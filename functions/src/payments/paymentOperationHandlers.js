@@ -1,5 +1,6 @@
 /* eslint-disable max-len */
 const {requirePatientAccess} = require("../accounts/accessPolicy");
+const {requireFormalizationPublication} = require("../onboarding/formalization37Agreement");
 const {assertReceptionAllowed, commercialRateReady, usableSlots} = require("../onboarding/professionalSetup");
 const {assertFutureSlot} = require("../appointments/appointmentDomain");
 const {assertClosureBookingAllowed, localClosure23Enabled} = require("../appointments/closure23Gate");
@@ -156,6 +157,7 @@ async function getBookingQuote(request) {
   const therapistId = requireDocumentId(request.data && request.data.therapistId);
   const db = firestoreAdmin.getFirestore();
   const therapist = (await db.doc(`therapists/${therapistId}`).get()).data();
+  await requireFormalizationPublication(db, (ref) => ref.get(), therapist);
   assertReceptionAllowed(therapist);
   if (!therapist || therapist.activo === false) {
     throw new HttpsError("failed-precondition", "El profesional no está disponible.");
