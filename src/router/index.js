@@ -1,3 +1,4 @@
+import { callPatientIdentity36, identityRoute, patientIdentity36QA } from "@/services/patientIdentity36Service";
 import { caseCenter34QA } from "@/services/caseCenter34Service";
 import { professionalSettlement33QA } from "@/services/professionalSettlement33Service";
 import { therapyDiaryPrivacyQA } from "@/services/therapyDiaryPrivacyService";
@@ -33,6 +34,11 @@ import { shouldRouteToAdmin, ADMIN_MOVED_PATH } from "@/utils/adminPortal";
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes: [
+    ...(patientIdentity36QA ? [{
+      path: "/onboarding/identidad", name: "patient-identity-qa",
+      component: () => import("@/views/onboarding/PatientIdentity36View.vue"),
+      meta: { modes: ["patient"] },
+    }] : []),
     ...(caseCenter34QA ? [{
       path: "/centro-de-casos", name: "case-center-34-qa",
       component: () => import("@/views/mainviews/CaseCenter34View.vue"),
@@ -297,6 +303,17 @@ router.beforeEach(async (to) => {
           (!to.meta.onboarding && !appContext.hasPsychologistAccess && !appContext.isAdmin))) {
         const target = getPostAuthenticationRoute(profile);
         return target === to.path ? undefined : target;
+      }
+    }
+
+    if (patientIdentity36QA &&
+        ["Inicioencuesta", "encuesta", "elegirterapeuta"].includes(to.name)) {
+      if (appContext.activeMode !== "patient") return defaultRouteForMode(appContext.activeMode);
+      try {
+        const identity = await callPatientIdentity36("status");
+        if (identity.canContinue !== true) return identityRoute(to.fullPath);
+      } catch (error) {
+        if (error.details?.reason !== "identity36_disabled") return identityRoute(to.fullPath);
       }
     }
 

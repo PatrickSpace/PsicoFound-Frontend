@@ -410,6 +410,7 @@ import { DEFAULT_TIME_ZONE, AGENDA_NOTICE, agendaPresentation, inAgendaRange } f
 import { computed, reactive, ref, watch } from "vue";
 import { storeToRefs } from "pinia";
 import { useRouter } from "vue-router";
+import { identityRoute, patientIdentity36QA } from "@/services/patientIdentity36Service";
 import { useAuthStore } from "@/store/auth";
 import { useAppContextStore } from "@/store/appContext";
 import {
@@ -1228,6 +1229,12 @@ async function submitAppointment() {
       router.push("/sesiones");
     }
   } catch (error) {
+    if (patientIdentity36QA && appContext.activeMode === "patient" &&
+        error.details?.reason === "patient_identity_required") {
+      emit("update:modelValue", false);
+      await router.push(identityRoute(router.currentRoute.value.fullPath));
+      return;
+    }
     if (isActiveTherapyLimitError(error)) {
       bookingQuote.value = null;
       bookingError.value = ACTIVE_THERAPY_LIMIT_MESSAGE;

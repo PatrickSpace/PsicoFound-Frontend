@@ -29,19 +29,22 @@ function required() {
       {reason: "patient_identity_required"});
 }
 
-async function requirePatientIdentity36(db, uid, tx) {
-  if (!identity36Enabled(db)) return;
-  const read = (ref) => tx ? tx.get(ref) : ref.get();
+async function identityRequired(uid, profile) {
   const cutoff = Number(process.env.PATIENT_IDENTITY_36_QA_CUTOVER_MS);
   if (!Number.isSafeInteger(cutoff) || cutoff < 1) {
     throw new HttpsError("failed-precondition", "Falta el corte de QA.");
   }
-  const [account, snapshot] = await Promise.all([
-    getAuth().getUser(uid), read(db.doc(`users/${uid}`)),
-  ]);
+  const account = await getAuth().getUser(uid);
   const created = Date.parse(account.metadata.creationTime);
   if (!Number.isFinite(created)) throw required();
-  if (created < cutoff && snapshot.get("identity36NewPatient") !== true) return;
+  return created >= cutoff || profile?.identity36NewPatient === true;
+}
+
+async function requirePatientIdentity36(db, uid, tx) {
+  if (!identity36Enabled(db)) return;
+  const read = (ref) => tx ? tx.get(ref) : ref.get();
+  const snapshot = await read(db.doc(`users/${uid}`));
+  if (!await identityRequired(uid, snapshot.data())) return;
   const result = (await read(resultRef(db, uid))).data();
   if (result?.status !== "verified" || result.method !== "didit_mock" ||
       result.consentVersion !== consentVersion) throw required();
@@ -57,16 +60,17 @@ function diditMockOutcome(data, today) {
   const age = ageOnDate(data.birthDate, today);
   if (data.documentType !== "PE_DNI" || data.authentic !== true ||
       data.liveness !== true || data.faceMatch !== true ||
-      age === null || age < 18) return "rejected";
-  if (data.registry === "discrepancy") return "review";
-  return data.registry === "match" ? "verified" : "rejected";
+      age === null) return {status: "rejected"};
+  if (age < 18) return {status: "rejected", reason: "underage"};
+  if (data.registry === "discrepancy") return {status: "review"};
+  return {status: data.registry === "match" ? "verified" : "rejected"};
 }
 
 async function managePatientIdentity36(request) {
   const db = getFirestore();
   if (!identity36Enabled(db)) {
     throw new HttpsError("failed-precondition",
-        "Verificación solo en QA local.");
+        "Verificación solo en QA local.", {reason: "identity36_disabled"});
   }
   if (!request.auth) throw new HttpsError("unauthenticated", "Inicia sesión.");
   requireVerifiedEmail(request.auth);
@@ -96,7 +100,12 @@ async function managePatientIdentity36(request) {
     const ref = resultRef(db, uid);
     const saved = (await tx.get(ref)).data();
     if (action === "status") {
-      return saved || {status: "pending", consentVersion};
+      const needsVerification = await identityRequired(uid, user);
+      return {...(saved || {status: "pending", consentVersion}),
+        required: needsVerification,
+        canContinue: !needsVerification || (saved?.status === "verified" &&
+          saved.method === "didit_mock" &&
+          saved.consentVersion === consentVersion)};
     }
     if (action === "start") {
       if (saved) return saved;
@@ -112,8 +121,8 @@ async function managePatientIdentity36(request) {
     const fixture = await tx.get(fixtures
         .doc(uid));
     const now = Date.now();
-    const status = diditMockOutcome(fixture.data(), agendaDate(new Date(now)));
-    const result = {...saved, status, decidedAtMs: now};
+    const outcome = diditMockOutcome(fixture.data(), agendaDate(new Date(now)));
+    const result = {...saved, ...outcome, decidedAtMs: now};
     tx.set(ref, result);
     return result;
   });
