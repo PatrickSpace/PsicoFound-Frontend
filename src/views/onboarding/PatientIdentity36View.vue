@@ -24,10 +24,22 @@
     </template>
     <v-btn v-if="!identity && error" variant="tonal" :loading="busy" @click="load">Reintentar consulta</v-btn>
     <div class="d-flex flex-wrap ga-2 mt-5">
-      <v-btn v-if="identity?.status === 'review'" variant="text" :disabled="busy" @click="load">Actualizar estado</v-btn>
+      <v-btn v-if="['review', 'rejected'].includes(identity?.status)" variant="text" :disabled="busy" @click="load">Actualizar estado</v-btn>
+      <v-btn v-if="identity?.reference && identity.status !== 'revoked'" variant="text"
+        :disabled="busy" @click="confirmRevoke = true">Retirar consentimiento</v-btn>
       <v-btn to="/configuracion" variant="text">Ir a ayuda y configuración</v-btn>
     </div>
     <p class="text-caption mt-2">Puedes contactar a soporte desde la barra superior de Configuración.</p>
+    <v-dialog v-model="confirmRevoke" max-width="440">
+      <v-card title="Retirar consentimiento biométrico">
+        <v-card-text>La verificación se detendrá. Si tu perfil la requiere, la encuesta y las reservas quedarán bloqueadas. Puedes contactar a soporte.</v-card-text>
+        <v-card-actions>
+          <v-spacer />
+          <v-btn @click="confirmRevoke = false">Volver</v-btn>
+          <v-btn color="primary" @click="revoke">Confirmar retiro</v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
   </OnboardingShell>
 </template>
 
@@ -43,6 +55,7 @@ const router = useRouter();
 const auth = useAuthStore();
 const identity = ref(null);
 const consent = ref(false);
+const confirmRevoke = ref(false);
 const error = ref("");
 const busy = ref(false);
 let mounted = true;
@@ -50,10 +63,11 @@ const statusText = computed(() => {
   if (identity.value.canContinue) {
     return identity.value.required ? "Identidad verificada." : "Tu perfil puede continuar.";
   }
-  if (identity.value.reason === "underage") return "El documento indica que aún no cumples 18 años.";
+  if (identity.value.status === "rejected" && identity.value.reason === "underage") return "El documento indica que aún no cumples 18 años.";
   return {
     pending: "Verificación pendiente.",
-    review: "Hay una discrepancia en el DNI peruano. La verificación requiere revisión.",
+    review: "La verificación del DNI peruano requiere revisión.",
+    revoked: "Retiraste el consentimiento biométrico. Contacta a soporte si necesitas ayuda.",
     rejected: "No se pudo verificar el DNI peruano o el cotejo simulado. Contacta a soporte.",
   }[identity.value.status];
 });
@@ -88,6 +102,14 @@ function verify() {
     await callPatientIdentity36("verify", { reference: identity.value.reference });
     return status();
   }, "No pudimos completar el cotejo simulado. Puedes reintentar.");
+}
+
+function revoke() {
+  confirmRevoke.value = false;
+  return run(async () => {
+    await callPatientIdentity36("revoke", { reference: identity.value.reference });
+    return status();
+  }, "No pudimos confirmar el retiro. Actualiza el estado o reintenta.");
 }
 
 function continueFlow() {

@@ -54,6 +54,9 @@ function determineOutcome(event, binding) {
     return {status: "rejected"};
   }
   // Internal fixture for the independent, authorized DNI registry check.
+  if (binding.registry === "discrepancy") {
+    return {status: "review", reviewBasis: "dni_discrepancy"};
+  }
   if (event.status !== "Approved" || binding.registry !== "match") {
     return {status: "review"};
   }

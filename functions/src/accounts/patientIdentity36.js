@@ -80,8 +80,19 @@ function diditMockOutcome(data, today) {
       data.liveness !== true || data.faceMatch !== true ||
       age === null) return {status: "rejected"};
   if (age < 18) return {status: "rejected", reason: "underage"};
-  if (data.registry === "discrepancy") return {status: "review"};
+  if (data.registry === "discrepancy") {
+    return {status: "review", reviewBasis: "dni_discrepancy"};
+  }
   return {status: data.registry === "match" ? "verified" : "rejected"};
+}
+
+function patientView(saved) {
+  if (!saved) return {status: "pending", consentVersion};
+  const {status, method, reference, reason, consentedAtMs, decidedAtMs} = saved;
+  const fields = {status, method, reference,
+    consentVersion: saved.consentVersion, reason, consentedAtMs, decidedAtMs};
+  return Object.fromEntries(Object.entries(fields)
+      .filter(([, value]) => value !== undefined));
 }
 
 async function managePatientIdentity36(request) {
@@ -96,13 +107,14 @@ async function managePatientIdentity36(request) {
   const data = request.data || {};
   const {action} = data;
   const fields = {status: [], start: ["consentVersion", "biometricConsent"],
-    verify: ["reference"]};
+    verify: ["reference"], revoke: ["reference"]};
   if (typeof action !== "string" || !Object.hasOwn(fields, action) ||
       Object.keys(data).some((key) => key !== "action" &&
         !fields[action].includes(key)) ||
       (action === "start" && (data.biometricConsent !== true ||
         data.consentVersion !== consentVersion)) ||
-      (action === "verify" && typeof data.reference !== "string")) {
+      (["verify", "revoke"].includes(action) &&
+        typeof data.reference !== "string")) {
     throw new HttpsError("invalid-argument", "Revisa la solicitud de QA.");
   }
   return db.runTransaction(async (tx) => {
@@ -114,14 +126,14 @@ async function managePatientIdentity36(request) {
     const saved = (await tx.get(ref)).data();
     if (action === "status") {
       const needsVerification = await identityRequired(uid, user);
-      return {...(saved || {status: "pending", consentVersion}),
+      return {...patientView(saved),
         required: needsVerification,
         canContinue: !needsVerification || (saved?.status === "verified" &&
           saved.method === verificationMethod() &&
           saved.consentVersion === consentVersion)};
     }
     if (action === "start") {
-      if (saved) return saved;
+      if (saved) return patientView(saved);
       const pending = {status: "pending", method: verificationMethod(),
         reference: randomUUID(), consentVersion, consentedAtMs: Date.now()};
       tx.create(ref, pending);
@@ -129,8 +141,14 @@ async function managePatientIdentity36(request) {
     }
     if (!saved || data.reference !== saved.reference ||
         saved.consentVersion !== consentVersion) throw required();
+    if (action === "revoke") {
+      if (saved.status === "revoked") return patientView(saved);
+      const revoked = {...saved, status: "revoked", decidedAtMs: Date.now()};
+      tx.set(ref, revoked);
+      return patientView(revoked);
+    }
     if (saved.status !== "pending" || identity36CallbackEnabled()) {
-      return saved;
+      return patientView(saved);
     }
     if (saved.method !== verificationMethod()) throw required();
     const fixtures = db.collection("patient_identity_36_fixtures_qa");
@@ -140,7 +158,7 @@ async function managePatientIdentity36(request) {
     const outcome = diditMockOutcome(fixture.data(), agendaDate(new Date(now)));
     const result = {...saved, ...outcome, decidedAtMs: now};
     tx.set(ref, result);
-    return result;
+    return patientView(result);
   });
 }
 
