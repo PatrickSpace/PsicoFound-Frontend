@@ -18,6 +18,8 @@ const {
   localCrisisAlerts28Enabled,
 } = require("../therapy/crisisAlertConsent28");
 
+const {caseNoticeCode, caseTitles} = require("./case34Access");
+
 const PROJECT = "demo-lurems-followup";
 const MODES = ["patient", "psychologist"];
 const TEMPLATES = Object.freeze({
@@ -223,14 +225,17 @@ function orderKey(rank, createdAtMs, id) {
   return `${rank}-${String(MAX_MS - createdAtMs).padStart(16, "0")}-${id}`;
 }
 
-function present(doc, mode) {
+function present(doc, mode, access) {
   const value = doc.data();
   const template = TEMPLATES[value.priority];
   return {
     id: doc.id, priority: value.priority,
-    title: value.closureReminder23 ?
-      "Recordatorio de confirmación de sesión" : template.title,
-    actionPath: template.action === "sessions" ?
+    ...(value.caseEvent ? {caseCode: access} : {}),
+    title: value.caseEvent ? caseTitles[value.case34.kind] :
+      value.closureReminder23 ? "Recordatorio de confirmación de sesión" :
+      template.title,
+    actionPath: value.caseEvent ? "/centro-de-casos" :
+      template.action === "sessions" ?
       SESSION_PATH[mode] : "/configuracion",
     createdAtMs: value.createdAt.toMillis(),
     readAtMs: value.readAt?.toMillis() ?? null,
@@ -822,6 +827,14 @@ async function listNotificationCenter30(request) {
     const docs = page.docs.slice(0, PAGE_SIZE);
     const checks = new Map();
     const allowed = (doc) => {
+      if (doc.get("caseEvent") === true) {
+        const scope = doc.get("case34");
+        const key = JSON.stringify(["case34", scope?.caseId, scope?.kind]);
+        if (!checks.has(key)) {
+          checks.set(key, caseNoticeCode(tx, db, uid, mode, doc.data()));
+        }
+        return checks.get(key);
+      }
       if (doc.get("crisisAlert") !== true) return true;
       const key = JSON.stringify([
         doc.get("reviewScope"), doc.get("alertRevision"),
@@ -835,10 +848,15 @@ async function listNotificationCenter30(request) {
     const unreadAlerts = mode === "psychologist" ? await tx.get(
         collection.where("crisisAlert", "==", true).where("readAt", "==", null),
     ) : null;
-    const unread = await Promise.all((unreadAlerts?.docs ?? []).map(allowed));
+    const unreadCases = await tx.get(
+        collection.where("caseEvent", "==", true).where("readAt", "==", null),
+    );
+    const unread = await Promise.all(
+        [...unreadCases.docs, ...(unreadAlerts?.docs ?? [])].map(allowed),
+    );
     return {
-      items: docs.filter((_doc, i) => visible[i])
-          .map((doc) => present(doc, mode)),
+      items: docs.flatMap((doc, i) =>
+        visible[i] ? [present(doc, mode, visible[i])] : []),
       unreadCount: count.data().count - unread.filter((value) => !value).length,
       nextCursor: page.size > PAGE_SIZE ? docs.at(-1).get("orderKey") : null,
     };
@@ -861,7 +879,9 @@ async function markNotificationCenter30Read(request) {
     await requireInboxRole(tx, db, uid, mode);
     const doc = await tx.get(ref);
     if (!doc.exists ||
-        !await canAccessCrisisNotice28(tx, db, uid, doc.data())) throw denied();
+        !await canAccessCrisisNotice28(tx, db, uid, doc.data()) ||
+        (doc.get("caseEvent") === true &&
+          !await caseNoticeCode(tx, db, uid, mode, doc.data()))) throw denied();
     const prior = doc.get("readAt");
     if (prior) return {readAtMs: prior.toMillis()};
     const readAt = Timestamp.now();

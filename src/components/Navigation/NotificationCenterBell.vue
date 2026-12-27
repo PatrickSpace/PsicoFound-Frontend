@@ -54,6 +54,7 @@
               </time>
             </div>
             <p class="text-body-2 font-weight-bold mt-2 mb-0">{{ notice.title }}</p>
+            <p v-if="notice.caseCode" class="text-caption">{{ notice.caseCode }}</p>
             <p v-if="notice.requiresReview" class="text-caption mt-1 mb-0">
               {{ notice.reviewedAtMs ? "Revisada · " + dateFormat.format(notice.reviewedAtMs) : "Pendiente de revisión" }}
             </p>
@@ -73,7 +74,8 @@
               <v-btn v-if="safePath(notice.actionPath)" variant="text" color="secondary" size="small"
                 :loading="busyId === notice.id && pendingAction === 'open'" :disabled="loading || Boolean(busyId)"
                 @click="handleNotice(notice, true)">
-                {{ notice.actionPath === "/configuracion" ? "Ir a configuración" : "Ir a sesiones" }}
+                {{ notice.actionPath === "/centro-de-casos" ? "Ir a mis casos" :
+                  notice.actionPath === "/configuracion" ? "Ir a configuración" : "Ir a sesiones" }}
               </v-btn>
             </div>
           </li>
@@ -89,6 +91,7 @@
 </template>
 
 <script setup>
+import { caseCenter34QA } from "@/services/caseCenter34Service";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { confirmNotificationCenterReview, listNotificationCenter, markNotificationCenterRead } from "@/services/notificationCenter30Service";
@@ -126,7 +129,8 @@ const bellLabel = computed(() => count.value === null
 
 function safePath(path) {
   const sessions = props.mode === "patient" ? "/sesiones" : "/psicologo/sesiones";
-  return path === sessions || path === "/configuracion";
+  return path === sessions || path === "/configuracion" ||
+    (caseCenter34QA && path === "/centro-de-casos");
 }
 
 async function load(append = false) {
