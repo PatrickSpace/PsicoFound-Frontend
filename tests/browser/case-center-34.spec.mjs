@@ -103,3 +103,62 @@ test("case center from the navigation in the patient and psychologist profiles",
     await proContext.close();
   }
 });
+
+test("patient reopens on time and psychologist creates a linked successor", async ({ page, context, browser }, info) => {
+  test.skip(!enabled || process.env.RUN_CASE_REOPEN_34_QA !== "true");
+  const restrict = (route) => new URL(route.request().url()).hostname === "127.0.0.1"
+    ? route.continue() : route.abort();
+  await context.route("**/*", restrict);
+  const db = adminFirestore.getFirestore(await seedPatient());
+  const now = Number(process.env.CASE_34_QA_CLOCK_MS);
+  assert.ok(Number.isSafeInteger(now));
+  for (const [who, mode, age, button, nextText] of [
+    ["B", "patient", 60_000, "Reabrir caso", "Caso reabierto"],
+    ["A", "psychologist", 8 * 24 * 60 * 60 * 1000, "Crear caso de seguimiento", /Caso anterior/],
+  ]) {
+    const row = await httpCall(who, endpoint, { mode, action: "create", category: "support",
+      requestId: `qa-reopen-${mode}-${info.project.name}`,
+      body: "Consulta de soporte sintética.", acknowledged: true });
+    await db.doc(`case_34_cases_qa/${row.id}`).update({ status: "resolved", resolvedAtMs: now - age });
+    const ui = mode === "patient" ? page : await browser.newPage({
+      baseURL: info.project.use.baseURL, viewport: page.viewportSize(),
+      isMobile: info.project.use.isMobile, hasTouch: info.project.use.hasTouch,
+    });
+    if (ui !== page) await ui.route("**/*", restrict);
+    try {
+      await login(ui, who, mode);
+      await ui.getByRole("link", { name: "Centro de casos" }).click();
+      await ui.getByText(row.code + " · Resuelto").click();
+      const body = `Seguimiento sintético ${mode}.`;
+      await ui.getByLabel("Mensaje", { exact: true }).fill(body);
+      await ui.getByRole("checkbox", { name: /Confirmo que el texto/ }).check();
+      await ui.getByRole("button", { name: button, exact: true }).click();
+      await expect(ui.getByText(body, { exact: true })).toHaveCount(1);
+      await expect(ui.getByText(nextText, { exact: true })).toBeVisible();
+      if (mode === "psychologist") {
+        await ui.getByRole("button", { name: "Caso anterior " + row.code }).click();
+        await expect(ui.getByText(/QA-.+ · Resuelto/)).toBeVisible();
+        const old = await httpCall(who, endpoint, { mode, action: "get", caseId: row.id });
+        await expect(ui.getByRole("button", { name: "Caso de seguimiento " + old.continuation.next.code })).toBeVisible();
+
+        if (info.project.name === "desktop") {
+          await db.doc("case_34_operators_qa/review-admin").set({ enabled: true, categories: ["support"] });
+          const admin = await browser.newPage();
+          await admin.route("**/*", restrict);
+          try {
+            await admin.goto("http://127.0.0.1:5193/admin/casos");
+            await admin.getByLabel("Correo electrónico").fill("review-admin@example.test");
+            await admin.getByLabel("Contraseña").fill(password);
+            await admin.getByRole("button", { name: "Iniciar sesión" }).click();
+            await admin.getByRole("button", { name: "Abrir caso " + old.continuation.next.code }).click();
+            const dialog = admin.getByRole("dialog");
+            await dialog.getByRole("button", { name: "Caso anterior " + row.code }).click();
+            await expect(dialog.getByRole("button", { name: "Caso de seguimiento " + old.continuation.next.code })).toBeVisible();
+          } finally { await admin.close(); }
+        }
+      }
+    } finally {
+      if (ui !== page) await ui.close();
+    }
+  }
+});

@@ -56,23 +56,36 @@
           <v-btn :disabled="busy" variant="text" @click="show('list'); loadList()">Volver a mis casos</v-btn>
           <v-btn :disabled="busy" variant="text" @click="open(detail.id)">Actualizar historial</v-btn>
         </div>
+        <div v-if="detail.continuation" class="d-flex flex-wrap ga-2 mb-3">
+          <v-btn v-if="detail.continuation.previous" :disabled="busy" variant="text"
+            @click="open(detail.continuation.previous.id)">Caso anterior {{ detail.continuation.previous.code }}</v-btn>
+          <v-btn v-if="detail.continuation.next" :disabled="busy" variant="text"
+            @click="open(detail.continuation.next.id)">Caso de seguimiento {{ detail.continuation.next.code }}</v-btn>
+        </div>
         <h3 class="text-subtitle-1 font-weight-bold">Historial</h3>
         <ol class="pl-4 mb-4">
           <li v-for="event in detail.events" :key="event.version" class="mb-3">
             <p><strong>{{ event.speaker === "admin" ? "Soporte" : "Solicitante" }}</strong>
               · <time :datetime="new Date(event.atMs).toISOString()">{{ date(event.atMs) }}</time></p>
+            <p v-if="event.type === 'reopened'" class="text-caption">Caso reabierto</p>
             <p v-if="event.body" class="case-text">{{ event.body }}</p>
             <p v-else>Estado: {{ states[event.status] }}</p>
           </li>
         </ol>
         <v-btn v-if="detail.nextVersion" :disabled="busy" variant="text" class="mb-4"
           @click="open(detail.id, detail.nextVersion)">Cargar más historial</v-btn>
-        <form v-if="canReply" @submit.prevent="reply">
+        <form v-if="canReply || continuationAction" @submit.prevent="reply">
+          <p v-if="continuationAction === 'reopen'" class="mb-3">
+            Si el problema continúa, puedes pedir la reapertura hasta el {{ date(detail.continuation.deadlineAtMs) }}.
+          </p>
+          <p v-else-if="continuationAction === 'followup'" class="mb-3">
+            Puedes continuar en un nuevo caso vinculado. El historial anterior se conserva.
+          </p>
           <v-textarea v-model="replyBody" label="Mensaje" counter="600" maxlength="600"
             variant="outlined" :disabled="busy" />
           <v-checkbox v-model="replyAck" :label="notice" :disabled="busy" />
           <v-btn type="submit" color="primary" :loading="busy"
-            :disabled="!replyBody.trim() || !replyAck">Enviar mensaje</v-btn>
+            :disabled="!replyBody.trim() || !replyAck">{{ replyLabel }}</v-btn>
         </form>
         <p v-else>Este caso ya no admite mensajes.</p>
       </v-card-text>
@@ -117,6 +130,10 @@ const availableCategories = Object.entries(categories)
 const categoryInfo = computed(() => categories[category.value]);
 const canCreate = computed(() => openingAck.value && openingBody.value.trim() &&
   (category.value === "support" && !referenceId.value.trim() || /^[\w-]{1,200}$/.test(referenceId.value.trim())));
+const continuationAction = computed(() => detail.value?.continuation?.action);
+const replyLabel = computed(() => ({
+  reopen: "Reabrir caso", followup: "Crear caso de seguimiento",
+}[continuationAction.value] || "Enviar mensaje"));
 const canReply = computed(() => ["received", "in_review", "waiting_requester"].includes(detail.value?.status));
 
 const call = (action, data) => callCaseCenter34(props.mode, action, data);
@@ -164,7 +181,13 @@ async function read(id, afterVersion) {
 }
 
 function open(id, afterVersion) {
-  return run(() => read(id, afterVersion), "No pudimos cargar el historial.");
+  return run(async () => {
+    if (detail.value && id !== detail.value.id) {
+      replyBody.value = "";
+      replyAck.value = false;
+    }
+    await read(id, afterVersion);
+  }, "No pudimos cargar el historial.");
 }
 
 async function send(action, data) {
@@ -193,9 +216,17 @@ function create() {
 
 function reply() {
   const body = replyBody.value.trim();
-  if (!body || !replyAck.value || !canReply.value) return;
+  if (!body || !replyAck.value || !(canReply.value || continuationAction.value)) return;
   return run(async () => {
-    const { id } = detail.value;
+    const { id, version } = detail.value;
+    const action = continuationAction.value;
+    if (action) {
+      const result = await send(action, { caseId: id, expectedVersion: version, body });
+      replyBody.value = "";
+      replyAck.value = false;
+      await read(result.caseId);
+      return;
+    }
     await send("message", { caseId: id, body });
     replyBody.value = "";
     replyAck.value = false;
