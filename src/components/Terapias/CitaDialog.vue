@@ -1140,6 +1140,7 @@ async function submitAppointment() {
     return;
   }
 
+  const submittedQuote = props.citaId ? null : bookingQuote.value;
   saving.value = true;
 
   try {
@@ -1240,6 +1241,13 @@ async function submitAppointment() {
         error.details?.reason === "patient_identity_required") {
       emit("update:modelValue", false);
       await router.push(identityRoute(router.currentRoute.value.fullPath));
+      return;
+    }
+    if (submittedQuote && error?.code === "functions/aborted") {
+      if (bookingQuote.value === submittedQuote) {
+        bookingQuote.value = null;
+        bookingError.value = error.message || "Revisa una nueva cotización antes de reservar.";
+      }
       return;
     }
     if (isActiveTherapyLimitError(error)) {
