@@ -177,6 +177,12 @@ async function flushFunnelAccounts(db, endpoint, secret) {
   if (process.env.ENABLE_REFERRAL_FUNNEL_P1 !== "true") return;
   const jobs = await db.collection("referralFunnelAccountQueue").where("nextAttemptAt", "<=", iso()).limit(40).get();
   for (const job of jobs.docs) {
+    const queuedAt = Date.parse(job.get("startedAt"));
+    if (!Number.isFinite(queuedAt) || Date.now() - queuedAt > 48 * 60 * minute) {
+      await job.ref.update({status: "excluded", uid: FieldValue.delete(), referral: FieldValue.delete(),
+        nextAttemptAt: FieldValue.delete()});
+      continue;
+    }
     try {
       const [account, profile] = await Promise.all([
         getAuth().getUser(job.get("uid")), db.collection("users").doc(job.get("uid")).get(),
