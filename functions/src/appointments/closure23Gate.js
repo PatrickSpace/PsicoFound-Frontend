@@ -26,7 +26,15 @@ async function hasClosureBookingHold(db, read, therapyId) {
   if (!localClosure23Enabled() || db.projectId !== project || !therapyId) {
     return false;
   }
-  return (await read(db.doc(`${lockCollection}/${therapyId}`))).exists;
+  const lock = await read(db.doc(`${lockCollection}/${therapyId}`));
+  if (lock.exists) return true;
+  const closures = await read(db.collection(closureCollection)
+      .where("therapyId", "==", therapyId));
+  return closures.docs.some((doc) => {
+    const row = doc.data();
+    return row.state === "eligible" && row.reason === "window_expired" &&
+      row.patientDecision?.action !== "confirm";
+  });
 }
 
 async function assertClosureBookingAllowed(db, read, therapyId) {

@@ -3,9 +3,10 @@ const {localClosureExpiry23Enabled} =
 const {runClosureExpiry23QA} = require("../src/appointments/closure23Expiry");
 const {runLocalQa, reportQaFailure} = require("./run-local-qa");
 
-let cursor;
+const cursorArgument = process.argv.find((arg) => arg.startsWith("--cursor="));
+let cursor = cursorArgument ? JSON.parse(cursorArgument.slice(9)) : undefined;
 runLocalQa(localClosureExpiry23Enabled, async (app) => {
-  const {nextCursor, ...report} = await runClosureExpiry23QA(app, {cursor});
-  cursor = nextCursor;
+  const report = await runClosureExpiry23QA(app, {cursor});
+  cursor = report.nextCursor;
   return report;
 }).catch(reportQaFailure);

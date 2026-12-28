@@ -18,6 +18,11 @@ async function runClosureExpiry23QA(app, {
       !Number.isInteger(budgetMs) || budgetMs < 1 || budgetMs > 10_000) {
     throw new TypeError("Invalid QA expiry batch.");
   }
+  if (cursor && (!Number.isSafeInteger(cursor.deadlineAtMs) ||
+      cursor.deadlineAtMs < 0 || typeof cursor.id !== "string" ||
+      !cursor.id || cursor.id.includes("/"))) {
+    throw new TypeError("Invalid QA expiry cursor.");
+  }
   const end = performance.now() + budgetMs;
   const db = getFirestore(app);
   let due = db.collection(closureCollection)
@@ -40,6 +45,9 @@ async function runClosureExpiry23QA(app, {
     }
     attempted++;
     last = {deadlineAtMs: row.get("deadlineAtMs"), id: row.id};
+  }
+  if (page.size > 0 && attempted === 0) {
+    throw new Error("QA expiry budget exhausted before advancing.");
   }
   const hasMore = page.size > attempted;
   return {attempted, outcomes, hasMore,

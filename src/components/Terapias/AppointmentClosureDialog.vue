@@ -9,13 +9,13 @@
       <v-card-title id="appointment-closure-title">Cierre de sesión</v-card-title>
       <v-card-text>
         <p role="status" class="font-weight-medium">{{ message }}</p>
-        <p v-if="deadline" class="mt-2">Plazo de respuesta hasta el {{ deadline }} · hora de Lima.</p>
+        <p v-if="deadline" class="mt-2">Recordatorios hasta el {{ deadline }} · hora de Lima. La confirmación seguirá pendiente después.</p>
         <p v-if="holdsTherapy" class="mt-2">
           La próxima sesión de esta terapia queda en espera mientras el cierre esté pendiente o en revisión.
           Las otras terapias se pueden gestionar por separado.
         </p>
         <p v-if="actions.includes('declare')" class="mt-2">
-          Declara el cierre si la sesión concluyó. El paciente puede confirmar o presentar un reclamo en las siguientes 48 horas.
+          Declara el cierre si la sesión concluyó. El paciente puede confirmar o presentar un reclamo. La terapia espera su respuesta.
         </p>
         <p v-if="actions.includes('confirm')" class="mt-2">
           Confirma si la sesión se realizó. Si hubo un problema, puedes presentar un reclamo.
@@ -81,8 +81,7 @@ const message = computed(() => {
   switch (snapshot.value.state) {
     case "not_declared": return "El cierre todavía no se ha declarado.";
     case "pending_confirmation": return "Cierre pendiente de confirmación.";
-    case "eligible": return snapshot.value.reason === "window_expired"
-      ? "El plazo terminó y el cierre quedó registrado." : "La sesión quedó confirmada.";
+    case "eligible": return "La sesión quedó confirmada.";
     case "review_required": return snapshot.value.reason === "patient_dispute"
       ? "El reclamo quedó registrado. El cierre está en revisión." : "El cierre requiere revisión.";
     default: return "El estado del cierre no está disponible.";

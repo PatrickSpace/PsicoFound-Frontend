@@ -19,15 +19,18 @@ function statusView(row, mode, now, canDeclare = false) {
     return {state: "not_declared", settlementEligible: false,
       allowedActions: canDeclare && mode === "psychologist" ? ["declare"] : []};
   }
+  const legacyUnconfirmed = row.state === "eligible" &&
+    row.reason === "window_expired" &&
+    row.patientDecision?.action !== "confirm";
   const canRespond = mode === "patient" && !row.patientDecision &&
-    now < row.deadlineAtMs &&
+    !legacyUnconfirmed &&
     ["pending_confirmation", "review_required"].includes(row.state);
   return {
-    state: row.state,
+    state: legacyUnconfirmed ? "review_required" : row.state,
     reason: row.reason,
     closedAtMs: row.closedAtMs,
     deadlineAtMs: row.deadlineAtMs,
-    settlementEligible: row.state === "eligible",
+    settlementEligible: row.state === "eligible" && !legacyUnconfirmed,
     allowedActions: canRespond ? ["confirm", "dispute"] : [],
   };
 }
@@ -188,19 +191,18 @@ function advanceClosure(tx, current, {
   ref, lockRef, evidence, now, decisionAction = null,
   appointment, appointmentRef, therapy, therapyRef,
 }) {
-  const expired = now >= current.deadlineAtMs;
-  const canRespond = !expired && !current.patientDecision;
+  const canRespond = !current.patientDecision;
   const patientDecision = canRespond && decisionAction ?
     {action: decisionAction, atMs: now} : current.patientDecision;
-  const pending = !patientDecision && !expired &&
+  const pending = !patientDecision &&
     evidence.state !== "review_required";
   const alreadyInReview = current.state === "review_required" &&
     patientDecision === current.patientDecision;
   if (pending || alreadyInReview) return current;
 
   const eligible = current.state === "pending_confirmation" &&
-    evidence.state === "both_present" && patientDecision?.action !== "dispute";
-  const outcome = patientDecision ? "patient_confirmed" : "window_expired";
+    evidence.state === "both_present" && patientDecision?.action === "confirm";
+  const outcome = "patient_confirmed";
   const next = {
     ...current, patientDecision,
     state: eligible ? "eligible" : "review_required",
@@ -276,9 +278,10 @@ async function expireAppointmentClosure23(db, appointmentId, now) {
         tx.create(lockRef, {appointmentId});
       }
     }
-    return advanceClosure(tx, current, {
+    const next = advanceClosure(tx, current, {
       ...subject, ref, lockRef, evidence, now,
-    }).state;
+    });
+    return next.state === "pending_confirmation" ? "skipped" : next.state;
   }, {maxAttempts: 3});
 }
 

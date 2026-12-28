@@ -99,16 +99,16 @@ test("confirmation, dispute, revocation and the exact 48-hour limit stop reminde
     assert.equal((await pass(app, overdue.closedAtMs + 43 * hour)).outcomes.captured, undefined);
     // Latest-only catch-up removed this job. Test the 48h cut on a different pending job.
     await runClosureExpiry23QA(app, { clock: () => overdue.deadlineAtMs });
-    assert.equal((await closure(db, "reminder-expire").get()).get("state"), "eligible");
+    assert.equal((await closure(db, "reminder-expire").get()).get("state"), "pending_confirmation");
 
-    await seedCita(db, "reminder-deadline");
+    await seedCita(db, "reminder-deadline", "b-reminder-deadline");
     const expired = await declare("reminder-deadline");
     assert.equal((await pass(app, expired.deadlineAtMs)).outcomes.suppressed, 1);
     assert.equal((await job(db, "reminder-deadline").get()).exists, false);
     await runClosureExpiry23QA(app, { clock: () => expired.deadlineAtMs });
-    assert.equal((await closure(db, "reminder-deadline").get()).get("state"), "eligible");
+    assert.equal((await closure(db, "reminder-deadline").get()).get("state"), "pending_confirmation");
 
-    await seedCita(db, "reminder-review", "b-active", false);
+    await seedCita(db, "reminder-review", "b-reminder-review", false);
     const review = await declare("reminder-review");
     assert.equal(review.state, "review_required");
     assert.equal((await job(db, "reminder-review").get()).exists, false);
