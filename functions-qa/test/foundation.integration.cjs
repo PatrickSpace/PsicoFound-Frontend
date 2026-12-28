@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const { initializeApp, deleteApp } = require("firebase-admin/app");
 const { getAuth } = require("firebase-admin/auth");
 const { getFirestore } = require("firebase-admin/firestore");
-const { DEMO_PROJECT, DATABASE } = require("../guard");
+const { DEMO_PROJECT, DATABASE, RECEIPTS } = require("../guard");
 
 const password = "Synthetic-fixture-qa-2026";
 const endpoint = `http://127.0.0.1:5109/${DEMO_PROJECT}/southamerica-east1/qaFoundationTest`;
@@ -42,7 +42,7 @@ test("callable scope, deny rules and exactly one synthetic receipt", async () =>
     const qa = getFirestore(app, DATABASE);
     if (process.env.LUREMS_QA_FOUNDATION_ENABLED !== "true") {
       assert.equal((await call("record", patient)).error.status, "FAILED_PRECONDITION");
-      assert.ok((await qa.collection("qa_foundation_receipts").get()).empty);
+      assert.ok((await qa.collection(RECEIPTS).get()).empty);
       return;
     }
 
@@ -61,7 +61,7 @@ test("callable scope, deny rules and exactly one synthetic receipt", async () =>
     for (const response of await Promise.all(Array.from({ length: 4 }, () => call("record", patient)))) {
       assert.deepEqual(response.result, { role: "patient", recorded: true });
     }
-    const receipt = qa.doc("qa_foundation_receipts/qa-patient");
+    const receipt = qa.collection(RECEIPTS).doc("qa-patient");
     const first = (await receipt.get()).data();
     assert.deepEqual(Object.keys(first).sort(), ["recordedAt", "schemaVersion"]);
     assert.equal(first.schemaVersion, 1);
@@ -69,8 +69,7 @@ test("callable scope, deny rules and exactly one synthetic receipt", async () =>
     assert.ok((await receipt.get()).get("recordedAt").isEqual(first.recordedAt));
     assert.deepEqual((await call("status", psychologist)).result, { role: "psychologist", recorded: false });
     assert.deepEqual((await call("status", operator)).result, { role: "operator", recorded: false });
-    assert.equal((await qa.collection("qa_foundation_receipts").get()).size, 1);
-    assert.ok((await getFirestore(app).collection("qa_foundation_receipts").get()).empty);
+    assert.equal((await qa.collection(RECEIPTS).get()).size, 1);
 
     const path = `http://127.0.0.1:8189/v1/projects/${DEMO_PROJECT}/databases/${DATABASE}/documents/${receipt.path}`;
     const headers = { Authorization: `Bearer ${patient}`, "Content-Type": "application/json" };

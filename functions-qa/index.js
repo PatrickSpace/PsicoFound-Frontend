@@ -1,7 +1,7 @@
 const { initializeApp } = require("firebase-admin/app");
 const { getFirestore, FieldValue } = require("firebase-admin/firestore");
 const { onCall } = require("firebase-functions/v2/https");
-const { authorizeFoundation, DEMO_PROJECT, DATABASE } = require("./guard");
+const { authorizeFoundation, DATABASE, RECEIPTS } = require("./guard");
 
 let database;
 
@@ -13,9 +13,9 @@ exports.qaFoundationTest = onCall({
   maxInstances: 1,
   timeoutSeconds: 10,
 }, async (request) => {
-  const { uid, role, action } = authorizeFoundation(request);
-  database ??= getFirestore(initializeApp({ projectId: DEMO_PROJECT }, "foundation-qa"), DATABASE);
-  const receipt = database.collection("qa_foundation_receipts").doc(uid);
+  const { uid, role, action, projectId } = authorizeFoundation(request);
+  database ??= getFirestore(initializeApp({ projectId }, "foundation-qa"), DATABASE);
+  const receipt = database.collection(RECEIPTS).doc(uid);
   if (action === "status") {
     return { role, recorded: (await receipt.get()).exists };
   }

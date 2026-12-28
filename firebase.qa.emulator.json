@@ -6,8 +6,8 @@
     }
   ],
   "firestore": {
-    "database": "lurems-qa",
-    "rules": "firestore.qa.rules"
+    "database": "(default)",
+    "rules": "firestore.rules"
   },
   "emulators": {
     "auth": {
