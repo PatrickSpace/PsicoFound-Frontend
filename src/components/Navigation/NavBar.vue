@@ -86,20 +86,20 @@
           v-if="caseCenter34QA && inboxIdentity && ['patient', 'psychologist'].includes(appContext.activeMode)"
           icon="mdi-clipboard-plus-outline"
           class="nav-icon-btn"
-          aria-label="Centro de casos"
-          title="Centro de casos"
+          aria-label="Reportar un problema"
+          title="Reportar un problema"
           variant="text"
           :to="{ name: 'case-center-34-qa' }"
         />
         <v-btn
           icon
           class="nav-icon-btn"
-          aria-label="Enviar feedback"
+          aria-label="Enviar una sugerencia"
+          title="Enviar una sugerencia"
           variant="text"
-          :href="feedbackFormUrl"
-          :target="feedbackFormUrl ? '_blank' : undefined"
-          :rel="feedbackFormUrl ? 'noopener noreferrer' : undefined"
-          @click="openFeedback"
+          :href="suggestionUrl"
+          :target="'_blank'"
+          :rel="'noopener noreferrer'"
         >
           <v-icon>mdi-message-alert-outline</v-icon>
         </v-btn>
@@ -146,7 +146,6 @@ import NotificationCenterBell from "@/components/Navigation/NotificationCenterBe
 import { caseCenter34QA } from "@/services/caseCenter34Service";
 import { notificationCenterQA } from "@/services/notificationCenter30Service";
 import FeedbackDialog from "@/components/Navigation/FeedbackDialog.vue";
-import { resolveFeedbackFormUrl } from "@/config/feedbackForm";
 import { useAppContextStore } from "@/store/appContext";
 import { useAuthStore } from "@/store/auth";
 import { APP_ROLES } from "@/utils/roles";
@@ -172,11 +171,8 @@ const inboxIdentity = computed(() => {
     appContext.availableModes.some((item) => item.value === mode)
     ? `${uid}:${mode}` : "";
 });
+const suggestionUrl = "https://forms.cloud.microsoft/r/MKi3L2rMPR";
 const isFeedbackDialogOpen = ref(false);
-const feedbackFormUrl = resolveFeedbackFormUrl(import.meta.env.VITE_FEEDBACK_FORM_URL);
-function openFeedback() {
-  if (!feedbackFormUrl) isFeedbackDialogOpen.value = true;
-}
 const showFeedbackSaved = ref(false);
 const notifications = ref([]);
 const notificationsOpen = ref(false);

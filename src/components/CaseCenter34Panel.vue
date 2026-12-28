@@ -2,8 +2,13 @@
   <v-container class="pa-0 case-center">
     <header class="mb-4">
       <h1 class="text-h4 font-weight-bold">Centro de casos</h1>
+      <p class="text-body-2 mt-2">Reporta un problema, por ejemplo si pagaste y no aparece tu sesión.</p>
+      <p class="text-body-2">¿Quieres mejorar el calendario?
+        <a href="https://forms.cloud.microsoft/r/MKi3L2rMPR" target="_blank" rel="noopener noreferrer">Enviar una sugerencia</a>.
+      </p>
       <p class="text-body-2 mt-2">Entorno de prueba. Usa únicamente datos ficticios.</p>
     </header>
+    <v-alert v-if="receiptCode && screen === 'detail'" type="success" variant="tonal" class="mb-4" role="status">Recibimos tu caso {{ receiptCode }}.</v-alert>
     <v-alert v-if="error" type="error" variant="tonal" class="mb-4">{{ error }}</v-alert>
     <v-progress-linear v-if="busy" indeterminate aria-label="Cargando casos" />
 
@@ -19,7 +24,7 @@
         <v-list v-else density="comfortable">
           <v-list-item
             v-for="item in items" :key="item.id" :title="categories[item.category]?.label"
-            :subtitle="`${item.code} · ${states[item.status]}`" :disabled="busy"
+            :subtitle="`${item.code} · ${states[item.status] || item.status} · ${date(item.createdAtMs)}`" :disabled="busy"
             @click="open(item.id)"
           />
         </v-list>
@@ -55,6 +60,9 @@
       <v-card-title><h2 class="text-h6">{{ categories[detail.category]?.label }}</h2></v-card-title>
       <v-card-text>
         <p class="mb-2"><strong>{{ detail.code }}</strong> · {{ states[detail.status] }}</p>
+        <p class="mb-2">Recibido el {{ date(detail.createdAtMs) }}.</p>
+        <p class="mb-2">Responsable operativo: equipo de soporte.</p>
+        <p class="mb-2">{{ detail.status === "waiting_requester" ? "Necesitamos tu respuesta para continuar." : ["received", "in_review"].includes(detail.status) ? "El equipo revisa tu caso. Puedes enviar más información." : "Revisa la resolución y las opciones disponibles abajo." }}</p>
         <p v-if="detail.reference" class="case-text mb-3">Referencia {{ detail.reference.id }}</p>
         <div class="d-flex flex-wrap ga-2 mb-4">
           <v-btn :disabled="busy" variant="text" @click="show('list'); loadList()">Volver a mis casos</v-btn>
@@ -139,6 +147,7 @@ const replyAck = ref(false);
 const items = ref([]);
 const next = ref(null);
 const detail = ref(null);
+const receiptCode = ref("");
 const error = ref("");
 const busy = ref(false);
 const pending = {};
@@ -163,6 +172,7 @@ function show(nextScreen) {
   screen.value = nextScreen;
   if (nextScreen === "list") {
     detail.value = null;
+    receiptCode.value = "";
     replyBody.value = "";
     replyAck.value = false;
   }
@@ -228,6 +238,7 @@ function create() {
     openingAck.value = false;
     referenceId.value = "";
     category.value = "support";
+    receiptCode.value = row.code;
     detail.value = { ...row, events: [] };
     show("detail");
     await read(row.id);
