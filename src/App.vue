@@ -3,6 +3,10 @@
   <v-app :data-user-role="appContext.activeMode" data-theme="light">
     <!-- Contenido principal -->
     <RouterView />
+    <footer v-if="complaintBook35QA && route.name !== 'complaint-book-35-qa'"
+      class="text-center py-5">
+      <RouterLink to="/libro-de-reclamaciones-qa">Libro de Reclamaciones QA</RouterLink>
+    </footer>
     <NavigationFeedback />
 
     <!-- Snackbar global para errores de API -->
@@ -42,13 +46,14 @@
 
 <script setup>
 import { ref, watch, onMounted, onBeforeUnmount } from "vue";
-import { RouterView, useRouter, useRoute } from "vue-router";
+import { RouterLink, RouterView, useRouter, useRoute } from "vue-router";
 import { Analytics } from "@vercel/analytics/vue";
 import { useAppTheme } from "@/composables/useAppTheme";
 import { useAppContextStore } from "@/store/appContext";
 import NavigationFeedback from "@/components/Common/NavigationFeedback.vue";
 
 import { legalConfig, hasPublishedLegalDocuments, watchPublishedLegalDocuments } from "@/config/legal";
+import { complaintBook35QA } from "@/services/complaintBook35Service";
 import { useAuthStore } from "@/store/auth";
 let stopLegalDocuments;
 
@@ -77,7 +82,8 @@ watch(() => [legalConfig.version, legalConfig.termsUrl, legalConfig.privacyUrl],
   }
 });
 watch(() => appContext.userProfile?.accountStatus, (status) => {
-  if (status === "suspended" && !route.meta.legalDocument && route.name !== "suspended-account") {
+  if (status === "suspended" && !route.meta.legalDocument &&
+      !["suspended-account", "complaint-book-35-qa"].includes(route.name)) {
     router.replace("/cuenta-suspendida");
   }
 });

@@ -1,3 +1,4 @@
+import { complaintBook35QA } from "@/services/complaintBook35Service";
 import { callPatientIdentity36, identityRoute, patientIdentity36QA } from "@/services/patientIdentity36Service";
 import { callPatientTerms35, patientTerms35QA, termsRoute } from "@/services/patientTerms35Service";
 import { caseCenter34QA } from "@/services/caseCenter34Service";
@@ -35,6 +36,11 @@ import { shouldRouteToAdmin, ADMIN_MOVED_PATH } from "@/utils/adminPortal";
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes: [
+    ...(complaintBook35QA ? [{
+      path: "/libro-de-reclamaciones-qa", name: "complaint-book-35-qa",
+      component: () => import("@/views/legal/ComplaintBook35View.vue"),
+      meta: { public: true },
+    }] : []),
     ...(patientTerms35QA ? [{
       path: "/onboarding/terminos-prueba", name: "patient-terms-35-qa",
       component: () => import("@/views/onboarding/PatientTerms35View.vue"),
@@ -214,7 +220,7 @@ installNavigationFeedback(router, {
 
 router.beforeEach(async (to) => {
   // Legal documents must remain readable before login or email verification.
-  if (to.meta.legalDocument) return;
+  if (to.meta.legalDocument || to.name === "complaint-book-35-qa") return;
   // The landing page needs neither identity nor protected resources.
   if (to.name === "home" || to.name === "admin-moved") return;
   const authStore = useAuthStore();
