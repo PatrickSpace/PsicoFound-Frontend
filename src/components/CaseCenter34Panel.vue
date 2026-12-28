@@ -37,7 +37,8 @@
             :hint="category === 'support' ? 'Opcional. Usa el código de una solicitud de soporte propia.' : 'Usa el identificador exacto de un registro propio.'" persistent-hint
             maxlength="200" variant="outlined" :disabled="busy" />
           <p v-if="category === 'external_solicitation'" class="mb-3">
-            Reporta una invitación activa surgida durante una terapia de Lurems. Tu libertad de elegir profesional se mantiene.
+            Reporta una invitación activa durante tu terapia. Si el origen no está registrado, se revisará en este caso.
+            Tú conservas la libertad de elegir profesional.
           </p>
           <v-textarea v-model="openingBody" label="Describe el caso" counter="600" maxlength="600"
             variant="outlined" :disabled="busy" />
