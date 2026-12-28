@@ -3,7 +3,7 @@ const {stopDiaryReminder} = require("../notifications/diaryReminder28");
 const {enforcePrivacyBooking} = require("../accounts/privacy17Gate");
 /* eslint-disable max-len */
 const {registerFormalization37Qa} = require("../onboarding/formalization37Qa");
-const {requireFormalizationPublication, requireCare37} = require("../onboarding/formalization37Agreement");
+const {requireFormalizationBooking, requireCare37} = require("../onboarding/formalization37Agreement");
 const {assertReceptionAllowed, usableSlots} = require("../onboarding/professionalSetup");
 const firestoreAdmin = require("firebase-admin/firestore");
 const {FieldValue, Timestamp} = require("firebase-admin/firestore");
@@ -346,7 +346,7 @@ async function reserveAppointment(request, deps = {}) {
       if (!therapist || therapist.activo === false) {
         throw new HttpsError("failed-precondition", "El profesional no está disponible para nuevas citas.");
       }
-      await requireFormalizationPublication(db, (ref) => transaction.get(ref), therapist);
+      await requireFormalizationBooking(db, (ref) => transaction.get(ref), therapist);
       assertReceptionAllowed(therapist);
       if (therapist.setupVersion === 1) {
         const owner = (await transaction.get(db.doc(`users/${therapist.uid}`))).data();

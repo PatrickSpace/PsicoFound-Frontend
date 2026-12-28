@@ -67,8 +67,12 @@
             @click="open(detail.continuation.next.id)">Caso de seguimiento {{ detail.continuation.next.code }}</v-btn>
         </div>
         <p v-if="detail.conduct?.responseUntilMs" class="mb-3">
-          Plazo de respuesta: {{ date(detail.conduct.responseUntilMs) }}.
+          Plazo de respuesta: {{ limaDate(detail.conduct.responseUntilMs) }} (Lima).
           {{ detail.conduct.responded ? "Respuesta registrada." : "" }}
+        </p>
+        <p v-else-if="detail.conduct?.noticeRequested && props.mode === 'psychologist'" class="mb-3">
+          La notificación está pendiente de acreditación.
+          {{ detail.conduct.responded ? "Tu respuesta está registrada." : "Puedes responder desde ahora." }}
         </p>
         <h3 class="text-subtitle-1 font-weight-bold">Historial</h3>
         <ol class="pl-4 mb-4">
@@ -121,6 +125,9 @@ const states = {
 };
 const speakers = { admin: "Soporte", requester: "Solicitante", respondent: "Profesional" };
 const notice = "Confirmo que el texto no contiene datos clínicos, secretos ni datos de pago.";
+const limaDate = (at) => new Intl.DateTimeFormat("es-PE", {
+  dateStyle: "short", timeStyle: "short", timeZone: "America/Lima",
+}).format(at);
 const date = (at) => new Intl.DateTimeFormat("es-PE", { dateStyle: "short", timeStyle: "short" }).format(at);
 const screen = ref("list");
 const category = ref("support");

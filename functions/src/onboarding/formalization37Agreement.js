@@ -97,6 +97,20 @@ async function requireFormalizationPublication(db, read, profile) {
   }
 }
 
+async function requireFormalizationBooking(db, read, profile) {
+  await requireFormalizationPublication(db, read, profile);
+  const reference = profile?.formalization37Reference;
+  if (!reference || !formalization37Enabled(db)) return;
+  const path = `formalization_37_preventive_qa/${reference}`;
+  const measure = (await read(db.doc(path))).data();
+  if (measure?.synthetic === true && measure.subjectUid === profile.uid &&
+      Number.isSafeInteger(measure.untilMs) && Date.now() < measure.untilMs) {
+    throw new HttpsError("failed-precondition",
+        "El profesional no está disponible para nuevas citas.",
+        {reason: "formalization_37_preventive_booking"});
+  }
+}
+
 async function requireCare37(db, read, profile) {
   const reference = profile?.formalization37Reference;
   if (reference && db.projectId === "demo-lurems-followup") {
@@ -269,4 +283,5 @@ async function manageFormalization37Agreement(request) {
 
 module.exports = {manageFormalization37Agreement,
   formalizationPublicationAllowed, requireFormalizationPublication,
+  requireFormalizationBooking,
   requireCare37, getFormalization37Meeting};
