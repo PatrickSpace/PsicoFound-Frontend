@@ -80,9 +80,13 @@ test("the Web producer respects Auth ownership, chronology and its flag", async 
       await new Promise((resolve) => setTimeout(resolve, 2100));
       const {affiliate, referral} = await journey();
       await register(user, referral);
-      assert.equal((await queue(user.localId).get()).get("status"), "pending");
+      const pending = await queue(user.localId).get();
+      assert.equal(pending.get("status"), "pending");
+      assert.equal(pending.get("purgeAt"), undefined);
       await worker();
-      assert.equal((await queue(user.localId).get()).get("status"), "excluded");
+      const terminal = await queue(user.localId).get();
+      assert.equal(terminal.get("status"), "excluded");
+      assert.ok(Math.abs(terminal.get("purgeAt").toMillis() - (Date.now() + 90 * 86400000)) < 10000);
       assert.equal(await accounts(affiliate), 0);
     });
     await t.test("the callable attributes only the authenticated account", async () => {
@@ -93,7 +97,9 @@ test("the Web producer respects Auth ownership, chronology and its flag", async 
       await register(user, referral, {uid: victim.localId, accountKey: key(victim.localId)});
       assert.equal((await queue(user.localId).get()).get("uid"), user.localId);
       await worker();
-      assert.equal((await queue(user.localId).get()).get("status"), "delivered");
+      const delivered = await queue(user.localId).get();
+      assert.equal(delivered.get("status"), "delivered");
+      assert.ok(Math.abs(delivered.get("purgeAt").toMillis() - (Date.now() + 90 * 86400000)) < 10000);
       assert.equal((await queue(victim.localId).get()).exists, false);
       assert.equal((await crmDb.doc("crmReferralFunnelEvents/" +
         hash("funnel.account:" + key(victim.localId))).get()).exists, false);

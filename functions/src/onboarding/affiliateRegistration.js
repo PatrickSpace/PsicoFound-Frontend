@@ -1,6 +1,6 @@
 const {createHash, createHmac} = require("node:crypto");
 const {getAuth} = require("firebase-admin/auth");
-const {FieldValue, getFirestore} = require("firebase-admin/firestore");
+const {FieldValue, Timestamp, getFirestore} = require("firebase-admin/firestore");
 
 const queue = "affiliateRegistrationQueue";
 const pattern = /^[A-Za-z0-9_-]{43}$/;
@@ -177,9 +177,10 @@ async function flushFunnelAccounts(db, endpoint, secret) {
   if (process.env.ENABLE_REFERRAL_FUNNEL_P1 !== "true") return;
   const jobs = await db.collection("referralFunnelAccountQueue").where("nextAttemptAt", "<=", iso()).limit(40).get();
   for (const job of jobs.docs) {
+    const purgeAt = Timestamp.fromMillis(Date.now() + 90 * day);
     const queuedAt = Date.parse(job.get("startedAt"));
     if (!Number.isFinite(queuedAt) || Date.now() - queuedAt > 48 * 60 * minute) {
-      await job.ref.update({status: "excluded", uid: FieldValue.delete(), referral: FieldValue.delete(),
+      await job.ref.update({status: "excluded", uid: FieldValue.delete(), referral: FieldValue.delete(), purgeAt,
         nextAttemptAt: FieldValue.delete()});
       continue;
     }
@@ -192,7 +193,7 @@ async function flushFunnelAccounts(db, endpoint, secret) {
       if (!profile.exists || account.disabled || excludedAccount(profile.data(), account) ||
           Date.now() - created > 48 * 60 * minute ||
           !Number.isFinite(created) || created < started - eligibilityWindow || created > started) {
-        await job.ref.update({status: "excluded", uid: FieldValue.delete(), referral: FieldValue.delete(),
+        await job.ref.update({status: "excluded", uid: FieldValue.delete(), referral: FieldValue.delete(), purgeAt,
           nextAttemptAt: FieldValue.delete()});
         continue;
       }
@@ -200,7 +201,7 @@ async function flushFunnelAccounts(db, endpoint, secret) {
         occurredAt: iso(created), accountKey: job.id, referral: job.get("referral"),
         authCreatedAt: iso(created), newAccountVerified: true});
       if (!failure || failure === "rejected") {
-        await job.ref.update({status: failure ? "excluded" : "delivered", uid: FieldValue.delete(),
+        await job.ref.update({status: failure ? "excluded" : "delivered", purgeAt, uid: FieldValue.delete(),
           referral: FieldValue.delete(), nextAttemptAt: FieldValue.delete()});
       } else {
         const attempts = (job.get("attempts") || 0) + 1;
@@ -208,7 +209,7 @@ async function flushFunnelAccounts(db, endpoint, secret) {
       }
     } catch (error) {
       if (error.code === "auth/user-not-found") {
-        await job.ref.update({status: "excluded", uid: FieldValue.delete(), referral: FieldValue.delete(),
+        await job.ref.update({status: "excluded", uid: FieldValue.delete(), referral: FieldValue.delete(), purgeAt,
           nextAttemptAt: FieldValue.delete()});
       } else {
         const attempts = (job.get("attempts") || 0) + 1;
