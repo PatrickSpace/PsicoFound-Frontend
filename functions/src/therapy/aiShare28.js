@@ -152,9 +152,10 @@ function save(access, authority, data) {
 function projectSummary(content = {}) {
   if (Array.isArray(content.emotions)) {
     return {emotions: content.emotions.map(({mood, intensity}) =>
-      ({mood, intensity}))};
+      ({mood, intensity})), notes: content.notes};
   }
-  return {emotion: content.emotion, intensity: content.intensity};
+  return {emotion: content.emotion, intensity: content.intensity,
+    notes: content.notes};
 }
 
 async function read(tx, access, resource) {
@@ -163,7 +164,8 @@ async function read(tx, access, resource) {
   const ref = isSummary ? access.summaryDoc.ref : access.conversationDoc.ref;
   const [doc] = await tx.getAll(ref, {
     fieldMask: isSummary ?
-      ["content.emotion", "content.intensity", "content.emotions"] : ["turns"],
+      ["content.emotion", "content.intensity", "content.emotions",
+        "content.notes"] : ["turns"],
   });
   const confirmedAtMs = access.summaryDoc.get("confirmedAt").toMillis();
   if (isSummary) {

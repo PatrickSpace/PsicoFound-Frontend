@@ -34,7 +34,10 @@
           <v-btn size="small" variant="text" @click="closeReader">Cerrar lectura</v-btn>
           <p v-if="!content" role="status" class="text-body-2 mb-0">Comprobando acceso…</p>
           <template v-else-if="content.resource === 'summary'">
-            <div class="text-body-2 font-weight-medium">{{ content.emotion }} · {{ content.intensity }}/10</div>
+            <template v-if="Array.isArray(content.emotions)">
+              <div v-for="(emotion, index) in content.emotions" :key="index" class="text-body-2 font-weight-medium">{{ emotion.mood }} · {{ emotion.intensity }}/10</div>
+            </template>
+            <div v-else class="text-body-2 font-weight-medium">{{ content.emotion }} · {{ content.intensity }}/10</div>
             <p v-if="content.notes" class="shared-text text-body-2 mb-0">{{ content.notes }}</p>
           </template>
           <div v-else v-for="(turn, index) in content.turns" :key="index" class="text-body-2 mt-2">
@@ -64,6 +67,7 @@
             Este registro está privado. Para compartirlo, deben seguir vigentes el permiso general del diario y la autorización de este registro.
           </p>
           <p v-else class="text-body-2 my-2">Elige qué puede leer tu psicólogo. Puedes retirar cada permiso aquí.</p>
+          <p class="text-body-2">La ficha incluye las notas que escribiste en ella; no incluye notas privadas del profesional.</p>
           <v-checkbox v-model="summary" label="Compartir ficha emocional" hide-details
             :disabled="busy || Boolean(pending) || !baseline.eligible" />
           <v-checkbox v-model="conversation" label="Compartir conversación completa" hide-details
