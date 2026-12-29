@@ -1,4 +1,5 @@
-const {FieldValue, getFirestore} = require("firebase-admin/firestore");
+const {FieldPath, FieldValue, getFirestore} =
+  require("firebase-admin/firestore");
 const {HttpsError} = require("firebase-functions/v2/https");
 const {privacyEnabled, enforcePrivacyBooking} =
   require("../accounts/privacy17Gate");
@@ -117,10 +118,27 @@ async function managePrivacy17Continuity(request) {
             data.previousTherapyId));
       if (!eligibleOrigin(source.data(), therapy) ||
           eligibility.get("status") !== "eligible_for_matching") throw deny();
-      const query = db.collection("therapy_diary_entries")
+      let query = db.collection("therapy_diary_entries")
           .where("pacienteUid", "==", uid)
-          .where("terapiaId", "==", data.previousTherapyId).limit(51);
-      const records = await tx.get(query);
+          .where("terapiaId", "==", data.previousTherapyId)
+          .where("terapeutaId", "==", source.get("terapeutaId"))
+          .orderBy(FieldPath.documentId());
+      let cursorMissing = false;
+      if (data.cursor != null) {
+        if (!isId(data.cursor)) throw deny();
+        const cursor = await tx.get(db.collection("therapy_diary_entries")
+            .doc(data.cursor));
+        const row = cursor.data();
+        if (!row) {
+          cursorMissing = true;
+        } else {
+          if (row.pacienteUid !== uid ||
+              row.terapiaId !== data.previousTherapyId ||
+              row.terapeutaId !== source.get("terapeutaId")) throw deny();
+          query = query.startAfter(cursor);
+        }
+      }
+      const records = await tx.get(query.limit(51));
       return {items: records.docs.slice(0, 50).flatMap((doc) => {
         const row = doc.data();
         if (row.archived === true ||
@@ -129,7 +147,8 @@ async function managePrivacy17Continuity(request) {
         return [{id: doc.id, createdAtMs: row.createdAt?.toMillis?.() ?? null,
           emotions: row.emotions.map(({mood, intensity}) =>
             ({mood, intensity}))}];
-      }), truncated: records.size > 50};
+      }), nextCursor: records.size > 50 ? records.docs[49].id : null,
+      cursorMissing};
     }
     if (data.action === "status") {
       const affected = await tx.get(db.collection(

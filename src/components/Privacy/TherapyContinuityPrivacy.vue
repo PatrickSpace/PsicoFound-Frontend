@@ -10,15 +10,16 @@
         v-model="sections" :value="key" :label="label" :disabled="working || !origin" hide-details />
       <section v-if="granular && origin && sections.includes('diary')" aria-label="Fichas del diario">
         <p v-if="entriesLoading">Cargando fichas…</p>
-        <p v-else-if="!entries.length">No hay fichas disponibles; las archivadas no se muestran.</p>
+        <p v-else-if="!entries.length">No hay fichas disponibles en esta página; las archivadas no se muestran.</p>
         <v-checkbox v-for="item in entries" :key="item.id" v-model="selectedEntries" :value="item.id"
-          :label="entryLabel(item)" :disabled="working" hide-details />
-        <p>{{ selectedEntries.length }} fichas seleccionadas.</p>
-        <p v-if="truncated">Se muestran las primeras 50 fichas disponibles.</p>
+          :label="entryLabel(item)" :disabled="working || (selectedEntries.length >= 50 && !selectedEntries.includes(item.id))" hide-details />
+        <p>{{ selectedEntries.length }} de 50 fichas seleccionadas.</p>
+        <v-btn v-if="pageCursors.length" :disabled="entriesLoading" @click="previousPage">Anterior</v-btn>
+        <v-btn v-if="nextCursor" :disabled="entriesLoading" @click="nextPage">Siguiente</v-btn>
       </section>
       <p class="text-body-2 mt-3">Documentos del paciente: categoría no disponible. La aplicación aún no puede comprobar su titularidad y autorización para compartirlos.</p>
       <div class="d-flex flex-wrap ga-2 mt-3">
-        <v-btn variant="tonal" :disabled="!origin" :loading="working" @click="confirm = true">Revisar permiso</v-btn>
+        <v-btn variant="tonal" :disabled="!origin || entriesLoading" :loading="working" @click="confirm = true">Revisar permiso</v-btn>
         <v-btn v-if="saved.length" variant="text" :disabled="working" @click="revoke">Retirar acceso</v-btn>
       </div>
       <p v-if="notice" role="status" class="mt-2">{{ notice }}</p>
@@ -55,7 +56,9 @@ const granular = ref(false);
 const entries = ref([]);
 const selectedEntries = ref([]);
 const entriesLoading = ref(false);
-const truncated = ref(false);
+const nextCursor = ref(null);
+const pageCursors = ref([]);
+const currentCursor = ref(null);
 let entriesGeneration = 0;
 const entryLabel = (item) => [item.createdAtMs ? new Date(item.createdAtMs).toLocaleDateString("es-PE") : "Fecha no disponible", ...(item.emotions || []).map((e) => `${e.mood} (${e.intensity})`)].join(" · ");
 const origins = ref([]);
@@ -93,19 +96,40 @@ onMounted(async () => {
   }
 });
 
-async function loadEntries(value, savedIds = []) {
+async function loadEntries(value) {
+  selectedEntries.value = []; pageCursors.value = []; currentCursor.value = null;
+  return fetchPage(value, null);
+}
+async function fetchPage(value, cursor) {
   const generation = ++entriesGeneration;
-  entries.value = []; selectedEntries.value = []; truncated.value = false;
+  entries.value = []; nextCursor.value = null;
   if (!granular.value || !value) return;
   entriesLoading.value = true;
   try {
-    const result = await call("entries", { previousTherapyId: value });
+    const result = await call("entries", { previousTherapyId: value, ...(cursor ? { cursor } : {}) });
     if (generation !== entriesGeneration) return;
-    entries.value = result.items; truncated.value = result.truncated;
-    selectedEntries.value = savedIds.filter((id) => result.items.some((item) => item.id === id));
+    if (result.cursorMissing) {
+      selectedEntries.value = []; pageCursors.value = []; cursor = null;
+      notice.value = "Una ficha cambió. Volvimos a la primera página; vuelve a elegir las fichas.";
+    }
+    entries.value = result.items; nextCursor.value = result.nextCursor; currentCursor.value = cursor;
   } catch {
-    if (generation === entriesGeneration) error.value = "No pudimos consultar las fichas.";
+    if (generation === entriesGeneration) {
+      pageCursors.value = []; currentCursor.value = null;
+      selectedEntries.value = [];
+      error.value = "No pudimos consultar las fichas. Vuelve a elegir la terapia.";
+    }
   } finally { if (generation === entriesGeneration) entriesLoading.value = false; }
+}
+
+async function nextPage() {
+  const next = nextCursor.value;
+  pageCursors.value.push(currentCursor.value);
+  await fetchPage(origin.value, next);
+}
+async function previousPage() {
+  const cursor = pageCursors.value.pop();
+  await fetchPage(origin.value, cursor);
 }
 
 async function save(next, selectedOrigin) {
