@@ -7,12 +7,13 @@ const {
 } = require("./aiContext28");
 const {requireActiveAuth} = require("./aiConsumer28");
 const {localAiDraft28Enabled, inactiveReason} = require("./aiDraft28");
+const {manualDiaryPayload} = require("./manualDiary");
 const {draftRef, archiveDraft} = require("./aiDraftStorage28");
 
 const actions = {
   prepare: ["draftId", "draftVersion"],
   edit: ["draftId", "draftVersion", "previewId", "revision", "operationId",
-    "emotion", "intensity", "notes"],
+    "emotion", "intensity", "emotions", "notes"],
   confirm: ["draftId", "draftVersion", "previewId", "revision", "operationId",
     "confirm"],
   discard: ["draftId", "draftVersion", "previewId", "revision"],
@@ -38,17 +39,29 @@ function invalid() {
   return new HttpsError("invalid-argument", "Revisa los datos de la ficha.");
 }
 
+function multiEmotionEnabled() {
+  return process.env.ENABLE_AI_SUMMARY_MULTI_EMOTION_28_QA === "true" &&
+    localAiSummary28Enabled();
+}
+
 function input(data) {
   const {action} = data || {};
   if (!Object.hasOwn(actions, action) || Object.keys(data).some((key) =>
     !["action", "therapyId", ...actions[action]].includes(key))) {
     throw invalid();
   }
+  if (action === "edit" && !multiEmotionEnabled() &&
+      Object.hasOwn(data, "emotions")) throw invalid();
+  if (action === "edit" && multiEmotionEnabled() &&
+      (Object.hasOwn(data, "emotion") || Object.hasOwn(data, "intensity"))) {
+    throw invalid();
+  }
   for (const field of actions[action]) {
     const value = data[field];
     if (["draftVersion", "revision"].includes(field)) {
       if (!Number.isSafeInteger(value) || value < 0) throw invalid();
-    } else if (!["emotion", "intensity", "notes", "confirm"].includes(field)) {
+    } else if (!["emotion", "intensity", "emotions", "notes", "confirm"]
+        .includes(field)) {
       if (typeof value !== "string" || !/^[a-zA-Z0-9_-]{12,64}$/.test(value)) {
         throw invalid();
       }
@@ -56,6 +69,18 @@ function input(data) {
   }
   if (action === "confirm" && data.confirm !== true) throw invalid();
   if (action !== "edit") return data;
+  if (multiEmotionEnabled()) {
+    if (typeof data.notes !== "string" || data.notes.length > 1200) {
+      throw invalid();
+    }
+    let emotions;
+    try {
+      emotions = manualDiaryPayload({emotions: data.emotions}).emotions;
+    } catch {
+      throw invalid();
+    }
+    return {...data, content: {emotions, notes: data.notes.trim()}};
+  }
   if (typeof data.emotion !== "string" || !data.emotion.trim() ||
       data.emotion.length > 80 || !Number.isInteger(data.intensity) ||
       data.intensity < 1 || data.intensity > 10 ||
@@ -71,6 +96,9 @@ function input(data) {
 function seedSummary(context, sourceVersion) {
   const sources = createHash("sha256").update(JSON.stringify(sourceVersion))
       .digest("hex");
+  if (multiEmotionEnabled()) {
+    return {sources, content: {emotions: [], notes: ""}};
+  }
   const mood = context.diary.find((entry) => entry.emotions.length)
       ?.emotions[0];
   return {sources, content: {
@@ -97,11 +125,20 @@ function receipt(id, row) {
     confirmedAtMs: row.confirmedAt.toMillis()};
 }
 
+function publicContent(content) {
+  if (Array.isArray(content.emotions)) {
+    if (!multiEmotionEnabled()) throw conflict();
+    return {emotions: content.emotions.map(({mood, intensity}) =>
+      ({mood, intensity})), notes: content.notes};
+  }
+  return {emotion: content.emotion, intensity: content.intensity,
+    notes: content.notes};
+}
+
 function previewResponse(row, preview) {
-  const {emotion, intensity, notes} = preview.content;
   return {state: "preview", draftId: row.id, draftVersion: row.version,
     previewId: preview.id, revision: preview.revision,
-    emotion, intensity, notes};
+    ...publicContent(preview.content)};
 }
 
 function checkDraft(row, access, data, now) {
@@ -115,7 +152,10 @@ function prepare(access, data, seed, draft, now) {
   checkDraft(row, access, data, now);
   const previous = row.summaryPreview;
   if (previous?.draftVersion === row.version &&
-      previous.sources === seed.sources) return previewResponse(row, previous);
+      previous.sources === seed.sources &&
+      Array.isArray(previous.content?.emotions) === multiEmotionEnabled()) {
+    return previewResponse(row, previous);
+  }
   const preview = {
     id: randomUUID(), draftVersion: row.version, sources: seed.sources,
     revision: 0, content: seed.content, history: [], updatedAt: now,
@@ -130,7 +170,8 @@ function edit(access, draft, preview, data, now) {
   if (prior) {
     if (prior.revision !== data.revision + 1 ||
         Object.keys(data.content).some((key) =>
-          prior.content[key] !== data.content[key])) {
+          JSON.stringify(prior.content[key]) !==
+            JSON.stringify(data.content[key]))) {
       throw new HttpsError("already-exists", "Identificador en uso.");
     }
     return previewResponse(draft.data(), preview);
@@ -150,7 +191,10 @@ function edit(access, draft, preview, data, now) {
 
 function save(access, ref, draft, data, preview, now) {
   const row = draft.data();
-  if (!preview.content.emotion || preview.content.intensity === null) {
+  if (multiEmotionEnabled() ?
+    !Array.isArray(preview.content.emotions) ||
+      !preview.content.emotions.length :
+    !preview.content.emotion || preview.content.intensity === null) {
     throw invalid();
   }
   const fence = {
@@ -181,8 +225,7 @@ async function apply(access, data, seed) {
     const saved = await access.tx.get(summaryRef(access.db, data.summaryId));
     const row = saved.data();
     privateAuthority(access, row, seed.sources);
-    const {emotion, intensity, notes} = row.content;
-    return {...receipt(saved.id, row), emotion, intensity, notes};
+    return {...receipt(saved.id, row), ...publicContent(row.content)};
   }
   const ref = draftRef(access.db, access.ctx.therapyId);
   const draft = await access.tx.get(ref);
@@ -238,4 +281,5 @@ async function manageAiSummary28(request, app = getApp()) {
   });
 }
 
-module.exports = {localAiSummary28Enabled, manageAiSummary28};
+module.exports = {localAiSummary28Enabled, manageAiSummary28,
+  _test: {input, seedSummary, edit, previewResponse}};
