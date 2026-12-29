@@ -11,7 +11,7 @@ const summaryCollection = "therapy_ai_summaries_qa";
 const chatCollection = "therapy_ai_conversations_qa";
 const shareCollection = "therapy_ai_record_shares_qa";
 const recordFields = ["therapyId", "ownerUid", "confirmedAt", "visibility",
-  "accessVersion", "consentRevision"];
+  "accessVersion", "consentRevision", "archived", "archivedAt"];
 const fields = {
   status: [],
   check: [],
@@ -92,6 +92,7 @@ async function authority(access, uid, data) {
     doc.get("therapyId") === ctx.therapyId &&
     doc.get("ownerUid") === ctx.pacienteUid &&
     doc.get("visibility") === "patient" &&
+    doc.get("archived") !== true && !doc.get("archivedAt") &&
     doc.get("confirmedAt")?.isEqual(summaryDoc.get("confirmedAt")));
   if (!paired || isAdmin(user.data())) {
     throw denied();
@@ -148,18 +149,25 @@ function save(access, authority, data) {
   return {...state, ...next};
 }
 
+function projectSummary(content = {}) {
+  if (Array.isArray(content.emotions)) {
+    return {emotions: content.emotions.map(({mood, intensity}) =>
+      ({mood, intensity}))};
+  }
+  return {emotion: content.emotion, intensity: content.intensity};
+}
+
 async function read(tx, access, resource) {
   if (!access.state[resource]) throw denied();
   const isSummary = resource === "summary";
   const ref = isSummary ? access.summaryDoc.ref : access.conversationDoc.ref;
   const [doc] = await tx.getAll(ref, {
     fieldMask: isSummary ?
-      ["content.emotion", "content.intensity", "content.notes"] : ["turns"],
+      ["content.emotion", "content.intensity", "content.emotions"] : ["turns"],
   });
   const confirmedAtMs = access.summaryDoc.get("confirmedAt").toMillis();
   if (isSummary) {
-    const {emotion, intensity, notes} = doc.get("content");
-    return {resource, confirmedAtMs, emotion, intensity, notes};
+    return {resource, confirmedAtMs, ...projectSummary(doc.get("content"))};
   }
   const turns = doc.get("turns").map(({text, answer, atMs}) => ({
     text, answer, atMs,
@@ -248,4 +256,5 @@ async function manageAiShare28(request, app = getApp()) {
   );
 }
 
-module.exports = {localAiShare28Enabled, manageAiShare28};
+module.exports = {localAiShare28Enabled, manageAiShare28,
+  _test: {projectSummary}};
