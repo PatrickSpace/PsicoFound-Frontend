@@ -24,10 +24,18 @@
         <v-list v-else density="comfortable">
           <v-list-item
             v-for="item in items" :key="item.id" :title="categories[item.category]?.label"
-            :subtitle="`${item.code} · ${states[item.status] || item.status} · ${date(item.createdAtMs)}`" :disabled="busy"
+            :disabled="busy"
             @click="open(item.id)"
-          />
+          >
+            <template #subtitle>
+              <span>{{ item.code }} · {{ states[item.status] || item.status }} · {{ date(item.createdAtMs) }}</span>
+              <span v-if="item.estimatedDeadline" class="d-block">{{ estimateText(item.estimatedDeadline) }}</span>
+            </template>
+          </v-list-item>
         </v-list>
+        <p v-if="items.some(item => item.estimatedDeadline)" class="text-caption mt-2">
+          Los plazos son estimaciones y no limitan tus derechos.
+        </p>
         <v-btn v-if="next" :disabled="busy" variant="text" @click="loadList(next)">Cargar más casos</v-btn>
       </v-card-text>
     </v-card>
@@ -61,6 +69,8 @@
       <v-card-text>
         <p class="mb-2"><strong>{{ detail.code }}</strong> · {{ states[detail.status] }}</p>
         <p class="mb-2">Recibido el {{ date(detail.createdAtMs) }}.</p>
+        <p v-if="detail.estimatedDeadline" class="mb-2">{{ estimateText(detail.estimatedDeadline) }}
+          Es una estimación y no limita tus derechos.</p>
         <p class="mb-2">Responsable operativo: equipo de soporte.</p>
         <p class="mb-2">{{ detail.status === "waiting_requester" ? "Necesitamos tu respuesta para continuar." : ["received", "in_review"].includes(detail.status) ? "El equipo revisa tu caso. Puedes enviar más información." : "Revisa la resolución y las opciones disponibles abajo." }}</p>
         <p v-if="detail.reference" class="case-text mb-3">Referencia {{ detail.reference.id }}</p>
@@ -137,6 +147,11 @@ const limaDate = (at) => new Intl.DateTimeFormat("es-PE", {
   dateStyle: "short", timeStyle: "short", timeZone: "America/Lima",
 }).format(at);
 const date = (at) => new Intl.DateTimeFormat("es-PE", { dateStyle: "short", timeStyle: "short" }).format(at);
+function estimateText(estimate) {
+  const labels = { on_track: "En plazo", due_soon: "Próximo a vencer",
+    overdue: "Plazo estimado vencido", completed: "Caso finalizado" };
+  return `Plazo estimado: ${limaDate(estimate.dueAtMs)} (Lima). ${labels[estimate.status] || ""}`;
+}
 const screen = ref("list");
 const category = ref("support");
 const referenceId = ref("");

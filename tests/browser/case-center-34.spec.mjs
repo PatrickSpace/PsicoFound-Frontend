@@ -25,6 +25,9 @@ test("case center from the navigation in the patient and psychologist profiles",
     ? route.continue() : route.abort();
   await context.route("**/*", restrict);
   const db = adminFirestore.getFirestore(await seedPatient());
+  await db.doc("case_34_deadline_policies_qa/attendance").set({ version: 1 });
+  await db.doc("case_34_deadline_policies_qa/attendance/versions/1")
+    .set({ version: 1, targetHours: 24, warningHours: 2 });
   const appointment = "case-ui-" + info.project.name;
   const foreign = appointment + "-foreign";
   for (const [id, therapy, therapist] of [
@@ -60,6 +63,8 @@ test("case center from the navigation in the patient and psychologist profiles",
   await ack(page);
   await create(page);
   await expect(page.getByText(patientText, { exact: true })).toBeVisible();
+  await expect(page.getByText(/Plazo estimado:.*Lima/)).toBeVisible();
+  await expect(page.getByText(/no limita tus derechos/)).toBeVisible();
   await expect(page.getByText(/QA-.+ · Recibido/)).toBeVisible();
   await page.getByLabel("Mensaje", { exact: true }).fill("Gracias por revisar.");
   await ack(page);
@@ -71,6 +76,7 @@ test("case center from the navigation in the patient and psychologist profiles",
   const { items } = await httpCall("B", endpoint, { mode: "patient", action: "list" });
   const own = items.find((item) => item.reference?.id === appointment);
   assert.ok(own);
+  assert.equal(own.estimatedDeadline.status, "on_track");
   await assert.rejects(httpCall("A", endpoint, { mode: "psychologist", action: "get", caseId: own.id }),
     { code: "permission-denied" });
 
@@ -94,6 +100,8 @@ test("case center from the navigation in the patient and psychologist profiles",
     await pro.getByRole("textbox", { name: "Identificador de cita" }).fill(appointment);
     await create(pro);
     await expect(pro.getByText("Solicito revisión como profesional.", { exact: true })).toBeVisible();
+    await expect(pro.getByText(/Plazo estimado:.*Lima/)).toBeVisible();
+    await expect(pro.getByText(/no limita tus derechos/)).toBeVisible();
     await pro.getByLabel("Mensaje", { exact: true }).fill("Quedo atento.");
     await ack(pro);
     await pro.getByRole("button", { name: "Enviar mensaje" }).click();
