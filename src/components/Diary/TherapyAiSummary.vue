@@ -11,7 +11,16 @@
     <p v-if="busy" class="text-body-2" role="status">{{ busy }}</p>
 
     <form v-if="preview && !busy && !retry" @submit.prevent="showDialog('save')">
-      <v-row dense>
+      <template v-if="multi">
+        <v-row v-for="(item, index) in form.emotions" :key="index" dense>
+          <v-col cols="12" sm="7"><v-text-field v-model="item.mood" :label="`Emoción ${index + 1}`" maxlength="80" variant="outlined" /></v-col>
+          <v-col cols="9" sm="3"><v-text-field v-model="item.intensity" :label="`Intensidad ${index + 1} (1 a 10)`" type="number" min="1" max="10" step="1" variant="outlined" /></v-col>
+          <v-col cols="3" sm="2"><v-btn type="button" :aria-label="`Quitar emoción ${index + 1}`" @click="form.emotions.splice(index, 1)">Quitar</v-btn></v-col>
+        </v-row>
+        <v-btn type="button" variant="tonal" :disabled="form.emotions.length >= 12" @click="form.emotions.push({mood: '', intensity: null})">Añadir emoción</v-btn>
+        <p class="text-body-2">{{ form.emotions.length }} de 12 emociones. Evita duplicados.</p>
+      </template>
+      <v-row v-else dense>
         <v-col cols="12" sm="8">
           <v-text-field v-model="form.emotion" label="Emoción" maxlength="80"
             variant="outlined" required />
@@ -43,7 +52,8 @@
         <p class="text-body-2 mt-2 mb-2">{{ dialogCopy.body }}</p>
         <dl v-if="dialog === 'save'" class="text-body-2 mb-2">
           <dt class="font-weight-bold">Emoción e intensidad</dt>
-          <dd>{{ normalized.emotion }} · {{ normalized.intensity }}/10</dd>
+          <template v-if="multi"><dd v-for="(item, index) in normalized.emotions" :key="index">{{ item.mood }} · {{ item.intensity }}/10</dd></template>
+          <dd v-else>{{ normalized.emotion }} · {{ normalized.intensity }}/10</dd>
           <template v-if="normalized.notes">
             <dt class="font-weight-bold mt-2">Notas de la ficha</dt>
             <dd class="ai-summary__notes">{{ normalized.notes }}</dd>
@@ -82,12 +92,18 @@ const dialogVisible = ref(false);
 let scope = 0;
 let pollTimer;
 
-const normalized = computed(() => ({
+const multi = computed(() => Array.isArray(preview.value?.emotions));
+const normalized = computed(() => multi.value ? {
+  emotions: (form.value.emotions || []).map((item) => ({mood: item.mood.trim(), intensity: item.intensity === "" || item.intensity == null ? null : Number(item.intensity)})),
+  notes: form.value.notes.trim(),
+} : ({
   emotion: form.value.emotion.trim(),
   intensity: form.value.intensity === "" || form.value.intensity == null ? null : Number(form.value.intensity),
   notes: form.value.notes.trim(),
 }));
-const valid = computed(() => normalized.value.emotion.length > 0 &&
+const valid = computed(() => multi.value ? normalized.value.emotions.length > 0 && normalized.value.emotions.length <= 12 &&
+  normalized.value.emotions.every((item) => item.mood.length > 0 && item.mood.length <= 80 && Number.isInteger(item.intensity) && item.intensity >= 1 && item.intensity <= 10) &&
+  new Set(normalized.value.emotions.map((item) => item.mood.toLowerCase())).size === normalized.value.emotions.length : normalized.value.emotion.length > 0 &&
   Number.isInteger(normalized.value.intensity) && normalized.value.intensity >= 1 && normalized.value.intensity <= 10);
 const dirty = computed(() => preview.value && !sameFields(normalized.value, preview.value));
 const dialogCopy = computed(() => ({
@@ -109,10 +125,13 @@ const dialogCopy = computed(() => ({
 })[dialog.value] || {});
 
 function fields(row) {
-  return { emotion: row.emotion, intensity: row.intensity, notes: row.notes };
+  return Array.isArray(row.emotions) ? {emotions: row.emotions.map((item) => ({...item})), notes: row.notes} : { emotion: row.emotion, intensity: row.intensity, notes: row.notes };
 }
 
 function sameFields(a, b) {
+  if (Array.isArray(a.emotions) || Array.isArray(b.emotions)) {
+    return JSON.stringify(a.emotions) === JSON.stringify(b.emotions) && a.notes === b.notes;
+  }
   return a.emotion === b.emotion && a.intensity === b.intensity && a.notes === b.notes;
 }
 

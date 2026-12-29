@@ -1,0 +1,30 @@
+import {test,expect} from '@playwright/test';
+import {seedPrivacy17} from '../helpers/privacy17-fixtures.mjs';
+import {adminApps,adminFirestore} from '../helpers/admin-sdk.mjs';
+import {accounts,password} from '../helpers/followup-fixtures.mjs';
+import {httpCall} from '../helpers/patient-http.mjs';
+test('explicit emotions in private summary',async({page})=>{
+ if (!/^demo-/.test(process.env.GCLOUD_PROJECT || '') || !/^127\.0\.0\.1:[0-9]+$/.test(process.env.FIRESTORE_EMULATOR_HOST || '') || !process.env.QA_ISOLATION_TOKEN) throw new Error('Se requiere emulador aislado.');
+ const app=adminApps.getApps()[0] || adminApps.initializeApp({projectId:process.env.GCLOUD_PROJECT});
+ const guard=await adminFirestore.getFirestore(app).doc('qa_isolation_guard/owner').get();
+ expect(guard.get('token')).toBe(process.env.QA_ISOLATION_TOKEN);
+ const db=adminFirestore.getFirestore(await seedPrivacy17({currentShared:false}));
+ await db.doc('terapias/b-active').update({fechaCreacion:'2026-08-14'});
+ const api=(name,action,data={})=>httpCall('B',name,{therapyId:'b-active',action,...data});
+ await api('manageAiContextConsent28','grant',{revision:0,confirm:true});
+ const state=await api('manageAiDraft28','resume');
+ const opened=await api('manageAiDraft28','create',{generation:state.generation,consentRevision:state.consentRevision,operationId:'multi-ui-draft-001'});
+ await page.route('**/*',r=>new URL(r.request().url()).hostname==='127.0.0.1'?r.continue():r.abort());
+ await page.goto('/login');await page.getByRole('textbox',{name:'Correo',exact:true}).fill(accounts.B.uid+'@example.test');await page.getByRole('textbox',{name:'Contraseña',exact:true}).fill(password);await page.getByRole('button',{name:'Iniciar Sesión',exact:true}).click();await expect(page).not.toHaveURL(/login/);
+ await page.goto('/registro-emocional');await page.getByRole('combobox',{name:'Diario de la terapia'}).locator('..').click();await page.getByRole('option',{name:/13\/8\/2026|14\/8\/2026/}).click();
+ await page.getByRole('button',{name:'Retomar borrador'}).click();await page.getByRole('button',{name:'Terminar y preparar ficha'}).click();
+ await expect(page.getByText('0 de 12 emociones. Evita duplicados.')).toBeVisible();
+ await page.getByRole('button',{name:'Añadir emoción'}).click();await page.getByRole('textbox',{name:'Emoción 1',exact:true}).fill('Calma');await page.getByLabel('Intensidad 1 (1 a 10)').fill('3');
+ await page.getByRole('button',{name:'Añadir emoción'}).click();await page.getByRole('textbox',{name:'Emoción 2',exact:true}).fill('calma');await page.getByLabel('Intensidad 2 (1 a 10)').fill('7');await expect(page.getByRole('button',{name:'Revisar y guardar ficha'})).toBeDisabled();
+ await page.getByRole('textbox',{name:'Emoción 2',exact:true}).fill('Alegría');
+ for(let i=3;i<=12;i++) {await page.getByRole('button',{name:'Añadir emoción'}).click();await page.getByRole('textbox',{name:`Emoción ${i}`,exact:true}).fill(`QA ${i}`);await page.getByLabel(`Intensidad ${i} (1 a 10)`).fill('5');}
+ await expect(page.getByRole('button',{name:'Añadir emoción'})).toBeDisabled();
+ for(let i=12;i>=3;i--) await page.getByRole('button',{name:`Quitar emoción ${i}`}).click();
+ await page.getByRole('button',{name:'Revisar y guardar ficha'}).click();await expect(page.getByRole('dialog')).toContainText('Calma · 3/10');await page.getByRole('button',{name:'Confirmar guardado'}).click();await expect(page.getByText(/Ficha guardada/)).toBeVisible();
+ const saved=await api('manageAiSummary28','read',{summaryId:opened.draftId});expect(saved.emotions).toEqual([{mood:'Calma',intensity:3},{mood:'Alegría',intensity:7}]);expect((await db.doc('therapy_ai_summaries_qa/'+opened.draftId).get()).exists).toBe(true);
+});
