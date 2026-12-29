@@ -29,8 +29,12 @@ function identity36CallbackEnabled() {
 }
 
 const callbackMethod = "didit_callback_mock";
-const verificationMethod = () => identity36CallbackEnabled() ?
-  callbackMethod : "didit_mock";
+const strictCallbackEnabled = () => identity36CallbackEnabled() &&
+  process.env.ENABLE_DIDIT_NORMALIZED_36_QA === "true";
+const strictCallbackMethod = "didit_callback_v3_mock";
+const verificationMethod = () => strictCallbackEnabled() ?
+  strictCallbackMethod : identity36CallbackEnabled() ?
+    callbackMethod : "didit_mock";
 
 function requireActiveIdentityProfile(user, privacy) {
   requirePatientRole(user);
@@ -129,7 +133,7 @@ async function managePatientIdentity36(request) {
       return {...patientView(saved),
         required: needsVerification,
         awaitingCallback: identity36CallbackEnabled() &&
-          saved?.method === callbackMethod && saved.status === "pending",
+          saved?.method === verificationMethod() && saved.status === "pending",
         canContinue: !needsVerification || (saved?.status === "verified" &&
           saved.method === verificationMethod() &&
           saved.consentVersion === consentVersion)};
@@ -165,6 +169,7 @@ async function managePatientIdentity36(request) {
 }
 
 module.exports = {registerIdentity36, identity36Enabled,
-  identity36CallbackEnabled, callbackMethod, consentVersion, resultRef,
+  identity36CallbackEnabled, callbackMethod, strictCallbackEnabled,
+  strictCallbackMethod, consentVersion, resultRef,
   requireActiveIdentityProfile,
   requirePatientIdentity36, managePatientIdentity36};
