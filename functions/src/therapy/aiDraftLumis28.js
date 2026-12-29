@@ -61,11 +61,21 @@ async function claimDraftLumis28QA(app, uid, data, fixtureReply) {
   if (!claim.claimed) throw unavailable();
 
   let usage;
+  let uncertain = false;
   const evidence = {provider, operationId, receiptId: operationId};
   const settlement = () => usage ? {outcome: "completed", usage, evidence} :
     {outcome: "failed", evidence};
 
   return {
+    limits: {inputTokens: claim.inputTokens,
+      maxOutputTokens: claim.maxOutputTokens},
+    dispatched() {
+      uncertain = true;
+    },
+    recordUsage(value) {
+      usage = value;
+      uncertain = false;
+    },
     record(answer) {
       const output = Buffer.byteLength(answer);
       if (output > claim.maxOutputTokens) {
@@ -77,7 +87,8 @@ async function claimDraftLumis28QA(app, uid, data, fixtureReply) {
     accept: (tx) =>
       settleLumisUsageInTransaction(app, tx, scope, settlement()),
     // A discarded result can report known usage without charging the patient.
-    discard: () => db.runTransaction((tx) =>
+    // An unknown post-dispatch outcome keeps its hold for reconciliation.
+    discard: () => uncertain ? Promise.resolve() : db.runTransaction((tx) =>
       settleLumisUsageInTransaction(app, tx, scope, settlement(), {
         chargePatient: !usage,
       })),

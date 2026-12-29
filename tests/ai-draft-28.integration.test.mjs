@@ -863,3 +863,49 @@ test("crisis reminders reuse the timed runner, recheck consent, and never charge
     await adminApps.deleteApp(app);
   }
 });
+
+test("provider contract fences unverified and revoked results with synthetic billing", {
+  skip: !enabled || !metered || process.env.ENABLE_AI_PROVIDER_CONTRACT_28_QA !== "true",
+}, async () => {
+  const app = await seedPrivacy17({ currentShared: false });
+  const db = adminFirestore.getFirestore(app);
+  const { auth } = await credentials(app, "B");
+  try {
+    await consent("grant", 0);
+    const first = await open("provider-start-001");
+    const balance = await grantSession(app, therapyId, "provider-session-1");
+    const valid = content(first.draftId, 0, "provider-valid-001", "Un ejemplo sintético");
+    assert.equal((await draft("append", valid)).state, "saved");
+    assert.equal((await draft("append", valid)).state, "saved");
+    assert.equal((await db.collection("lumis_usage_qa").get()).size, 1);
+    const remaining = (await balance.get()).get("remainingBudgetMicros");
+    await deny(draft("append", {...valid, therapyId: "b-old"}));
+
+    const invoke = async (id, transport, timeoutMs) => manageAiDraft28({ auth,
+      data: { ...content(first.draftId, 1, id), action: "append", therapyId } }, app,
+    { providerTransport: transport, providerTimeoutMs: timeoutMs });
+    assert.deepEqual(await invoke("provider-bad-001", () => ({answer: "sin uso"})), {state:"discarded"});
+    assert.deepEqual(await draft("append", content(first.draftId, 1,
+      "provider-bad-001")), {state:"discarded"});
+    assert.deepEqual(await invoke("provider-error-001", () => { throw Error("fallo sintético"); }), {state:"discarded"});
+    assert.deepEqual(await invoke("provider-timeout-001", () => new Promise(() => {}), 5), {state:"discarded"});
+    const unknown = (await db.collection("lumis_usage_qa").get()).docs.map(x => x.data())
+      .filter(x => x.status === "in_flight");
+    assert.equal(unknown.length, 3);
+    assert.equal((await balance.get()).get("remainingBudgetMicros"), remaining);
+    assert.ok((await balance.get()).get("heldBudgetMicros") > 0);
+    assert.equal((await draft("resume")).turns.length, 1);
+    const recovery = await recoverDueLumisUsage(app, Math.max(...unknown.map(x => x.recoveryAtMs)));
+    assert.equal(recovery.filter(x => x.status === "billing_unknown").length, 3);
+
+    const pending = await pauseTurn(app, auth, content(first.draftId, 1, "provider-revoke-001"));
+    try { await consent("revoke", 1); } finally { pending.release(); }
+    assert.deepEqual(await pending.result, {state:"discarded"});
+    const rows = (await db.collection("lumis_usage_qa").get()).docs.map(x => x.data());
+    assert.equal(rows.filter(x => x.status === "closed" && x.actualMicros > 0 && x.chargedMicros === 0).length, 1);
+    assert.equal((await balance.get()).get("remainingBudgetMicros"), remaining);
+    assert.equal((await db.doc("therapy_ai_drafts_qa/b-active").get()).get("turns"), undefined);
+  } finally {
+    await adminApps.deleteApp(app);
+  }
+});

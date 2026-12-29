@@ -13,6 +13,7 @@ const {readCrisisAlertRevision28} = require("./crisisAlertConsent28");
 const {getCrisisResult} = require("../safety/suicideRisk");
 const {localCrisisLumisEnabled} = require("../lumis/usageLedger");
 const {claimDraftLumis28QA, readDraftLumis28QA} = require("./aiDraftLumis28");
+const {enabled: providerContractEnabled} = require("./aiProviderContract28");
 const {draftRef, archiveDraft} = require("./aiDraftStorage28");
 
 const lifetimeMs = 24 * 60 * 60 * 1000;
@@ -157,7 +158,7 @@ async function checkTurn(access, data, support = false) {
 }
 
 async function appendTurn(app, request, data,
-    {waitForResponse, beforeFixture}) {
+    {waitForResponse, beforeFixture, providerTransport, providerTimeoutMs}) {
   const support = process.env.ENABLE_AI_DRAFT_CRISIS_28_QA === "true" &&
     Boolean(getCrisisResult(data.text));
   const preflight = await withAiContextAuthority28QA(
@@ -193,6 +194,10 @@ async function appendTurn(app, request, data,
       preflight.row.turns.length >= maxTurns)) return fallback();
   const handle = await prepareAiConsumption28QA(app, request, data.therapyId);
   const metered = process.env.ENABLE_AI_DRAFT_LUMIS_28_QA === "true";
+  const useProviderContract = providerContractEnabled() && !support;
+  if (useProviderContract && !metered) {
+    throw new HttpsError("failed-precondition", "Reserva de QA requerida.");
+  }
   let usage;
   if (metered) {
     try {
@@ -210,6 +215,11 @@ async function appendTurn(app, request, data,
     const result = await consumeAiContext28QA(app, request, handle, {
       waitForResponse, prompt: data.text, onFixtureUse: usage?.record,
       fixtureReply: support ? fixedSupport : undefined,
+      ...(useProviderContract ? {providerContract: {
+        limits: usage.limits, onDispatch: usage.dispatched,
+        onUsage: usage.recordUsage, transport: providerTransport,
+        timeoutMs: providerTimeoutMs,
+      }} : {}),
       beforeContext: async (access) => {
         requireQa(app);
         await checkTurn(access, data);

@@ -4,12 +4,14 @@ const {HttpsError} = require("firebase-functions/v2/https");
 const {
   localAiContext28Enabled, prepareAiContext28QA, projectAiContextForUse28QA,
 } = require("./aiContext28");
+const {runFixtureProvider} = require("./aiProviderContract28");
 
 // Opaque one-use handles contain no input or result. Never sent to a client.
 const pending = new WeakMap();
 
 function requireEmulatorConsumer() {
   if (process.env.ENABLE_AI_CONSUMER_28_QA !== "true" ||
+      process.env.ENABLE_AI_REAL_PROVIDER_28 === "true" ||
       !localAiContext28Enabled()) {
     throw new HttpsError(
         "failed-precondition", "Consumidor IA solo en QA local.",
@@ -52,7 +54,7 @@ async function prepareAiConsumption28QA(app, request, therapyId) {
 
 async function consumeAiContext28QA(app, request, handle,
     {waitForResponse = () => {}, beforeContext, onFixtureUse, commit,
-      prompt, fixtureReply} = {}) {
+      prompt, fixtureReply, providerContract} = {}) {
   requireEmulatorConsumer();
   const operation = pending.get(handle);
   if (!operation || operation.app !== app ||
@@ -62,15 +64,25 @@ async function consumeAiContext28QA(app, request, handle,
   pending.delete(handle);
 
   await requireActiveAuth(app, operation.ticket.uid);
-  const candidate = await projectAiContextForUse28QA(
+  let candidate = await projectAiContextForUse28QA(
       app, request, operation.ticket, (context, sourceVersion) => {
         requireEmulatorConsumer();
+        if (providerContract) {
+          return {digest: contextDigest(context, sourceVersion), context};
+        }
         return fixtureReply ? {
           digest: contextDigest(context, sourceVersion), answer: fixtureReply,
         } : fakeAnswer(context, sourceVersion, prompt);
       }, {beforeContext},
   );
-  onFixtureUse?.(candidate.answer);
+  if (providerContract) {
+    const result = await runFixtureProvider({context: candidate.context,
+      prompt, ...providerContract});
+    providerContract.onUsage(result.usage);
+    candidate = {digest: candidate.digest, answer: result.answer};
+  } else {
+    onFixtureUse?.(candidate.answer);
+  }
   try {
     await waitForResponse();
     requireEmulatorConsumer();
