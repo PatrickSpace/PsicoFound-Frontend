@@ -1,6 +1,7 @@
 const {FieldValue, getFirestore} = require("firebase-admin/firestore");
 const {HttpsError} = require("firebase-functions/v2/https");
-const {privacyEnabled} = require("../accounts/privacy17Gate");
+const {privacyEnabled, enforcePrivacyBooking} =
+  require("../accounts/privacy17Gate");
 const {context} = require("./followupHandlers");
 
 const allowedSections = new Set(["diary", "goals", "summaries"]);
@@ -18,6 +19,26 @@ async function readSection(db, tx, pointer, section) {
   const collections = {
     diary: "emotional_checkins", goals: "therapy_goals", summaries: "citas",
   };
+  if (section === "diary" &&
+      process.env.ENABLE_PRIVACY17_GRANULAR_DIARY_QA === "true") {
+    if (pointer.diarySelectionVersion !== 1 ||
+        !Array.isArray(pointer.diaryEntryIds) ||
+        pointer.diaryEntryIds.length > 50 ||
+        pointer.diaryEntryIds.some((id) => !isId(id))) return [];
+    const refs = pointer.diaryEntryIds.map((id) =>
+      db.collection("therapy_diary_entries").doc(id));
+    const docs = refs.length ? await tx.getAll(...refs) : [];
+    return docs.flatMap((doc) => {
+      const data = doc.data();
+      if (!data || data.pacienteUid !== pointer.patientUid ||
+          data.terapiaId !== pointer.previousTherapyId ||
+          data.terapeutaId !== pointer.originTherapistId ||
+          data.archived === true || !Array.isArray(data.emotions)) return [];
+      const emotions = data.emotions.map(({mood, intensity}) =>
+        ({mood, intensity}));
+      return [{id: doc.id, emotions}];
+    });
+  }
   let query = db.collection(collections[section])
       .where("terapiaId", "==", pointer.previousTherapyId)
       .where("pacienteUid", "==", pointer.patientUid);
@@ -46,6 +67,10 @@ async function managePrivacy17Continuity(request) {
       ...request, data: {mode: professionalMode ? "psychologist" : "patient"},
     }, tx, data.therapyId);
     if (therapy.estado !== "activo") throw deny();
+    if (process.env.ENABLE_PRIVACY17_GRANULAR_DIARY_QA === "true") {
+      await enforcePrivacyBooking(
+          db, tx, therapy.pacienteUid, therapy.terapeutaId);
+    }
     const ref = db.doc(`privacy_17_continuity/${therapy.id}`);
     const pointer = (await tx.get(ref)).data();
     const bound = pointer?.patientUid === therapy.pacienteUid &&
@@ -67,9 +92,17 @@ async function managePrivacy17Continuity(request) {
           ![undefined, true].includes(professional.data()?.activo)) {
         throw deny();
       }
+      if (process.env.ENABLE_PRIVACY17_GRANULAR_DIARY_QA === "true" && valid) {
+        const eligibility = await tx.get(db.doc(
+            `privacy_17_patients/${pointer.patientUid}/affected/` +
+            pointer.previousTherapyId,
+        ));
+        if (eligibility.get("status") !== "eligible_for_matching") throw deny();
+      }
       const result = Object.fromEntries(await Promise.all(sections.map(
           async (section) => [
-            section, await readSection(db, tx, pointer, section),
+            section, await readSection(db, tx,
+                {...pointer, originTherapistId: origin?.terapeutaId}, section),
           ],
       )));
       return {sections: result};
@@ -114,12 +147,31 @@ async function managePrivacy17Continuity(request) {
     );
     if (!eligibleOrigin(previous.data(), therapy) ||
         eligibility.data()?.status !== "eligible_for_matching") throw deny();
+    const granular = process.env.ENABLE_PRIVACY17_GRANULAR_DIARY_QA === "true";
+    if (granular && data.sections.includes("diary")) {
+      if (!Array.isArray(data.diaryEntryIds) ||
+          data.diaryEntryIds.length > 50 ||
+          data.diaryEntryIds.some((id) => !isId(id)) ||
+          new Set(data.diaryEntryIds).size !== data.diaryEntryIds.length) {
+        throw new HttpsError("invalid-argument",
+            "Selecciona entradas válidas.");
+      }
+      const refs = data.diaryEntryIds.map((id) =>
+        db.collection("therapy_diary_entries").doc(id));
+      const docs = refs.length ? await tx.getAll(...refs) : [];
+      if (docs.some((doc) => !doc.exists || doc.get("pacienteUid") !== uid ||
+          doc.get("terapiaId") !== data.previousTherapyId ||
+          doc.get("terapeutaId") !== previous.data()?.terapeutaId ||
+          doc.get("archived") === true)) throw deny();
+    }
     const revision = (pointer?.revision || 0) + 1;
     const updatedAt = FieldValue.serverTimestamp();
     const next = {
       patientUid: uid, previousTherapyId: previous.id,
       targetTherapistId: therapy.terapeutaId, reason: "professional_exit",
       sections: [...new Set(data.sections)], revision, updatedAt,
+      ...(granular && data.sections.includes("diary") ?
+        {diarySelectionVersion: 1, diaryEntryIds: data.diaryEntryIds} : {}),
     };
     tx.set(ref, next);
     tx.create(ref.collection("revisions").doc(String(revision)), next);
