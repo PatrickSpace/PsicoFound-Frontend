@@ -1,0 +1,34 @@
+import assert from 'node:assert/strict';
+import {seedPatient,seedSlots,httpCall,reserve} from './helpers/patient-http.mjs';
+import {adminApps,adminFirestore} from './helpers/admin-sdk.mjs';
+const app=await seedPatient();const db=adminFirestore.getFirestore(app);
+await seedSlots(db);await db.doc('informed_consent_35_qa_policy/current').set({version:'informed-consent-qa-v1'});
+const api=(who,action,slotId,extra={})=>httpCall(who,'manageInformedConsent35Qa',{action,slotId,...extra});
+const booking=()=>reserve('review-ten','consent-booking-001');
+try {
+ await assert.rejects(booking(),e=>e.code==='failed-precondition'&&e.details?.reason==='informed_consent_35_required');
+ const doc=await api('B','status','review-ten');assert.equal(doc.accepted,false);
+ await assert.rejects(api('B','accept','review-ten',{version:doc.version,digest:'wrong',accepted:true}),{code:'aborted'});
+ await api('B','accept','review-ten',{version:doc.version,digest:doc.digest,accepted:true});
+ await api('B','accept','review-ten',{version:doc.version,digest:doc.digest,accepted:true});
+ assert.equal((await api('C','status','review-ten')).accepted,false);
+ await assert.rejects(httpCall('C','reserveAppointment',{mode:'patient',terapeutaId:'therapist-a',terapiaId:'b-active',availabilitySlotId:'review-ten',requestId:'foreign-reserve-001',quoteId:'synthetic'}),{code:'permission-denied'});
+ assert.equal((await api('B','status','review-fourteen')).accepted,true);
+ await db.doc('informed_consent_35_qa_policy/current').set({version:'informed-consent-qa-v2'});
+ await assert.rejects(booking(),e=>e.code==='failed-precondition'&&e.details?.reason==='informed_consent_35_required');
+ await db.doc('informed_consent_35_qa_policy/current').set({version:'informed-consent-qa-v1'});
+ await db.doc('therapist_availability/review-fourteen').update({modality:'Presencial'});
+ await assert.rejects(reserve('review-fourteen','consent-modality-001'),e=>e.code==='failed-precondition'&&e.details?.reason==='informed_consent_35_required');
+ await db.doc('therapist_availability/review-fourteen').update({modality:'Remoto'});
+ const booked=await booking();assert.deepEqual(await booking(),booked);
+ await db.doc('therapist_availability/review-fourteen').update({modality:'Presencial'});
+ assert.equal((await api('B','status','review-fourteen')).accepted,false);
+ await db.doc('therapist_availability/review-fourteen').update({therapistId:'therapist-d',modality:'Remoto'});
+ assert.equal((await api('B','status','review-fourteen')).accepted,false);
+ await db.doc('therapist_availability/review-fourteen').update({therapistId:'therapist-a',modality:'Remoto'});
+ await db.doc('informed_consent_35_qa_policy/current').set({version:'informed-consent-qa-v2'});
+ assert.equal((await api('B','status','review-fourteen')).accepted,false);
+ await assert.rejects(api('B','accept','review-fourteen',{version:doc.version,digest:doc.digest,accepted:true}),{code:'aborted'});
+ assert.deepEqual(await booking(),booked);
+ console.log('OK: aceptación, aislamiento, contexto, versión, reserva y reintento');
+}finally{await adminApps.deleteApp(app)}

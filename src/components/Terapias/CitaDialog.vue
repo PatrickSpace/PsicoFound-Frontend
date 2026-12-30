@@ -386,6 +386,9 @@
           </v-row>
         </v-container>
       </v-card-text>
+      <InformedConsent35Qa v-if="informedQa && !citaId && appContext.activeMode === 'patient' && modelValue" ref="informedPanel"
+        :slot-id="selectedSlotId" :professional="String(terapeutaNombre || therapist?.nombre || terapeutaId)"
+        :modality="form.modalidad" @ready="informedReady = $event" />
       <v-card-actions class="appointment-actions px-6 pb-5">
         <v-btn
           color="secondary"
@@ -404,6 +407,7 @@
 </template>
 
 <script setup>
+import InformedConsent35Qa from "@/components/onboarding/InformedConsent35Qa.vue";
 import { useAgendaClock } from "@/composables/useAgendaClock";
 const agendaNow = useAgendaClock();
 import { DEFAULT_TIME_ZONE, AGENDA_NOTICE, agendaPresentation, inAgendaRange } from "@/utils/dateTime";
@@ -484,6 +488,10 @@ const authStore = useAuthStore();
 const appContext = useAppContextStore();
 const { currentUser, userName } = storeToRefs(authStore);
 const saving = ref(false);
+const informedReady = ref(false);
+const informedPanel = ref(null);
+const informedQa = useEmulators && import.meta.env.VITE_FIREBASE_PROJECT_ID === "demo-lurems-followup" &&
+  import.meta.env.VITE_ENABLE_INFORMED_CONSENT_35_QA === "true";
 const loadingTherapist = ref(false);
 const loadingTherapy = ref(false);
 const loadingAvailability = ref(false);
@@ -642,6 +650,7 @@ const rescheduleQAEnabled = computed(() => useEmulators &&
 const requiresReschedulePreview = computed(() => rescheduleQAEnabled.value &&
   selectedSlotId.value && selectedSlotId.value !== props.initialAppointment?.availabilitySlotId);
 const canSubmitAppointment = computed(() => {
+  if (informedQa && !props.citaId && appContext.activeMode === "patient" && !informedReady.value) return false;
   if (requiresReschedulePreview.value && reschedulePreview.value?.status === "manual_review") return false;
   if (!props.terapeutaId || !form.modalidad || !form.ubicacion) {
     return false;
@@ -1231,6 +1240,11 @@ async function submitAppointment() {
       router.push("/sesiones");
     }
   } catch (error) {
+    if (informedQa && error.details?.reason === "informed_consent_35_required") {
+      informedReady.value = false;
+      await informedPanel.value?.refresh();
+      return;
+    }
     if (patientTerms35QA && appContext.activeMode === "patient" &&
         error.details?.reason === "patient_terms_35_required") {
       emit("update:modelValue", false);

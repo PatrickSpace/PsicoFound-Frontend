@@ -336,6 +336,13 @@ if (patientTerms35.registerPatientTerms35()) {
   );
 }
 
+const informedConsent35 = require("./src/accounts/informedConsent35Qa");
+if (informedConsent35.register()) {
+  exports.manageInformedConsent35Qa = onCall(
+      {minInstances: 0}, informedConsent35.manageInformedConsent35Qa,
+  );
+}
+
 const identity36 = require("./src/accounts/patientIdentity36");
 if (identity36.registerIdentity36()) {
   exports.managePatientIdentity36 = onCall(

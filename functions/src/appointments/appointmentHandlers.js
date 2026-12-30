@@ -17,6 +17,7 @@ const {
   zonedDateTimeToDate,
 } = require("./appointmentDomain");
 const {requirePatientTerms35} = require("../accounts/patientTerms35");
+const {requireInformedConsent35Qa} = require("../accounts/informedConsent35Qa");
 const {requirePatientIdentity36} = require("../accounts/patientIdentity36");
 const {requirePatientAccess, requirePatientRole} = require("../accounts/accessPolicy");
 const {assertCommercialChange, fingerprint} = require("../payments/commercialPolicy");
@@ -392,6 +393,8 @@ async function reserveAppointment(request, deps = {}) {
         await requirePatientIdentity36(db, patientUid, transaction);
         await requirePatientTerms35(db, patientUid, transaction);
       }
+      await requireInformedConsent35Qa(transaction, db, patientUid,
+          therapistId, schedule.modalidad);
       const patientUser = patientUid === auth.uid ? actor.user :
         (await transaction.get(db.doc(`users/${patientUid}`))).data() || {};
       let approvedSurveySummary = null;
