@@ -6,6 +6,7 @@ const SESSION_BUDGET_V1 = Object.freeze({
   lumis: 100,
   budgetMicros: 2_000_000,
 });
+const MAX_BUDGET_MICROS = SESSION_BUDGET_V1.budgetMicros;
 const MICROS_PER_MINOR = 10_000;
 const MAX_MINOR = Math.floor(Number.MAX_SAFE_INTEGER / MICROS_PER_MINOR);
 const ADMIN_SOURCE = "admin31";
@@ -16,7 +17,8 @@ function positive(value) {
 
 function validBudgetSnapshot(snapshot) {
   if (!positive(snapshot?.version) || snapshot.currency !== "PEN" ||
-      snapshot.lumis !== 100 || !positive(snapshot.budgetMicros)) return false;
+      snapshot.lumis !== 100 || !positive(snapshot.budgetMicros) ||
+      snapshot.budgetMicros > MAX_BUDGET_MICROS) return false;
   if (snapshot.source === ADMIN_SOURCE) {
     return snapshot.budgetMicros % MICROS_PER_MINOR === 0;
   }
@@ -41,7 +43,8 @@ async function readBudgetForGrant(tx, db, env = process.env) {
       .doc(String(version)))).data();
   if (!policy || policy.version !== version || policy.currency !== "PEN" ||
       policy.lumis !== 100 || policy.freeCrisisLumis !== 50 ||
-      !positive(policy.penMinor) || policy.penMinor > MAX_MINOR) {
+      !positive(policy.penMinor) || policy.penMinor > MAX_MINOR ||
+      policy.penMinor * MICROS_PER_MINOR > MAX_BUDGET_MICROS) {
     throw invalid();
   }
   return {

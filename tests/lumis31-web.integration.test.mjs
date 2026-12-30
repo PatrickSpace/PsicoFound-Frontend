@@ -54,7 +54,7 @@ test("Web App observes the published policy only for new grants", async () => {
     await deny(); // Missing version document.
     for (const bad of [
       { version: 2 }, { currency: "USD" }, { lumis: 101 }, { freeCrisisLumis: 0 },
-      { penMinor: 0 }, { penMinor: 1.25 }, { penMinor: Number.MAX_SAFE_INTEGER },
+      { penMinor: 0 }, { penMinor: 201 }, { penMinor: 1.25 }, { penMinor: Number.MAX_SAFE_INTEGER },
     ]) {
       await publishFixture(1, permitted(1, 200, bad));
       await deny();
@@ -70,7 +70,7 @@ test("Web App observes the published policy only for new grants", async () => {
       source: "admin31", version: 1, currency: "PEN", lumis: 100, budgetMicros: 2_000_000,
     });
 
-    await publishFixture(2, permitted(2, 257));
+    await publishFixture(2, permitted(2, 175));
     assert.equal((await call("reserveAppointment", first)).appointmentId, a.appointmentId);
     assert.deepEqual((await firstRef.get()).data(), history);
     assert.equal((await ledger.get()).data().configuration.version, 1);
@@ -87,7 +87,7 @@ test("Web App observes the published policy only for new grants", async () => {
     const data = (await ledger.get()).data();
     assert.equal(data.sessionId, b.appointmentId);
     assert.deepEqual(data.configuration, {
-      source: "admin31", version: 2, currency: "PEN", lumis: 100, budgetMicros: 2_570_000,
+      source: "admin31", version: 2, currency: "PEN", lumis: 100, budgetMicros: 1_750_000,
     });
     assert.deepEqual((await firstRef.get()).data(), closed);
     assert.deepEqual((await unrelated.get()).data(), { untouched: true });
@@ -98,7 +98,7 @@ test("Web App observes the published policy only for new grants", async () => {
       therapyId, sessionId: b.appointmentId, kind: "confirmed", confirmationOrder: 2,
     }), "unchanged");
     const scope = { uid: accounts.B.uid, therapyId, sessionId: b.appointmentId, operationId: "lumis31-usage" };
-    const held = await reserveLumisUsage(app, scope, { input: 257000, cachedInput: 0, output: 0, reasoning: 0 });
+    const held = await reserveLumisUsage(app, scope, { input: 175000, cachedInput: 0, output: 0, reasoning: 0 });
     assert.equal(held.status, "reserved");
     assert.deepEqual(await call("getPatientLumisBalance", { therapyId }),
       { version: 1, status: "available", lumis: 80, percent: 80 });
@@ -136,7 +136,7 @@ test("Web App observes the published policy only for new grants", async () => {
       assert.equal(finalRows.find((row) => row.movement === "used").lumis, 10);
       assert.equal(finalRows.find((row) => row.state === "error").reservedPenMicros, 0);
       assert.equal(finalRows.some((row) => row.pool === "free"), false);
-      await publishFixture(2, permitted(2, 257));
+      await publishFixture(2, permitted(2, 175));
       for (const order of [1, 2, 2]) {
         await applySessionBudget(app, {
           therapyId:"synthetic-expiry-only", sessionId:"report-grant-" + order,
