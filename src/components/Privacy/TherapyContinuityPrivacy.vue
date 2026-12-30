@@ -27,15 +27,25 @@
         <v-btn v-if="goalCursors.length" :disabled="goalsLoading" @click="previousGoals">Anterior</v-btn>
         <v-btn v-if="nextGoalCursor" :disabled="goalsLoading" @click="nextGoals">Siguiente</v-btn>
       </section>
+      <section v-if="granularSummaries && origin && sections.includes('summaries')" aria-label="Resúmenes disponibles">
+        <p v-if="summariesLoading">Cargando resúmenes…</p>
+        <p v-else-if="!summaries.length">No hay resúmenes disponibles en esta página.</p>
+        <v-checkbox v-for="item in summaries" :key="item.id" :model-value="summarySelected(item.id)"
+          :label="item.summary" :disabled="working || (selectedSummaries.length >= 50 && !summarySelected(item.id))"
+          hide-details @update:model-value="toggleSummary(item, $event)" />
+        <p>{{ selectedSummaries.length }} de 50 resúmenes seleccionados.</p>
+        <v-btn v-if="summaryCursors.length" :disabled="summariesLoading" @click="previousSummaries">Anterior</v-btn>
+        <v-btn v-if="nextSummaryCursor" :disabled="summariesLoading" @click="nextSummaries">Siguiente</v-btn>
+      </section>
       <p class="text-body-2 mt-3">Documentos del paciente: categoría no disponible. La aplicación aún no puede comprobar su titularidad y autorización para compartirlos.</p>
       <div class="d-flex flex-wrap ga-2 mt-3">
-        <v-btn variant="tonal" :disabled="!origin || entriesLoading || goalsLoading" :loading="working" @click="confirm = true">Revisar permiso</v-btn>
+        <v-btn variant="tonal" :disabled="!origin || entriesLoading || goalsLoading || summariesLoading" :loading="working" @click="confirm = true">Revisar permiso</v-btn>
         <v-btn v-if="saved.length" variant="text" :disabled="working" @click="revoke">Retirar acceso</v-btn>
       </div>
       <p v-if="notice" role="status" class="mt-2">{{ notice }}</p>
       <v-dialog v-model="confirm" max-width="480" :persistent="working">
         <v-card title="¿Guardar estos permisos?">
-          <v-card-text>{{ sections.length ? sections.map((section) => labels[section]).join(", ") + (granular && sections.includes("diary") ? ` · ${selectedEntries.length} fichas` : "") + (granularGoals && sections.includes("goals") ? ` · ${selectedGoals.length} metas` : "") : "Se guardará el vínculo personal sin compartir antecedentes." }}</v-card-text>
+          <v-card-text>{{ sections.length ? sections.map((section) => labels[section]).join(", ") + (granular && sections.includes("diary") ? ` · ${selectedEntries.length} fichas` : "") + (granularGoals && sections.includes("goals") ? ` · ${selectedGoals.length} metas` : "") + (granularSummaries && sections.includes("summaries") ? ` · ${selectedSummaries.length} resúmenes` : "") : "Se guardará el vínculo personal sin compartir antecedentes." }}</v-card-text>
           <v-card-actions>
             <v-btn :disabled="working" @click="confirm = false">Volver</v-btn>
             <v-btn :loading="working" color="secondary" @click="save(sections, origin)">Confirmar permisos</v-btn>
@@ -76,9 +86,23 @@ function toggleGoal(item, checked) {
   selectedGoals.value = selectedGoals.value.filter((goal) => goal.id !== item.id);
   if (checked) selectedGoals.value.push({ id: item.id, version: item.version });
 }
+const granularSummaries = ref(false);
+const summaries = ref([]);
+const selectedSummaries = ref([]);
+const summariesLoading = ref(false);
+const nextSummaryCursor = ref(null);
+const summaryCursors = ref([]);
+const currentSummaryCursor = ref(null);
+let summariesGeneration = 0;
+const summarySelected = (id) => selectedSummaries.value.some((goal) => goal.id === id);
+function toggleSummary(item, checked) {
+  selectedSummaries.value = selectedSummaries.value.filter((goal) => goal.id !== item.id);
+  if (checked) selectedSummaries.value.push({ id: item.id, version: item.version });
+}
 async function loadOrigin(value) {
   selectedGoals.value = []; goalCursors.value = []; currentGoalCursor.value = null;
-  await Promise.all([loadEntries(value), fetchGoals(value, null)]);
+  selectedSummaries.value = []; summaryCursors.value = []; currentSummaryCursor.value = null;
+  await Promise.all([loadEntries(value), fetchGoals(value, null), fetchSummaries(value, null)]);
 }
 async function fetchGoals(value, cursor) {
   const generation = ++goalsGeneration;
@@ -106,6 +130,33 @@ async function nextGoals() {
 }
 async function previousGoals() {
   const cursor = goalCursors.value.pop(); await fetchGoals(origin.value, cursor);
+}
+async function fetchSummaries(value, cursor) {
+  const generation = ++summariesGeneration;
+  summaries.value = []; nextSummaryCursor.value = null;
+  if (!granularSummaries.value || !value) return;
+  summariesLoading.value = true;
+  try {
+    const result = await call("summaries", { previousTherapyId: value, ...(cursor ? { cursor } : {}) });
+    if (generation !== summariesGeneration) return;
+    if (result.cursorMissing) {
+      selectedSummaries.value = []; summaryCursors.value = []; cursor = null;
+      notice.value = "Un resumen cambió. Volvimos a la primera página; vuelve a elegir los resúmenes.";
+    }
+    summaries.value = result.items; nextSummaryCursor.value = result.nextCursor; currentSummaryCursor.value = cursor;
+  } catch {
+    if (generation === summariesGeneration) {
+      selectedSummaries.value = []; summaryCursors.value = []; currentSummaryCursor.value = null;
+      error.value = "No pudimos consultar los resúmenes. Vuelve a elegir la terapia.";
+    }
+  } finally { if (generation === summariesGeneration) summariesLoading.value = false; }
+}
+async function nextSummaries() {
+  const next = nextSummaryCursor.value; summaryCursors.value.push(currentSummaryCursor.value);
+  await fetchSummaries(origin.value, next);
+}
+async function previousSummaries() {
+  const cursor = summaryCursors.value.pop(); await fetchSummaries(origin.value, cursor);
 }
 const entries = ref([]);
 const selectedEntries = ref([]);
@@ -137,10 +188,11 @@ onMounted(async () => {
       const result = await call("status");
       granular.value = result.granularDiary === true;
       granularGoals.value = result.granularGoals === true;
+      granularSummaries.value = result.granularSummaries === true;
       origins.value = result.options;
       origin.value = persistedOrigin.value = result.previousTherapyId;
       saved.value = result.sections;
-      sections.value = result.sections.filter((section) => !(granular.value && section === "diary") && !(granularGoals.value && section === "goals"));
+      sections.value = result.sections.filter((section) => !(granular.value && section === "diary") && !(granularGoals.value && section === "goals") && !(granularSummaries.value && section === "summaries"));
       revision.value = result.revision;
       if (origin.value) await loadOrigin(origin.value);
     } else {
@@ -194,6 +246,7 @@ async function save(next, selectedOrigin) {
       previousTherapyId: selectedOrigin, sections: next, revision: revision.value, confirm: true,
       ...(granular.value && next.includes("diary") ? { diaryEntryIds: selectedEntries.value } : {}),
       ...(granularGoals.value && next.includes("goals") ? { goalSelections: selectedGoals.value } : {}),
+      ...(granularSummaries.value && next.includes("summaries") ? { summarySelections: selectedSummaries.value } : {}),
     });
     saved.value = result.sections;
     sections.value = [...result.sections];
@@ -201,6 +254,7 @@ async function save(next, selectedOrigin) {
     revision.value = result.revision;
     if (!next.includes("diary")) selectedEntries.value = [];
     if (!next.includes("goals")) selectedGoals.value = [];
+    if (!next.includes("summaries")) selectedSummaries.value = [];
     notice.value = next.length ? "Permisos guardados." : "El nuevo profesional no tiene acceso al antecedente.";
     error.value = "";
   } catch {

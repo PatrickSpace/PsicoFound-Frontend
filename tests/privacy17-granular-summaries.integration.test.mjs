@@ -1,0 +1,76 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { seedPrivacy17 } from './helpers/privacy17-fixtures.mjs';
+import { adminApps, adminFirestore } from './helpers/admin-sdk.mjs';
+import { httpCall } from './helpers/patient-http.mjs';
+import {password} from './helpers/followup-fixtures.mjs';
+
+test('explicit versioned summaries restrict continuity', async () => {
+  assert.match(process.env.GCLOUD_PROJECT || '', /^demo-/);
+  assert.match(process.env.FIRESTORE_EMULATOR_HOST || '', /^127\.0\.0\.1:\d+$/);
+  const app = adminApps.getApps()[0] || adminApps.initializeApp({ projectId: process.env.GCLOUD_PROJECT });
+  const db = adminFirestore.getFirestore(app);
+  assert.equal((await db.doc('qa_isolation_guard/owner').get()).get('token'), process.env.QA_ISOLATION_TOKEN);
+  await seedPrivacy17({ currentShared: false });
+  await db.doc('privacy_17_patients/patient-b/affected/b-other').set({status:'eligible_for_matching'});
+  const batch = db.batch();
+  for (let i = 0; i < 55; i++) batch.set(db.doc(`citas/g${String(i).padStart(2,'0')}`), {
+    pacienteUid:'patient-b', terapiaId:'b-other', terapeutaId:'therapist-d', sessionSummary:`Resumen ${i}`,
+    description:'PRIVATE', lastNote:'PRIVATE', version:1, estado:'realizada' });
+  batch.set(db.doc('citas/g-archived'), {pacienteUid:'patient-b', terapiaId:'b-other',
+    terapeutaId:'therapist-d', sessionSummary:'Archivado', version:1, estado:'realizada', archived:true});
+  batch.set(db.doc('citas/foreign'), {pacienteUid:'patient-c', terapiaId:'b-other',
+    terapeutaId:'therapist-d', sessionSummary:'Ajeno', version:1, estado:'realizada'});
+  batch.set(db.doc('citas/z-no-version'), {pacienteUid:'patient-b', terapiaId:'b-other', terapeutaId:'therapist-d', sessionSummary:'Sin versión', estado:'realizada'});
+  batch.set(db.doc('citas/z-undone'), {pacienteUid:'patient-b', terapiaId:'b-other', terapeutaId:'therapist-d', sessionSummary:'No realizada', estado:'confirmada', version:1});
+  await batch.commit();
+  const call = (who, action, more={}) => httpCall(who, 'managePrivacy17Continuity', {action, therapyId:'b-active', ...more});
+  const args = {previousTherapyId:'b-other'};
+  const first = await call('B','summaries',args);
+  assert.equal(first.items.length, 49);
+  assert.equal(first.items.some(x => x.summary === 'Archivado'), false);
+  const next = await call('B','summaries',{...args,cursor:first.nextCursor});
+  assert.ok(next.items.some(x => x.id === 'g54'));
+  assert.equal(next.items.some(x => ['z-no-version','z-undone'].includes(x.id)),false);
+  assert.deepEqual(Object.keys(next.items.find(x => x.id === 'g54')).sort(),['id','summary','version']);
+  await assert.rejects(call('B','summaries',{...args,cursor:'foreign'}));
+  await db.doc('citas/g49').update({archived:true});
+  const afterArchivedCursor = await call('B','summaries',{...args,cursor:'g49'});
+  assert.ok(afterArchivedCursor.items.some(x => x.id === 'g54'));
+  assert.equal(afterArchivedCursor.items.some(x => x.id === 'g49'),false);
+  await assert.rejects(call('C','summaries',args));
+  const pointer=db.doc('privacy_17_continuity/b-active');
+  await pointer.set({patientUid:'patient-b',targetTherapistId:'therapist-a',previousTherapyId:'b-other',sections:['summaries'],revision:1});
+  assert.deepEqual((await call('A','read')).sections.summaries, []);
+  const base={...args,sections:['summaries'],confirm:true};
+  await assert.rejects(call('B','save',{...base,revision:1,summarySelections:[{id:'z-no-version',version:1}]}));
+  await assert.rejects(call('B','save',{...base,revision:1,summarySelections:[{id:'z-undone',version:1}]}));
+  await assert.rejects(call('B','save',{...base,revision:1,summarySelections:[{id:'foreign',version:1}]}));
+  await assert.rejects(call('B','save',{...base,revision:1,summarySelections:[{id:'g-archived',version:1}]}));
+  await assert.rejects(call('B','save',{...base,revision:1,summarySelections:[{id:'g54',version:2}]}));
+  await assert.rejects(call('D','read'));
+  await assert.rejects(call('B','save',{...base,revision:1,summarySelections:[{id:'g54',version:1},{id:'g54',version:1}]}));
+  await call('B','save',{...base,revision:1,summarySelections:[{id:'g54',version:1}]});
+  assert.deepEqual((await call('A','read')).sections.summaries,[{id:'g54',summary:'Resumen 54'}]);
+  const login=await fetch(`http://${process.env.FIREBASE_AUTH_EMULATOR_HOST}/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=synthetic`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({email:'professional-a@example.test',password,returnSecureToken:true})});
+  const {idToken}=await login.json();
+  const direct=await fetch(`http://${process.env.FIRESTORE_EMULATOR_HOST}/v1/projects/${process.env.GCLOUD_PROJECT}/databases/(default)/documents/citas/g54`,{headers:{authorization:`Bearer ${idToken}`}});
+  assert.equal(direct.status,403);
+  const saved=(await pointer.get()).data();
+  assert.deepEqual(saved.summarySelections,[{id:'g54',version:1}]);
+  assert.equal(JSON.stringify(saved).includes('Resumen 54'),false);
+  await httpCall('D','changeAppointmentStatus',{mode:'psychologist',appointmentId:'g54',status:'realizada',sessionAction:'correct',expectedVersion:1,attendedAt:'2020-01-01T15:20:00Z',sessionSummary:'Resumen corregido',reason:'Corrección sintética',requestId:'qa-summary-correct'});
+  assert.deepEqual((await call('A','read')).sections.summaries,[]);
+  await assert.rejects(call('B','save',{...base,revision:1,summarySelections:[]}));
+  await call('B','save',{...base,revision:2,summarySelections:[{id:'g54',version:2}]});
+  assert.deepEqual((await call('A','read')).sections.summaries,[{id:'g54',summary:'Resumen corregido'}]);
+  await httpCall('D','changeAppointmentStatus',{mode:'psychologist',appointmentId:'g54',status:'confirmada',sessionAction:'undo',expectedVersion:2,reason:'Prueba sintética',confirmNotAttended:true,requestId:'qa-summary-undo'});
+  assert.deepEqual((await call('A','read')).sections.summaries,[]);
+  await call('B','save',{...base,revision:3,summarySelections:[{id:'g53',version:1}]});
+  await db.doc('citas/g53').update({archived:true});
+  assert.deepEqual((await call('A','read')).sections.summaries,[]);
+  await call('B','save',{...base,sections:[],revision:4});
+  assert.deepEqual((await call('A','read')).sections,{});
+  await db.doc('privacy_17_patients/patient-b/affected/b-other').update({status:'revoked'});
+  await assert.rejects(call('B','summaries',args));
+});

@@ -18,6 +18,12 @@ const eligibleGoal = (row, uid, therapyId, therapistId) =>
   row.status !== "archived" && typeof row.title === "string" &&
   row.title.trim().length > 0 &&
   Number.isSafeInteger(row.version) && row.version > 0;
+const eligibleSummary = (row, uid, therapyId, therapistId) =>
+  row && row.pacienteUid === uid && row.terapiaId === therapyId &&
+  row.terapeutaId === therapistId && row.estado === "realizada" &&
+  row.archived !== true && row.status !== "archived" &&
+  typeof row.sessionSummary === "string" && row.sessionSummary.trim() &&
+  Number.isSafeInteger(row.version) && row.version > 0;
 const deny = () => new HttpsError(
     "permission-denied", "El antecedente no está disponible.",
 );
@@ -64,6 +70,24 @@ async function readSection(db, tx, pointer, section) {
       return [{id: doc.id, title: row.title}];
     });
   }
+  if (section === "summaries" &&
+      process.env.ENABLE_PRIVACY17_GRANULAR_SUMMARIES_QA === "true") {
+    if (pointer.summarySelectionVersion !== 1 ||
+        !Array.isArray(pointer.summarySelections) ||
+        pointer.summarySelections.length > 50 ||
+        pointer.summarySelections.some((item) => !isId(item?.id) ||
+          !Number.isSafeInteger(item.version) || item.version < 1)) return [];
+    const refs = pointer.summarySelections.map(({id}) =>
+      db.collection("citas").doc(id));
+    const docs = refs.length ? await tx.getAll(...refs) : [];
+    return docs.flatMap((doc, index) => {
+      const row = doc.data();
+      if (!eligibleSummary(row, pointer.patientUid, pointer.previousTherapyId,
+          pointer.originTherapistId) ||
+          row.version !== pointer.summarySelections[index].version) return [];
+      return [{id: doc.id, summary: row.sessionSummary}];
+    });
+  }
   let query = db.collection(collections[section])
       .where("terapiaId", "==", pointer.previousTherapyId)
       .where("pacienteUid", "==", pointer.patientUid);
@@ -93,7 +117,8 @@ async function managePrivacy17Continuity(request) {
     }, tx, data.therapyId);
     if (therapy.estado !== "activo") throw deny();
     if (process.env.ENABLE_PRIVACY17_GRANULAR_DIARY_QA === "true" ||
-        process.env.ENABLE_PRIVACY17_GRANULAR_GOALS_QA === "true") {
+        process.env.ENABLE_PRIVACY17_GRANULAR_GOALS_QA === "true" ||
+        process.env.ENABLE_PRIVACY17_GRANULAR_SUMMARIES_QA === "true") {
       await enforcePrivacyBooking(
           db, tx, therapy.pacienteUid, therapy.terapeutaId);
     }
@@ -119,7 +144,9 @@ async function managePrivacy17Continuity(request) {
         throw deny();
       }
       if ((process.env.ENABLE_PRIVACY17_GRANULAR_DIARY_QA === "true" ||
-          process.env.ENABLE_PRIVACY17_GRANULAR_GOALS_QA === "true") && valid) {
+          process.env.ENABLE_PRIVACY17_GRANULAR_GOALS_QA === "true" ||
+          process.env.ENABLE_PRIVACY17_GRANULAR_SUMMARIES_QA === "true") &&
+          valid) {
         const eligibility = await tx.get(db.doc(
             `privacy_17_patients/${pointer.patientUid}/affected/` +
             pointer.previousTherapyId,
@@ -168,6 +195,43 @@ async function managePrivacy17Continuity(request) {
         return eligibleGoal(row, uid, data.previousTherapyId,
             source.get("terapeutaId")) ?
           [{id: doc.id, title: row.title, version: row.version}] : [];
+      }), nextCursor: records.size > 50 ? records.docs[49].id : null,
+      cursorMissing};
+    }
+    if (data.action === "summaries") {
+      if (process.env.ENABLE_PRIVACY17_GRANULAR_SUMMARIES_QA !== "true" ||
+          !isId(data.previousTherapyId)) throw deny();
+      const [source, eligibility] = await tx.getAll(
+          db.doc(`terapias/${data.previousTherapyId}`),
+          db.doc(`privacy_17_patients/${uid}/affected/` +
+            data.previousTherapyId));
+      if (!eligibleOrigin(source.data(), therapy) ||
+          eligibility.get("status") !== "eligible_for_matching") throw deny();
+      let query = db.collection("citas").where("pacienteUid", "==", uid)
+          .where("terapiaId", "==", data.previousTherapyId)
+          .where("terapeutaId", "==", source.get("terapeutaId"))
+          .orderBy(FieldPath.documentId());
+      let cursorMissing = false;
+      if (data.cursor != null) {
+        if (!isId(data.cursor)) throw deny();
+        const cursor = await tx.get(db.collection("citas")
+            .doc(data.cursor));
+        const row = cursor.data();
+        if (!row) cursorMissing = true;
+        else {
+          if (row.pacienteUid !== uid ||
+              row.terapiaId !== data.previousTherapyId ||
+              row.terapeutaId !== source.get("terapeutaId")) throw deny();
+          query = query.startAfter(cursor);
+        }
+      }
+      const records = await tx.get(query.limit(51));
+      return {items: records.docs.slice(0, 50).flatMap((doc) => {
+        const row = doc.data();
+        return eligibleSummary(row, uid, data.previousTherapyId,
+            source.get("terapeutaId")) ?
+          [{id: doc.id, summary: row.sessionSummary,
+            version: row.version}] : [];
       }), nextCursor: records.size > 50 ? records.docs[49].id : null,
       cursorMissing};
     }
@@ -241,6 +305,12 @@ async function managePrivacy17Continuity(request) {
           goalSelections: valid && pointer?.goalSelectionVersion === 1 &&
             Array.isArray(pointer.goalSelections) ? pointer.goalSelections : [],
         } : {}),
+        ...(process.env.ENABLE_PRIVACY17_GRANULAR_SUMMARIES_QA === "true" ? {
+          granularSummaries: true,
+          summarySelections: valid && pointer?.summarySelectionVersion === 1 &&
+            Array.isArray(pointer.summarySelections) ?
+              pointer.summarySelections : [],
+        } : {}),
         previousTherapyId: valid ? pointer.previousTherapyId : "",
         revision: pointer?.revision || 0,
       };
@@ -296,6 +366,25 @@ async function managePrivacy17Continuity(request) {
           previous.get("terapeutaId")) ||
           doc.get("version") !== chosen[index].version)) throw deny();
     }
+    const granularSummaries =
+      process.env.ENABLE_PRIVACY17_GRANULAR_SUMMARIES_QA === "true";
+    if (granularSummaries && data.sections.includes("summaries")) {
+      const chosen = data.summarySelections;
+      if (!Array.isArray(chosen) || chosen.length > 50 ||
+          chosen.some((item) => !isId(item?.id) ||
+            !Number.isSafeInteger(item.version) || item.version < 1) ||
+          new Set(chosen.map((item) => item.id)).size !== chosen.length) {
+        throw new HttpsError(
+            "invalid-argument", "Selecciona resúmenes válidos.");
+      }
+      const refs = chosen.map(({id}) =>
+        db.collection("citas").doc(id));
+      const docs = refs.length ? await tx.getAll(...refs) : [];
+      if (docs.some((doc, index) => !eligibleSummary(
+          doc.data(), uid, data.previousTherapyId,
+          previous.get("terapeutaId")) ||
+          doc.get("version") !== chosen[index].version)) throw deny();
+    }
     const revision = (pointer?.revision || 0) + 1;
     const updatedAt = FieldValue.serverTimestamp();
     const next = {
@@ -305,6 +394,10 @@ async function managePrivacy17Continuity(request) {
       ...(granularGoals && data.sections.includes("goals") ?
         {goalSelectionVersion: 1, goalSelections: data.goalSelections.map(
             ({id, version}) => ({id, version}))} : {}),
+      ...(granularSummaries && data.sections.includes("summaries") ?
+        {summarySelectionVersion: 1,
+          summarySelections: data.summarySelections.map(
+              ({id, version}) => ({id, version}))} : {}),
       ...(granular && data.sections.includes("diary") ?
         {diarySelectionVersion: 1, diaryEntryIds: data.diaryEntryIds} : {}),
     };
