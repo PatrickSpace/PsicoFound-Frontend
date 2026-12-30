@@ -5,7 +5,7 @@
     <template v-if="mode === 'patient'">
       <p class="mb-3">Elige qué antecedentes podrá consultar este profesional. Puedes retirar el acceso en cualquier momento.</p>
       <v-select v-model="origin" :items="origins" item-title="name" item-value="id" label="Terapia anterior"
-        :disabled="working" @update:model-value="loadEntries" />
+        :disabled="working" @update:model-value="loadOrigin" />
       <v-checkbox v-for="[key, label] in Object.entries(labels)" :key="key"
         v-model="sections" :value="key" :label="label" :disabled="working || !origin" hide-details />
       <section v-if="granular && origin && sections.includes('diary')" aria-label="Fichas del diario">
@@ -17,15 +17,25 @@
         <v-btn v-if="pageCursors.length" :disabled="entriesLoading" @click="previousPage">Anterior</v-btn>
         <v-btn v-if="nextCursor" :disabled="entriesLoading" @click="nextPage">Siguiente</v-btn>
       </section>
+      <section v-if="granularGoals && origin && sections.includes('goals')" aria-label="Metas disponibles">
+        <p v-if="goalsLoading">Cargando metas…</p>
+        <p v-else-if="!goals.length">No hay metas disponibles en esta página.</p>
+        <v-checkbox v-for="item in goals" :key="item.id" :model-value="goalSelected(item.id)"
+          :label="item.title" :disabled="working || (selectedGoals.length >= 50 && !goalSelected(item.id))"
+          hide-details @update:model-value="toggleGoal(item, $event)" />
+        <p>{{ selectedGoals.length }} de 50 metas seleccionadas.</p>
+        <v-btn v-if="goalCursors.length" :disabled="goalsLoading" @click="previousGoals">Anterior</v-btn>
+        <v-btn v-if="nextGoalCursor" :disabled="goalsLoading" @click="nextGoals">Siguiente</v-btn>
+      </section>
       <p class="text-body-2 mt-3">Documentos del paciente: categoría no disponible. La aplicación aún no puede comprobar su titularidad y autorización para compartirlos.</p>
       <div class="d-flex flex-wrap ga-2 mt-3">
-        <v-btn variant="tonal" :disabled="!origin || entriesLoading" :loading="working" @click="confirm = true">Revisar permiso</v-btn>
+        <v-btn variant="tonal" :disabled="!origin || entriesLoading || goalsLoading" :loading="working" @click="confirm = true">Revisar permiso</v-btn>
         <v-btn v-if="saved.length" variant="text" :disabled="working" @click="revoke">Retirar acceso</v-btn>
       </div>
       <p v-if="notice" role="status" class="mt-2">{{ notice }}</p>
       <v-dialog v-model="confirm" max-width="480" :persistent="working">
         <v-card title="¿Guardar estos permisos?">
-          <v-card-text>{{ sections.length ? sections.map((section) => labels[section]).join(", ") + (granular && sections.includes("diary") ? ` · ${selectedEntries.length} fichas` : "") : "Se guardará el vínculo personal sin compartir antecedentes." }}</v-card-text>
+          <v-card-text>{{ sections.length ? sections.map((section) => labels[section]).join(", ") + (granular && sections.includes("diary") ? ` · ${selectedEntries.length} fichas` : "") + (granularGoals && sections.includes("goals") ? ` · ${selectedGoals.length} metas` : "") : "Se guardará el vínculo personal sin compartir antecedentes." }}</v-card-text>
           <v-card-actions>
             <v-btn :disabled="working" @click="confirm = false">Volver</v-btn>
             <v-btn :loading="working" color="secondary" @click="save(sections, origin)">Confirmar permisos</v-btn>
@@ -53,6 +63,50 @@ const props = defineProps({
 });
 const labels = { diary: "Diario emocional", goals: "Títulos de metas", summaries: "Resúmenes compartidos de sesión" };
 const granular = ref(false);
+const granularGoals = ref(false);
+const goals = ref([]);
+const selectedGoals = ref([]);
+const goalsLoading = ref(false);
+const nextGoalCursor = ref(null);
+const goalCursors = ref([]);
+const currentGoalCursor = ref(null);
+let goalsGeneration = 0;
+const goalSelected = (id) => selectedGoals.value.some((goal) => goal.id === id);
+function toggleGoal(item, checked) {
+  selectedGoals.value = selectedGoals.value.filter((goal) => goal.id !== item.id);
+  if (checked) selectedGoals.value.push({ id: item.id, version: item.version });
+}
+async function loadOrigin(value) {
+  selectedGoals.value = []; goalCursors.value = []; currentGoalCursor.value = null;
+  await Promise.all([loadEntries(value), fetchGoals(value, null)]);
+}
+async function fetchGoals(value, cursor) {
+  const generation = ++goalsGeneration;
+  goals.value = []; nextGoalCursor.value = null;
+  if (!granularGoals.value || !value) return;
+  goalsLoading.value = true;
+  try {
+    const result = await call("goals", { previousTherapyId: value, ...(cursor ? { cursor } : {}) });
+    if (generation !== goalsGeneration) return;
+    if (result.cursorMissing) {
+      selectedGoals.value = []; goalCursors.value = []; cursor = null;
+      notice.value = "Una meta cambió. Volvimos a la primera página; vuelve a elegir las metas.";
+    }
+    goals.value = result.items; nextGoalCursor.value = result.nextCursor; currentGoalCursor.value = cursor;
+  } catch {
+    if (generation === goalsGeneration) {
+      selectedGoals.value = []; goalCursors.value = []; currentGoalCursor.value = null;
+      error.value = "No pudimos consultar las metas. Vuelve a elegir la terapia.";
+    }
+  } finally { if (generation === goalsGeneration) goalsLoading.value = false; }
+}
+async function nextGoals() {
+  const next = nextGoalCursor.value; goalCursors.value.push(currentGoalCursor.value);
+  await fetchGoals(origin.value, next);
+}
+async function previousGoals() {
+  const cursor = goalCursors.value.pop(); await fetchGoals(origin.value, cursor);
+}
 const entries = ref([]);
 const selectedEntries = ref([]);
 const entriesLoading = ref(false);
@@ -82,12 +136,13 @@ onMounted(async () => {
     if (props.mode === "patient") {
       const result = await call("status");
       granular.value = result.granularDiary === true;
+      granularGoals.value = result.granularGoals === true;
       origins.value = result.options;
       origin.value = persistedOrigin.value = result.previousTherapyId;
       saved.value = result.sections;
-      sections.value = granular.value ? result.sections.filter((section) => section !== "diary") : [...result.sections];
+      sections.value = result.sections.filter((section) => !(granular.value && section === "diary") && !(granularGoals.value && section === "goals"));
       revision.value = result.revision;
-      if (granular.value && origin.value) await loadEntries(origin.value);
+      if (origin.value) await loadOrigin(origin.value);
     } else {
       shared.value = (await call("read")).sections;
     }
@@ -138,12 +193,14 @@ async function save(next, selectedOrigin) {
     const result = await call("save", {
       previousTherapyId: selectedOrigin, sections: next, revision: revision.value, confirm: true,
       ...(granular.value && next.includes("diary") ? { diaryEntryIds: selectedEntries.value } : {}),
+      ...(granularGoals.value && next.includes("goals") ? { goalSelections: selectedGoals.value } : {}),
     });
     saved.value = result.sections;
     sections.value = [...result.sections];
     persistedOrigin.value = origin.value = result.previousTherapyId;
     revision.value = result.revision;
     if (!next.includes("diary")) selectedEntries.value = [];
+    if (!next.includes("goals")) selectedGoals.value = [];
     notice.value = next.length ? "Permisos guardados." : "El nuevo profesional no tiene acceso al antecedente.";
     error.value = "";
   } catch {
