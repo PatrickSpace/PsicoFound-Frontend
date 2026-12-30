@@ -1,78 +1,48 @@
-# OpenAI en el diario emocional
+# OpenAI en el diario emocional de QA
 
-El candidato conecta el transporte inyectado de QA al handler
-`manageAiDraft28` y al libro existente. La bandera local
-`ENABLE_AI_OPENAI_TRANSPORT_28_QA` exige un transporte explícito. El callable
-desplegable carece de ese transporte y no tiene acceso al secreto.
-`ENABLE_AI_REAL_PROVIDER_28` sigue siendo una condición de bloqueo.
+El callable `manageAiDraft28` declara el secreto existente `OPENAI_API_KEY`.
+Con `ENABLE_AI_OPENAI_TRANSPORT_28_QA` apagada usa el flujo de QA anterior
+sin consultar el secreto. Cuando está encendida, el handler requiere la
+política de tarifa en `OPENAI_DIARY_TARIFF_28_QA_JSON` y lee el secreto solo
+cuando el contexto autorizado y la reserva permiten enviar la solicitud.
+La función sigue restringida a emuladores demo. `ENABLE_AI_REAL_PROVIDER_28`
+permanece bloqueada. Verificar el acceso efectivo al secreto forma parte de
+una activación futura y no se comprobó en este bloque.
 
-El handler utiliza las comprobaciones existentes de titularidad, consentimiento
-y estado de terapia. Reserva y reclama el coste máximo antes de enviar el
-mensaje del turno. El transporte recibe el mensaje y una instrucción fija,
-sin el historial ni el resto del contexto. La respuesta se vincula al recibo
-y el uso efectivo se concilia con la tarifa de la reserva. La transacción
-revalida la autorización antes de guardar. Una respuesta descartada con uso
-conocido se registra como coste observado, sin débito al paciente. Un fallo
-de transporte o de evidencia mantiene la reserva y la recuperación cambia
-el estado a `billing_unknown`. Un reintento del mismo turno no reenvía la
-solicitud. El circuito de crisis utiliza su respuesta fija y su propia reserva.
+El transporte acepta únicamente los endpoints fijos `responses` y
+`responses/input_tokens` de `api.openai.com`. Usa `fetch` del runtime,
+`Authorization` desde el getter del secreto, timeout, `redirect:error` y
+ningún reintento. El mensaje del turno y la instrucción fija no incluyen
+el historial de otras terapias. La solicitud de generación utiliza
+`store:false`, salida máxima 96 y razonamiento `low`. El coste de conteo debe
+estar explícitamente aprobado en la política, incluyendo si su importe es
+cero. Los valores de las pruebas son exclusivamente sintéticos.
 
-Las pruebas usan un modelo, tarifa, moneda e impuestos ficticios. Para abrir
-el tráfico real hacen falta un catálogo de confianza con modelo exacto,
-tarifas verificadas y vigentes, FX e impuestos aplicables, y verificar una
-cota de entrada del proveedor. La estimación de entrada de QA consiste en
-bytes del cuerpo más un margen y no acredita esa cota real. También queda
-pendiente conectar la resolución de facturas inciertas a evidencia operativa,
-aprobar el alcance clínico y de privacidad y verificar que el secreto por
-nombre `OPENAI_API_KEY` pueda vincularse a esa función. No se necesita
-transferir su valor. El coste real de un smoke depende de esos parámetros.
+La reserva de QA cubre hasta 2000 tokens de entrada y 96 de salida más el
+coste de conteo configurado. El contador y la generación reciben el mismo
+modelo, instrucciones e input. La autorización se revisa de nuevo entre ambas
+solicitudes y antes de guardar. Un fallo posterior al envío conserva la reserva
+para conciliación. El circuito de crisis mantiene la respuesta fija y reserva
+separada. No se enviaron datos al proveedor real.
 
-La prueba enfocada está en `tests/ai-draft-28.integration.test.mjs`, caso
-`OpenAI QA joins authorized draft, ceiling and observed usage`. Crear y
-consultar el borrador pasa por el callable HTTP. Para inyectar el transporte,
-el paso de envío invoca el mismo handler dentro del proceso de pruebas con
-identidad verificada por Auth emulado. Usar emuladores propios del proyecto
-`demo-lurems-followup`. Las pruebas de esta suite preparan y reinician datos
-sintéticos en su instancia.
+La prueba `tests/ai-openai-http-28.integration.test.mjs` ejercita el callable
+HTTP con Auth, Firestore y Functions emulados. Una sustitución local de `fetch`
+valida las dos URLs, el bearer ficticio, el timeout, redirects y el cuerpo.
+Las pruebas unitarias verifican que la bandera apagada y una clave vacía no
+invocan la red. La suite prepara datos sintéticos en su propia instancia.
 
-## Límite de entrada y estimación de prueba
+Antes de activar cualquier uso real siguen pendientes un catálogo confiable y
+vigente de modelo, tarifa, FX, impuestos y coste del conteo, la conciliación
+operativa de facturas inciertas y la revisión clínica y de privacidad. La
+estimación de preflight usa una cota configurada de 2000 tokens. Falta probar
+que el coste del conteo y cualquier variación del proveedor quedan cubiertos
+por esa reserva y verificar el acceso del runtime al secreto existente.
 
-El transporte QA rechaza texto vacío, más de 1200 unidades UTF-16 o un
-cuerpo serializado cuya estimación con margen supere 2000. Incluye en el
-cuerpo el modelo, la instrucción y el texto actual, con `store:false`,
-sin herramientas, streaming ni reintentos. El máximo de salida es 96 y la
-respuesta debe contener un total de uso coherente. El margen de 256 sobre
-los bytes del JSON sigue siendo una hipótesis de QA, no una cota demostrada
-para el tokenizador y el sobre interno del proveedor. La bandera real debe
-permanecer bloqueada hasta obtener una cota verificable.
-
-El transporte requiere un `fetch` inyectado y no añade Authorization.
-Aunque la URL es la del endpoint Responses, no existe aún un transporte HTTP
-autenticado conectado al callable ni una declaración del secreto en esa
-función. Conectar `OPENAI_API_KEY` exige completar primero la cota de entrada,
-la política de tarifa administrada en servidor y la conciliación operativa.
-No se ha probado la disponibilidad de un modelo real en la cuenta.
-
-Con las tarifas Standard aportadas para Sol, un máximo de 2000 tokens de
-entrada y 300 de salida daría USD 0,007. Usando los supuestos FX 4 PEN/USD e
-impuesto 18 %, el cálculo asciende a S/0,03304, redondeable a S/0,04. Es una
-estimación condicionada a la compatibilidad del endpoint y del modelo, sin
-incluir Firebase ni otros cargos. No se ejecutó ninguna llamada real.
-
-## Conteo previo en QA
-
-El candidato reserva para hasta 2000 tokens de entrada y 96 de salida más
-un coste fijo de conteo expresamente configurado. Requiere que ese coste esté
-aprobado y tenga referencia. Después llama al contador inyectado, rechaza
-valores inválidos o mayores de 2000 y vuelve a validar el contexto y el
-consentimiento antes de solicitar la generación. Las dos solicitudes envían
-el mismo modelo, instrucciones e input. La generación incluye razonamiento
-`low`, `store:false` y deshabilita redirects. Si falla o se revoca después de
-iniciar el conteo, la reserva queda pendiente de conciliación.
-
-La política de coste fijo es una representación de QA y no establece que el
-conteo sea gratuito. Falta verificar su facturación real y registrar evidencia
-operativa del coste cuando haya un resultado de conteo sin generación. El
-transporte continúa inyectado sin cabecera de autenticación y el callable no
-vincula el secreto. La configuración QA no constituye un catálogo confiable
-de producción. No se ha verificado contra la API real ni mediante navegador.
+Para ejecutar la prueba HTTP en un emulador propio, iniciar Functions con
+`NODE_OPTIONS=--require=<ruta-absoluta>/tests/helpers/openai28-fake-fetch.cjs`,
+`OPENAI_API_KEY=synthetic-key` y una política sintética explícita, además de
+las banderas QA del diario y Lumis. El mock intercepta exclusivamente los dos
+endpoints de OpenAI y rechaza otros hosts de OpenAI. La prueba se ejecutó con
+Auth 9099, Firestore 8080, Functions 5001 y proyecto `demo-lurems-followup`.
+No ejecutar el fixture contra una instancia compartida, ya que reinicia la
+base de su proyecto demo.

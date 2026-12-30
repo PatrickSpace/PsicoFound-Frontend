@@ -218,9 +218,12 @@ const {
 exports.manageCrisisAlertConsent28 = onCall(
     {localGate: localCrisisAlerts28Enabled, verifiedEmailRequired: true}, manageCrisisAlertConsent28,
 );
-const {localAiDraft28Enabled, manageAiDraft28} = require("./src/therapy/aiDraft28");
+const {localAiDraft28Enabled} = require("./src/therapy/aiDraft28");
+const {createDiaryHandler} = require("./src/therapy/aiOpenAiHttp28Qa");
+const diaryHandler28 = createDiaryHandler({getSecret: () => OPENAI_API_KEY.value()});
 exports.manageAiDraft28 = onCall(
-    {localGate: localAiDraft28Enabled, verifiedEmailRequired: true}, manageAiDraft28,
+    {localGate: localAiDraft28Enabled, verifiedEmailRequired: true,
+      secrets: [OPENAI_API_KEY]}, diaryHandler28,
 );
 const {localAiSummary28Enabled, manageAiSummary28} = require("./src/therapy/aiSummary28");
 exports.manageAiSummary28 = onCall(
