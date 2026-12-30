@@ -50,9 +50,18 @@ base de su proyecto demo.
 ## Entrada definitiva preparada
 
 `manageEmotionalDiaryAi` declara el secreto existente y usa la bandera
-`ENABLE_EMOTIONAL_DIARY_AI`, apagada por defecto. Actualmente devuelve un
-error cerrado tanto apagada como encendida, porque el libro, la autorización
-y la reconciliación reales aún no están conectados. No dirige tráfico al
-callable de QA. La prueba emulada verifica que la bandera apagada rechaza la
+`ENABLE_EMOTIONAL_DIARY_AI`, apagada por defecto. Fuera de los emuladores
+demo devuelve un error cerrado incluso encendida,
+porque el libro, la autorización y la reconciliación reales aún no están
+conectados. En demo delega en el núcleo QA, sin invocar el callable QA.
+La prueba emulada verifica que la bandera apagada rechaza la
 entrada sin crear un borrador ni una operación de Lumis, y que el flujo QA
 previo conserva su comportamiento simulado.
+
+La entrada definitiva puede delegar en el núcleo de QA exclusivamente con
+emuladores demo, bandera propia ON, libro y proveedor sintético de QA activos.
+Rechaza expresamente el transporte OpenAI y el proveedor real: no lee claves ni
+hace llamadas de proveedor. Reutiliza las colecciones `therapy_ai_drafts_qa`,
+`therapy_lumis_qa` y `lumis_usage_qa`, que no constituyen un libro productivo.
+Sin un almacén, conciliación, tarifa y controles de privacidad productivos
+aprobados, la ruta de producción permanece cerrada incluso con su bandera ON.
