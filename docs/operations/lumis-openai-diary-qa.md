@@ -46,3 +46,13 @@ endpoints de OpenAI y rechaza otros hosts de OpenAI. La prueba se ejecutó con
 Auth 9099, Firestore 8080, Functions 5001 y proyecto `demo-lurems-followup`.
 No ejecutar el fixture contra una instancia compartida, ya que reinicia la
 base de su proyecto demo.
+
+## Entrada definitiva preparada
+
+`manageEmotionalDiaryAi` declara el secreto existente y usa la bandera
+`ENABLE_EMOTIONAL_DIARY_AI`, apagada por defecto. Actualmente devuelve un
+error cerrado tanto apagada como encendida, porque el libro, la autorización
+y la reconciliación reales aún no están conectados. No dirige tráfico al
+callable de QA. La prueba emulada verifica que la bandera apagada rechaza la
+entrada sin crear un borrador ni una operación de Lumis, y que el flujo QA
+previo conserva su comportamiento simulado.
