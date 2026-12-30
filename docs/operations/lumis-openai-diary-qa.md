@@ -34,3 +34,27 @@ el paso de envío invoca el mismo handler dentro del proceso de pruebas con
 identidad verificada por Auth emulado. Usar emuladores propios del proyecto
 `demo-lurems-followup`. Las pruebas de esta suite preparan y reinician datos
 sintéticos en su instancia.
+
+## Límite de entrada y estimación de prueba
+
+El transporte QA rechaza texto vacío, más de 1200 unidades UTF-16 o un
+cuerpo serializado cuya estimación con margen supere 2000. Incluye en el
+cuerpo el modelo, la instrucción y el texto actual, con `store:false`,
+sin herramientas, streaming ni reintentos. El máximo de salida es 96 y la
+respuesta debe contener un total de uso coherente. El margen de 256 sobre
+los bytes del JSON sigue siendo una hipótesis de QA, no una cota demostrada
+para el tokenizador y el sobre interno del proveedor. La bandera real debe
+permanecer bloqueada hasta obtener una cota verificable.
+
+El transporte requiere un `fetch` inyectado y no añade Authorization.
+Aunque la URL es la del endpoint Responses, no existe aún un transporte HTTP
+autenticado conectado al callable ni una declaración del secreto en esa
+función. Conectar `OPENAI_API_KEY` exige completar primero la cota de entrada,
+la política de tarifa administrada en servidor y la conciliación operativa.
+No se ha probado la disponibilidad de un modelo real en la cuenta.
+
+Con las tarifas Standard aportadas para Sol, un máximo de 2000 tokens de
+entrada y 300 de salida daría USD 0,007. Usando los supuestos FX 4 PEN/USD e
+impuesto 18 %, el cálculo asciende a S/0,03304, redondeable a S/0,04. Es una
+estimación condicionada a la compatibilidad del endpoint y del modelo, sin
+incluir Firebase ni otros cargos. No se ejecutó ninguna llamada real.

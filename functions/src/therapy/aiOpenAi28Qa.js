@@ -11,6 +11,10 @@ function prepareOpenAi28Qa(config, prompt) {
       typeof config?.fetch !== "function") {
     throw new Error("Transporte OpenAI QA no disponible.");
   }
+  if (typeof prompt !== "string" || !prompt.trim() ||
+      prompt.length > 1200) {
+    throw new TypeError("Entrada de QA inválida.");
+  }
   const validated = validateTariff(config.policy);
   const keys = ["status", "provider", "version", "model", "allowedModels",
     "source", "fxSource", "taxReference", "validFromMs", "validUntilMs",
@@ -24,6 +28,9 @@ function prepareOpenAi28Qa(config, prompt) {
     max_output_tokens: 96, truncation: "disabled", store: false};
   const limits = {inputTokens: Buffer.byteLength(JSON.stringify(body)) + 256,
     maxOutputTokens: body.max_output_tokens};
+  if (limits.inputTokens > 2000) {
+    throw new RangeError("La entrada supera el límite de QA.");
+  }
   quoteCeiling(policy, limits, Date.now());
   return {policy, limits, async send(onDispatch) {
     const signal = AbortSignal.timeout(5000);
@@ -39,8 +46,10 @@ function prepareOpenAi28Qa(config, prompt) {
       cachedInput: usage?.input_tokens_details?.cached_tokens,
       output: usage?.output_tokens,
       reasoning: usage?.output_tokens_details?.reasoning_tokens};
-    const valid = Object.values(counts).every(
-        (n) => Number.isSafeInteger(n) && n >= 0);
+    const valid = Number.isSafeInteger(usage?.total_tokens) &&
+      usage.total_tokens === counts.input + counts.output &&
+      Object.values(counts).every(
+          (n) => Number.isSafeInteger(n) && n >= 0);
     if (!valid || result.model !== policy.model ||
         counts.cachedInput > counts.input || counts.reasoning > counts.output ||
         result.usage.input_tokens_details.cache_write_tokens > 0 ||

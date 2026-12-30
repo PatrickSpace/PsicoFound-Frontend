@@ -934,7 +934,7 @@ test("OpenAI QA joins authorized draft, ceiling and observed usage", {
     if (fail) return {ok:false};
     return {ok:true, async json() {
       return {id:"resp_synthetic", status:"completed", model:policy.model,
-        usage:{input_tokens:40, output_tokens:10, input_tokens_details:{cached_tokens:5},
+        usage:{input_tokens:40, output_tokens:10, total_tokens:50, input_tokens_details:{cached_tokens:5},
           output_tokens_details:{reasoning_tokens:2}},
         output:[{type:"message", role:"assistant",
           content:[{type:"output_text", text:"Gracias por registrar cómo te sientes."}]}]};
