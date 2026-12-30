@@ -20,13 +20,13 @@ function unavailable() {
       {reason: "lumis_no_grant"});
 }
 
-async function claimDraftLumis28QA(app, uid, data, fixtureReply) {
+async function claimDraftLumis28QA(app, uid, data, fixtureReply, openAi) {
   if (!localLumisEnabled() ||
       app.options.projectId !== process.env.GCLOUD_PROJECT) throw unavailable();
   const {therapyId, draftId, version} = data;
   const crisis = typeof fixtureReply === "string";
-  const outputLimit = crisis ?
-    Buffer.byteLength(fixtureReply) : maxOutputTokens;
+  const outputLimit = openAi?.limits.maxOutputTokens ?? (crisis ?
+    Buffer.byteLength(fixtureReply) : maxOutputTokens);
   const operationId = createHash("sha256").update(JSON.stringify([
     "draft-lumis-28-v1", uid, therapyId, draftId, version,
     crisis ? "crisis" : data.operationId,
@@ -44,10 +44,12 @@ async function claimDraftLumis28QA(app, uid, data, fixtureReply) {
 
   // Synthetic units only: a cached prefix, four context-presence flags,
   // and bytes of the prompt. The local adapter has a bounded response.
-  const inputTokens = cachedPrefix + 4 + Buffer.byteLength(data.text);
+  const inputTokens = openAi?.limits.inputTokens ??
+    (cachedPrefix + 4 + Buffer.byteLength(data.text));
   const estimate = {input: inputTokens, cachedInput: 0,
     output: outputLimit, reasoning: outputLimit};
-  const reserved = await reserveLumisUsage(app, scope, estimate);
+  const reserved = await reserveLumisUsage(
+      app, scope, estimate, Date.now(), openAi?.policy);
   if (reserved.status === "insufficient") {
     throw new HttpsError("resource-exhausted",
         "No quedan suficientes Lumis en esta terapia.",
@@ -55,14 +57,15 @@ async function claimDraftLumis28QA(app, uid, data, fixtureReply) {
   }
   if (reserved.status === "unavailable") throw unavailable();
   if (!reserved.created) return null;
+  const adapter = openAi ? "openai-28-qa" : provider;
   const claim = await claimLumisUsage(app, scope, {
-    provider, inputTokens, maxOutputTokens: outputLimit,
+    provider: adapter, inputTokens, maxOutputTokens: outputLimit,
   });
   if (!claim.claimed) throw unavailable();
 
   let usage;
   let uncertain = false;
-  const evidence = {provider, operationId, receiptId: operationId};
+  const evidence = {provider: adapter, operationId, receiptId: operationId};
   const settlement = () => usage ? {outcome: "completed", usage, evidence} :
     {outcome: "failed", evidence};
 
@@ -72,7 +75,8 @@ async function claimDraftLumis28QA(app, uid, data, fixtureReply) {
     dispatched() {
       uncertain = true;
     },
-    recordUsage(value) {
+    recordUsage(value, receiptId) {
+      if (receiptId) evidence.receiptId = receiptId;
       usage = value;
       uncertain = false;
     },

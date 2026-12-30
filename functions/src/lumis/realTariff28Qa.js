@@ -41,13 +41,29 @@ function quoteCeiling(policy, limits, nowMs) {
   const usdNanos = BigInt(limits.inputTokens) * BigInt(Math.max(
       policy.inputNanoUsd, policy.cachedInputNanoUsd)) +
     BigInt(limits.maxOutputTokens) * BigInt(policy.outputNanoUsd);
-  const numerator = usdNanos * BigInt(policy.fxMicroPenPerUsd) *
-    (MILLION + BigInt(policy.taxPpm));
-  const denominator = NANO * MILLION;
-  const penMicros = (numerator + denominator - 1n) / denominator;
+  const penMicros = convert(policy, usdNanos);
   if (penMicros > MAX_PEN_MICROS) {
     throw new RangeError("La reserva supera el presupuesto de la sesión.");
   }
   return Number(penMicros);
 }
-module.exports = {validateTariff, quoteCeiling};
+function convert(policy, usdNanos) {
+  const numerator = usdNanos * BigInt(policy.fxMicroPenPerUsd) *
+    (MILLION + BigInt(policy.taxPpm));
+  const denominator = NANO * MILLION;
+  const penMicros = (numerator + denominator - 1n) / denominator;
+  if (penMicros > BigInt(Number.MAX_SAFE_INTEGER)) throw new RangeError();
+  return penMicros;
+}
+
+function actualCost(policy, usage) {
+  const {usageCost, SYNTHETIC_TARIFF_V1} = require("./usageCost");
+  const {usage: clean} = usageCost(usage, SYNTHETIC_TARIFF_V1);
+  const nanos = BigInt(clean.input - clean.cachedInput) *
+    BigInt(policy.inputNanoUsd) + BigInt(clean.cachedInput) *
+    BigInt(policy.cachedInputNanoUsd) + BigInt(clean.output) *
+    BigInt(policy.outputNanoUsd);
+  return {usage: clean, micros: Number(convert(policy, nanos))};
+}
+
+module.exports = {validateTariff, quoteCeiling, actualCost};

@@ -11,6 +11,8 @@ const CRISIS_BUDGET = {
   ...SESSION_BUDGET_V1, lumis: 50, budgetMicros: 1_000_000,
 };
 const FIXTURE = "fixture-v1";
+const OPENAI_QA = "openai-28-qa";
+const {quoteCeiling, actualCost} = require("./realTariff28Qa");
 const CLAIM_WINDOW_MS = 120_000;
 const EVIDENCE_WINDOW_MS = 300_000;
 const PENDING = ["reserved", "in_flight", "billing_unknown"];
@@ -117,11 +119,21 @@ function operationResult(operation) {
 }
 
 // Internal only. The trusted caller binds an operation to the grant it saw.
-async function reserveLumisUsage(app, scope, estimate, nowMs = Date.now()) {
+async function reserveLumisUsage(app, scope, estimate, nowMs = Date.now(),
+    openAiPolicy) {
   const recoveryAtMs = clockValue(nowMs) + CLAIM_WINDOW_MS;
   const refs = operationRefs(app, scope);
   const tariff = SYNTHETIC_TARIFF_V1;
   const cost = usageCost(estimate, tariff);
+  if (openAiPolicy) {
+    if (refs.crisis ||
+        process.env.ENABLE_AI_OPENAI_TRANSPORT_28_QA !== "true") {
+      throw new Error("OpenAI QA unavailable.");
+    }
+    cost.micros = quoteCeiling(openAiPolicy, {
+      inputTokens: estimate.input, maxOutputTokens: estimate.output,
+    }, nowMs);
+  }
   if (cost.micros === 0) throw new TypeError("Lumis reserve must be positive.");
 
   return refs.db.runTransaction(async (tx) => {
@@ -176,6 +188,7 @@ async function reserveLumisUsage(app, scope, estimate, nowMs = Date.now()) {
       budgetVersion: configuration.version,
       privacyRevision: privacyRevision(profile),
       tariff,
+      ...(openAiPolicy ? {openAiPolicy} : {}),
       estimate: cost.usage,
       status: "reserved",
       [recoveryField(refs.crisis)]: recoveryAtMs,
@@ -222,7 +235,7 @@ function releaseHold(tx, ref, balance, operation, chargedMicros) {
 async function claimLumisUsage(app, scope, plan, nowMs = Date.now()) {
   const refs = operationRefs(app, scope);
   clockValue(nowMs);
-  if (plan?.provider !== FIXTURE) {
+  if (![FIXTURE, OPENAI_QA].includes(plan?.provider)) {
     throw new Error("No enforceable Lumis limit for this adapter.");
   }
   const {inputTokens, maxOutputTokens} = plan;
@@ -251,7 +264,13 @@ async function claimLumisUsage(app, scope, plan, nowMs = Date.now()) {
       return {status: "unavailable", claimed: false};
     }
     const tariff = operation.tariff;
-    const maximum = usageCost(ceiling, {
+    const expectedProvider = operation.openAiPolicy ? OPENAI_QA : FIXTURE;
+    if (plan.provider !== expectedProvider) {
+      throw new Error("Mismatched Lumis provider.");
+    }
+    const maximum = operation.openAiPolicy ? quoteCeiling(
+        operation.openAiPolicy, plan, nowMs,
+    ) : usageCost(ceiling, {
       ...tariff,
       input: Math.max(tariff.input, tariff.cachedInput),
       output: Math.max(tariff.output, tariff.reasoning),
@@ -264,7 +283,8 @@ async function claimLumisUsage(app, scope, plan, nowMs = Date.now()) {
         {status: "in_flight"}, nowMs);
     tx.update(refs.operation, {
       status: "in_flight",
-      limit: {provider: FIXTURE, inputTokens, maxOutputTokens, maximum},
+      limit: {provider: expectedProvider, inputTokens, maxOutputTokens,
+        maximum},
       claimedAt: FieldValue.serverTimestamp(),
       [recoveryField(refs.crisis)]: nowMs + EVIDENCE_WINDOW_MS,
     });
@@ -348,7 +368,8 @@ async function settleLumisUsageInTransaction(app, tx, scope,
   const evidenceRequired = Boolean(operation.limit) ||
     operation.status === "billing_unknown" || !deadline &&
     operation.status === "reserved";
-  const receipt = evidence && evidence.provider === FIXTURE &&
+  const expectedProvider = operation.openAiPolicy ? OPENAI_QA : FIXTURE;
+  const receipt = evidence && evidence.provider === expectedProvider &&
     evidence.operationId === scope.operationId &&
     validId(evidence.receiptId) ?
     evidence.receiptId : null;
@@ -362,7 +383,8 @@ async function settleLumisUsageInTransaction(app, tx, scope,
     throw new Error("Lumis execution was not claimed.");
   }
   const actual = outcome === "failed" ? {usage: null, micros: 0} :
-    usageCost(usage, operation.tariff);
+    operation.openAiPolicy ? actualCost(operation.openAiPolicy, usage) :
+      usageCost(usage, operation.tariff);
   if (operation.status === "expired") return operationResult(operation);
   if (!PENDING.includes(operation.status)) {
     if (operation.outcome !== outcome ||

@@ -909,3 +909,85 @@ test("provider contract fences unverified and revoked results with synthetic bil
     await adminApps.deleteApp(app);
   }
 });
+
+test("OpenAI QA joins authorized draft, ceiling and observed usage", {
+  skip: !enabled || process.env.ENABLE_AI_OPENAI_TRANSPORT_28_QA !== "true",
+}, async () => {
+  const app = await seedPrivacy17({currentShared: false});
+  const db = adminFirestore.getFirestore(app);
+  const {auth} = await credentials(app, "B");
+  let calls = 0;
+  let fail = false;
+  const policy = {status:"approved", provider:"openai", version:"synthetic-v1",
+    model:"synthetic-model", allowedModels:["synthetic-model"],
+    source:"https://example.test/rates", fxSource:"synthetic", taxReference:"synthetic",
+    validFromMs:Date.now()-1000, validUntilMs:Date.now()+120000,
+    fxMicroPenPerUsd:4_000_000, taxPpm:180_000, inputNanoUsd:100,
+    cachedInputNanoUsd:10, outputNanoUsd:500};
+  const adapter = {policy, async fetch(_endpoint, request) {
+    calls++;
+    const body = JSON.parse(request.body);
+    assert.equal(body.store, false);
+    assert.equal(body.max_output_tokens, 96);
+    assert.equal(body.model, policy.model);
+    assert.equal("Authorization" in request.headers, false);
+    if (fail) return {ok:false};
+    return {ok:true, async json() {
+      return {id:"resp_synthetic", status:"completed", model:policy.model,
+        usage:{input_tokens:40, output_tokens:10, input_tokens_details:{cached_tokens:5},
+          output_tokens_details:{reasoning_tokens:2}},
+        output:[{type:"message", role:"assistant",
+          content:[{type:"output_text", text:"Gracias por registrar cómo te sientes."}]}]};
+    }};
+  }};
+  const invoke = (turn, transport = adapter) => manageAiDraft28({auth,
+    data:{...turn, action:"append", therapyId}}, app, {openAiTransport:transport});
+  try {
+    await deny(invoke(content("nonexistent-draft", 0, "openai-denied-001")));
+    await consent("grant", 0);
+    const row = await open("openai-start-001");
+    const first = content(row.draftId, 0, "openai-turn-001", "Hoy me sentí tranquilo.");
+    await assert.rejects(invoke(first), {code:"failed-precondition"});
+    assert.equal(calls, 0);
+    const balance = await grantSession(app, therapyId, "openai-session");
+    await assert.rejects(invoke(first, {...adapter, policy:{...policy, source:""}}));
+    assert.equal((await db.collection("lumis_usage_qa").get()).size, 0);
+    await balance.update({remainingBudgetMicros:1});
+    await assert.rejects(invoke(first), {code:"resource-exhausted"});
+    assert.equal(calls, 0);
+    await balance.update({remainingBudgetMicros:2_000_000});
+    const results = await Promise.all([invoke(first), invoke(first)]);
+    assert.equal(calls, 1);
+    assert.ok(results.some((result) => result.state === "saved"));
+    assert.equal((await invoke(first)).state, "saved");
+    assert.equal(calls, 1);
+    const [settled] = (await db.collection("lumis_usage_qa").get()).docs;
+    assert.equal(settled.get("actualMicros"), 41);
+    assert.equal(settled.get("chargedMicros"), 41);
+    assert.equal(settled.get("receipt"), "resp_synthetic");
+    assert.equal((await balance.get()).get("remainingBudgetMicros"),1_999_959);
+    fail = true;
+    const second = content(row.draftId, 1, "openai-turn-002");
+    assert.deepEqual(await invoke(second), {state:"discarded"});
+    assert.deepEqual(await invoke(second), {state:"discarded"});
+    assert.equal(calls, 2);
+    const waiting = (await db.collection("lumis_usage_qa").get()).docs
+      .find((doc) => doc.get("status") === "in_flight");
+    assert.ok(waiting.get("heldMicros") > 0);
+    await recoverDueLumisUsage(app, waiting.get("recoveryAtMs"));
+    assert.equal((await waiting.ref.get()).get("status"), "billing_unknown");
+    assert.ok((await balance.get()).get("heldBudgetMicros") > 0);
+    const noUsage = {...adapter, async fetch() {
+      calls++;
+      return {ok:true, json:async () => ({model:policy.model, id:"resp_missing"})};
+    }};
+    assert.deepEqual(await invoke(content(row.draftId, 1, "openai-turn-003"), noUsage),
+        {state:"discarded"});
+    assert.equal((await balance.get()).get("remainingBudgetMicros"),1_999_959);
+    const support = await draft("append", content(row.draftId, 1, "openai-crisis-001", crisisText));
+    assert.ok(["saved","support"].includes(support.state));
+    assert.equal(calls, 3);
+    assert.equal((await db.doc(`therapy_lumis_qa/${therapyId}/crisis/${row.draftId}`).get())
+        .get("configuration.lumis"), 50);
+  } finally {await adminApps.deleteApp(app);}
+});

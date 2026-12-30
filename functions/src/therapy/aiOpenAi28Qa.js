@@ -1,0 +1,63 @@
+const {quoteCeiling, validateTariff} = require("../lumis/realTariff28Qa");
+
+const endpoint = "https://api.openai.com/v1/responses";
+const instructions = "Ofrece una reflexión breve y empática en español. " +
+  "No diagnostiques, prescribas ni indiques tratamientos. " +
+  "Invita a hablar con una persona de confianza o un profesional.";
+
+function prepareOpenAi28Qa(config, prompt) {
+  if (process.env.ENABLE_AI_OPENAI_TRANSPORT_28_QA !== "true" ||
+      process.env.FUNCTIONS_EMULATOR !== "true" ||
+      typeof config?.fetch !== "function") {
+    throw new Error("Transporte OpenAI QA no disponible.");
+  }
+  const validated = validateTariff(config.policy);
+  const keys = ["status", "provider", "version", "model", "allowedModels",
+    "source", "fxSource", "taxReference", "validFromMs", "validUntilMs",
+    "fxMicroPenPerUsd", "taxPpm", "inputNanoUsd", "cachedInputNanoUsd",
+    "outputNanoUsd"];
+  const policy = structuredClone(Object.fromEntries(keys.map(
+      (key) => [key, validated[key]],
+  )));
+  // QA envelope margin. Production requires a verified tokenizer and limit.
+  const body = {model: policy.model, instructions, input: prompt,
+    max_output_tokens: 96, truncation: "disabled", store: false};
+  const limits = {inputTokens: Buffer.byteLength(JSON.stringify(body)) + 256,
+    maxOutputTokens: body.max_output_tokens};
+  quoteCeiling(policy, limits, Date.now());
+  return {policy, limits, async send(onDispatch) {
+    const signal = AbortSignal.timeout(5000);
+    onDispatch();
+    const response = await config.fetch(endpoint, {
+      method: "POST", signal, headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(body),
+    });
+    if (!response.ok) throw new Error("Resultado de facturación desconocido.");
+    const result = await response.json();
+    const usage = result?.usage;
+    const counts = {input: usage?.input_tokens,
+      cachedInput: usage?.input_tokens_details?.cached_tokens,
+      output: usage?.output_tokens,
+      reasoning: usage?.output_tokens_details?.reasoning_tokens};
+    const valid = Object.values(counts).every(
+        (n) => Number.isSafeInteger(n) && n >= 0);
+    if (!valid || result.model !== policy.model ||
+        counts.cachedInput > counts.input || counts.reasoning > counts.output ||
+        result.usage.input_tokens_details.cache_write_tokens > 0 ||
+        !/^resp_[A-Za-z0-9_-]{1,120}$/.test(result.id || "")) {
+      throw new Error("Uso de OpenAI no conciliable.");
+    }
+    const answer = (Array.isArray(result.output) ? result.output : [])
+        .filter((item) => item.type === "message" && item.role === "assistant")
+        .flatMap((item) => Array.isArray(item.content) ? item.content : [])
+        .filter((part) => part.type === "output_text" &&
+          typeof part.text === "string")
+        .map((part) => part.text).join("").trim();
+    const usable = result.status === "completed" && answer.length <= 1500 &&
+      counts.input <= limits.inputTokens &&
+      counts.output <= limits.maxOutputTokens;
+    return {answer: usable ? answer : "", usage: counts, receiptId: result.id};
+  }};
+}
+
+module.exports = {prepareOpenAi28Qa};

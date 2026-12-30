@@ -12,6 +12,7 @@ const {prepareCrisisNotification28QA} = require("../notifications/inbox30");
 const {readCrisisAlertRevision28} = require("./crisisAlertConsent28");
 const {getCrisisResult} = require("../safety/suicideRisk");
 const {localCrisisLumisEnabled} = require("../lumis/usageLedger");
+const {prepareOpenAi28Qa} = require("./aiOpenAi28Qa");
 const {claimDraftLumis28QA, readDraftLumis28QA} = require("./aiDraftLumis28");
 const {enabled: providerContractEnabled} = require("./aiProviderContract28");
 const {draftRef, archiveDraft} = require("./aiDraftStorage28");
@@ -158,8 +159,12 @@ async function checkTurn(access, data, support = false) {
 }
 
 async function appendTurn(app, request, data,
-    {waitForResponse, beforeFixture, providerTransport, providerTimeoutMs}) {
-  const support = process.env.ENABLE_AI_DRAFT_CRISIS_28_QA === "true" &&
+    {waitForResponse, beforeFixture, providerTransport, providerTimeoutMs,
+      openAiTransport}) {
+  const openAiEnabled =
+    process.env.ENABLE_AI_OPENAI_TRANSPORT_28_QA === "true";
+  const support = (openAiEnabled ||
+    process.env.ENABLE_AI_DRAFT_CRISIS_28_QA === "true") &&
     Boolean(getCrisisResult(data.text));
   const preflight = await withAiContextAuthority28QA(
       app, request, data.therapyId, async (access) => {
@@ -194,8 +199,10 @@ async function appendTurn(app, request, data,
       preflight.row.turns.length >= maxTurns)) return fallback();
   const handle = await prepareAiConsumption28QA(app, request, data.therapyId);
   const metered = process.env.ENABLE_AI_DRAFT_LUMIS_28_QA === "true";
-  const useProviderContract = providerContractEnabled() && !support;
-  if (useProviderContract && !metered) {
+  const openAi = !support && openAiEnabled ?
+    prepareOpenAi28Qa(openAiTransport, data.text) : null;
+  const useProviderContract = !openAi && providerContractEnabled() && !support;
+  if ((useProviderContract || openAi) && !metered) {
     throw new HttpsError("failed-precondition", "Reserva de QA requerida.");
   }
   let usage;
@@ -203,6 +210,7 @@ async function appendTurn(app, request, data,
     try {
       usage = await claimDraftLumis28QA(
           app, request.auth.uid, data, support ? fixedSupport : undefined,
+          openAi,
       );
     } catch (error) {
       if (!support) throw error;
@@ -215,6 +223,8 @@ async function appendTurn(app, request, data,
     const result = await consumeAiContext28QA(app, request, handle, {
       waitForResponse, prompt: data.text, onFixtureUse: usage?.record,
       fixtureReply: support ? fixedSupport : undefined,
+      ...(openAi ? {openAi: {...openAi, onDispatch: usage.dispatched,
+        onUsage: usage.recordUsage}} : {}),
       ...(useProviderContract ? {providerContract: {
         limits: usage.limits, onDispatch: usage.dispatched,
         onUsage: usage.recordUsage, transport: providerTransport,

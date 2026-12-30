@@ -54,7 +54,7 @@ async function prepareAiConsumption28QA(app, request, therapyId) {
 
 async function consumeAiContext28QA(app, request, handle,
     {waitForResponse = () => {}, beforeContext, onFixtureUse, commit,
-      prompt, fixtureReply, providerContract} = {}) {
+      prompt, fixtureReply, providerContract, openAi} = {}) {
   requireEmulatorConsumer();
   const operation = pending.get(handle);
   if (!operation || operation.app !== app ||
@@ -67,7 +67,7 @@ async function consumeAiContext28QA(app, request, handle,
   let candidate = await projectAiContextForUse28QA(
       app, request, operation.ticket, (context, sourceVersion) => {
         requireEmulatorConsumer();
-        if (providerContract) {
+        if (providerContract || openAi) {
           return {digest: contextDigest(context, sourceVersion), context};
         }
         return fixtureReply ? {
@@ -75,7 +75,12 @@ async function consumeAiContext28QA(app, request, handle,
         } : fakeAnswer(context, sourceVersion, prompt);
       }, {beforeContext},
   );
-  if (providerContract) {
+  if (openAi) {
+    const result = await openAi.send(openAi.onDispatch);
+    openAi.onUsage(result.usage, result.receiptId);
+    if (!result.answer) return {status: "discarded"};
+    candidate = {digest: candidate.digest, answer: result.answer};
+  } else if (providerContract) {
     const result = await runFixtureProvider({context: candidate.context,
       prompt, ...providerContract});
     providerContract.onUsage(result.usage);
