@@ -923,8 +923,13 @@ test("OpenAI QA joins authorized draft, ceiling and observed usage", {
     source:"https://example.test/rates", fxSource:"synthetic", taxReference:"synthetic",
     validFromMs:Date.now()-1000, validUntilMs:Date.now()+120000,
     fxMicroPenPerUsd:4_000_000, taxPpm:180_000, inputNanoUsd:100,
-    cachedInputNanoUsd:10, outputNanoUsd:500};
-  const adapter = {policy, async fetch(_endpoint, request) {
+    cachedInputNanoUsd:10, outputNanoUsd:500,
+    countCostStatus:"approved_fixed", countCostPenMicros:0,
+    countCostReference:"synthetic-only"};
+  const adapter = {policy, async fetch(endpoint, request) {
+    if (endpoint.endsWith("/input_tokens")) {
+      return {ok:true, json:async () => ({input_tokens:40})};
+    }
     calls++;
     const body = JSON.parse(request.body);
     assert.equal(body.store, false);
@@ -989,5 +994,44 @@ test("OpenAI QA joins authorized draft, ceiling and observed usage", {
     assert.equal(calls, 3);
     assert.equal((await db.doc(`therapy_lumis_qa/${therapyId}/crisis/${row.draftId}`).get())
         .get("configuration.lumis"), 50);
+  } finally {await adminApps.deleteApp(app);}
+});
+
+test("OpenAI QA stops generation when consent is revoked during counting", {
+  skip: !enabled || process.env.ENABLE_AI_OPENAI_TRANSPORT_28_QA !== "true",
+}, async () => {
+  const app = await seedPrivacy17({currentShared:false});
+  const db = adminFirestore.getFirestore(app);
+  const {auth} = await credentials(app, "B");
+  let countCalls = 0, generationCalls = 0;
+  try {
+    await consent("grant", 0);
+    const row = await open("counter-revoke-start");
+    await grantSession(app, therapyId, "counter-revoke-session");
+    const policy = {status:"approved", provider:"openai", version:"qa",
+      model:"synthetic-model", allowedModels:["synthetic-model"],
+      source:"https://example.test/rates", fxSource:"qa", taxReference:"qa",
+      validFromMs:Date.now()-1000, validUntilMs:Date.now()+120000,
+      fxMicroPenPerUsd:4_000_000, taxPpm:180_000,
+      inputNanoUsd:100, cachedInputNanoUsd:10, outputNanoUsd:500,
+      countCostStatus:"approved_fixed", countCostPenMicros:1,
+      countCostReference:"synthetic"};
+    const transport = {policy, async fetch(url) {
+      if (!url.endsWith("/input_tokens")) {
+        generationCalls++; throw new Error("Must not generate");
+      }
+      countCalls++;
+      await consent("revoke", 1);
+      return {ok:true, json:async () => ({input_tokens:40})};
+    }};
+    const result = await manageAiDraft28({auth, data:{
+      ...content(row.draftId, 0, "counter-revoke-turn"), action:"append", therapyId,
+    }}, app, {openAiTransport:transport});
+    assert.deepEqual(result, {state:"discarded"});
+    assert.equal(countCalls, 1);
+    assert.equal(generationCalls, 0);
+    const [operation] = (await db.collection("lumis_usage_qa").get()).docs;
+    assert.equal(operation.get("status"), "in_flight");
+    assert.ok(operation.get("heldMicros") > 0);
   } finally {await adminApps.deleteApp(app);}
 });

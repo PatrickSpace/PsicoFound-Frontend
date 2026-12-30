@@ -16,27 +16,54 @@ function prepareOpenAi28Qa(config, prompt) {
     throw new TypeError("Entrada de QA inválida.");
   }
   const validated = validateTariff(config.policy);
+  if (validated.countCostStatus !== "approved_fixed" ||
+      !Number.isSafeInteger(validated.countCostPenMicros) ||
+      validated.countCostPenMicros < 0 ||
+      typeof validated.countCostReference !== "string" ||
+      !validated.countCostReference.trim()) {
+    throw new Error("Coste de conteo no validado.");
+  }
   const keys = ["status", "provider", "version", "model", "allowedModels",
     "source", "fxSource", "taxReference", "validFromMs", "validUntilMs",
     "fxMicroPenPerUsd", "taxPpm", "inputNanoUsd", "cachedInputNanoUsd",
-    "outputNanoUsd"];
+    "outputNanoUsd", "countCostStatus", "countCostPenMicros",
+    "countCostReference"];
   const policy = structuredClone(Object.fromEntries(keys.map(
       (key) => [key, validated[key]],
   )));
   // QA envelope margin. Production requires a verified tokenizer and limit.
   const body = {model: policy.model, instructions, input: prompt,
-    max_output_tokens: 96, truncation: "disabled", store: false};
-  const limits = {inputTokens: Buffer.byteLength(JSON.stringify(body)) + 256,
+    max_output_tokens: 96, truncation: "disabled", store: false,
+    reasoning: {effort: "low"}};
+  const envelopeSize = Buffer.byteLength(JSON.stringify(body)) + 256;
+  const limits = {inputTokens: 2000,
     maxOutputTokens: body.max_output_tokens};
-  if (limits.inputTokens > 2000) {
+  if (envelopeSize > 2000) {
     throw new RangeError("La entrada supera el límite de QA.");
   }
   quoteCeiling(policy, limits, Date.now());
-  return {policy, limits, async send(onDispatch) {
+  const countBody = {model: body.model, instructions: body.instructions,
+    input: body.input};
+  return {policy, limits, async count(onDispatch) {
+    onDispatch();
+    const response = await config.fetch(endpoint + "/input_tokens", {
+      method: "POST", redirect: "error", signal: AbortSignal.timeout(5000),
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(countBody),
+    });
+    if (!response.ok) throw new Error("Conteo no disponible.");
+    const result = await response.json();
+    if (!Number.isSafeInteger(result?.input_tokens) ||
+        result.input_tokens < 1 || result.input_tokens > limits.inputTokens) {
+      throw new Error("Conteo fuera de límite.");
+    }
+    return result.input_tokens;
+  }, async send(onDispatch, inputCount) {
     const signal = AbortSignal.timeout(5000);
     onDispatch();
     const response = await config.fetch(endpoint, {
-      method: "POST", signal, headers: {"Content-Type": "application/json"},
+      method: "POST", redirect: "error", signal,
+      headers: {"Content-Type": "application/json"},
       body: JSON.stringify(body),
     });
     if (!response.ok) throw new Error("Resultado de facturación desconocido.");
@@ -62,7 +89,8 @@ function prepareOpenAi28Qa(config, prompt) {
         .filter((part) => part.type === "output_text" &&
           typeof part.text === "string")
         .map((part) => part.text).join("").trim();
-    const usable = result.status === "completed" && answer.length <= 1500 &&
+    const usable = counts.input === inputCount &&
+      result.status === "completed" && answer.length <= 1500 &&
       counts.input <= limits.inputTokens &&
       counts.output <= limits.maxOutputTokens;
     return {answer: usable ? answer : "", usage: counts, receiptId: result.id};

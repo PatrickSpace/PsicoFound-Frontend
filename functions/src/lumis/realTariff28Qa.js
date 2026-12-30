@@ -41,7 +41,8 @@ function quoteCeiling(policy, limits, nowMs) {
   const usdNanos = BigInt(limits.inputTokens) * BigInt(Math.max(
       policy.inputNanoUsd, policy.cachedInputNanoUsd)) +
     BigInt(limits.maxOutputTokens) * BigInt(policy.outputNanoUsd);
-  const penMicros = convert(policy, usdNanos);
+  const penMicros = convert(policy, usdNanos) +
+    BigInt(policy.countCostPenMicros || 0);
   if (penMicros > MAX_PEN_MICROS) {
     throw new RangeError("La reserva supera el presupuesto de la sesión.");
   }
@@ -63,7 +64,8 @@ function actualCost(policy, usage) {
     BigInt(policy.inputNanoUsd) + BigInt(clean.cachedInput) *
     BigInt(policy.cachedInputNanoUsd) + BigInt(clean.output) *
     BigInt(policy.outputNanoUsd);
-  return {usage: clean, micros: Number(convert(policy, nanos))};
+  return {usage: clean, micros: Number(convert(policy, nanos) +
+    BigInt(policy.countCostPenMicros || 0))};
 }
 
 module.exports = {validateTariff, quoteCeiling, actualCost};

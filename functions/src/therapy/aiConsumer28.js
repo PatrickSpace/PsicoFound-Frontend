@@ -76,7 +76,13 @@ async function consumeAiContext28QA(app, request, handle,
       }, {beforeContext},
   );
   if (openAi) {
-    const result = await openAi.send(openAi.onDispatch);
+    const inputCount = await openAi.count(openAi.onDispatch);
+    await requireActiveAuth(app, operation.ticket.uid);
+    const currentDigest = await projectAiContextForUse28QA(
+        app, request, operation.ticket, contextDigest, {beforeContext},
+    );
+    if (candidate.digest !== currentDigest) return {status: "discarded"};
+    const result = await openAi.send(openAi.onDispatch, inputCount);
     openAi.onUsage(result.usage, result.receiptId);
     if (!result.answer) return {status: "discarded"};
     candidate = {digest: candidate.digest, answer: result.answer};

@@ -58,3 +58,21 @@ entrada y 300 de salida daría USD 0,007. Usando los supuestos FX 4 PEN/USD e
 impuesto 18 %, el cálculo asciende a S/0,03304, redondeable a S/0,04. Es una
 estimación condicionada a la compatibilidad del endpoint y del modelo, sin
 incluir Firebase ni otros cargos. No se ejecutó ninguna llamada real.
+
+## Conteo previo en QA
+
+El candidato reserva para hasta 2000 tokens de entrada y 96 de salida más
+un coste fijo de conteo expresamente configurado. Requiere que ese coste esté
+aprobado y tenga referencia. Después llama al contador inyectado, rechaza
+valores inválidos o mayores de 2000 y vuelve a validar el contexto y el
+consentimiento antes de solicitar la generación. Las dos solicitudes envían
+el mismo modelo, instrucciones e input. La generación incluye razonamiento
+`low`, `store:false` y deshabilita redirects. Si falla o se revoca después de
+iniciar el conteo, la reserva queda pendiente de conciliación.
+
+La política de coste fijo es una representación de QA y no establece que el
+conteo sea gratuito. Falta verificar su facturación real y registrar evidencia
+operativa del coste cuando haya un resultado de conteo sin generación. El
+transporte continúa inyectado sin cabecera de autenticación y el callable no
+vincula el secreto. La configuración QA no constituye un catálogo confiable
+de producción. No se ha verificado contra la API real ni mediante navegador.
