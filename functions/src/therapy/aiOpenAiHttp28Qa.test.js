@@ -74,8 +74,14 @@ test("transport propagates timeout safely without retry", async () => {
             () => reject(new Error("timeout")));
       });
     }});
-  await assert.rejects(send("https://api.openai.com/v1/responses", {
-    method: "POST", redirect: "error", signal: AbortSignal.timeout(10),
-  }), /Resultado de proveedor no disponible/);
-  assert.equal(calls, 1);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10);
+  try {
+    await assert.rejects(send("https://api.openai.com/v1/responses", {
+      method: "POST", redirect: "error", signal: controller.signal,
+    }), /Resultado de proveedor no disponible/);
+    assert.equal(calls, 1);
+  } finally {
+    clearTimeout(timeout);
+  }
 });

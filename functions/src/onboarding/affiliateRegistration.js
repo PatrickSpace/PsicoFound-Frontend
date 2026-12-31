@@ -1,6 +1,7 @@
 const {createHash, createHmac} = require("node:crypto");
 const {getAuth} = require("firebase-admin/auth");
-const {FieldValue, Timestamp, getFirestore} = require("firebase-admin/firestore");
+const {FieldValue, Timestamp, getFirestore} =
+    require("firebase-admin/firestore");
 
 const queue = "affiliateRegistrationQueue";
 const pattern = /^[A-Za-z0-9_-]{43}$/;
@@ -20,11 +21,13 @@ async function enrollPatient(tx, db, uid, email, referral, startedAt) {
   const ref = registrationRef(db, uid);
   const funnelRef = db.collection("referralFunnelAccountQueue").doc(ref.id);
   const [previous, funnel] = await Promise.all([tx.get(ref),
-    process.env.ENABLE_REFERRAL_FUNNEL_P1 === "true" ? tx.get(funnelRef) : Promise.resolve(null)]);
+    process.env.ENABLE_REFERRAL_FUNNEL_P1 === "true" ?
+        tx.get(funnelRef) : Promise.resolve(null)]);
   if (previous.exists) return;
   if (funnel && !funnel.exists) {
-    tx.create(funnelRef, {uid, referral, startedAt: iso(startedAt), status: "pending",
-      nextAttemptAt: iso(startedAt), attempts: 0});
+    tx.create(funnelRef, {uid, referral, startedAt:
+        iso(startedAt), status: "pending",
+    nextAttemptAt: iso(startedAt), attempts: 0});
   }
   tx.create(ref, {
     uid,
@@ -175,45 +178,58 @@ async function deliver(db, job, endpoint, secret) {
 
 async function flushFunnelAccounts(db, endpoint, secret) {
   if (process.env.ENABLE_REFERRAL_FUNNEL_P1 !== "true") return;
-  const jobs = await db.collection("referralFunnelAccountQueue").where("nextAttemptAt", "<=", iso()).limit(40).get();
+  const jobs = await db.collection("referralFunnelAccountQueue")
+      .where("nextAttemptAt", "<=", iso()).limit(40).get();
   for (const job of jobs.docs) {
     const purgeAt = Timestamp.fromMillis(Date.now() + 90 * day);
     const queuedAt = Date.parse(job.get("startedAt"));
-    if (!Number.isFinite(queuedAt) || Date.now() - queuedAt > 48 * 60 * minute) {
-      await job.ref.update({status: "excluded", uid: FieldValue.delete(), referral: FieldValue.delete(), purgeAt,
-        nextAttemptAt: FieldValue.delete()});
+    if (!Number.isFinite(queuedAt) || Date
+        .now() - queuedAt > 48 * 60 * minute) {
+      await job.ref.update({status: "excluded", uid: FieldValue
+          .delete(), referral: FieldValue.delete(), purgeAt,
+      nextAttemptAt: FieldValue.delete()});
       continue;
     }
     try {
       const [account, profile] = await Promise.all([
-        getAuth().getUser(job.get("uid")), db.collection("users").doc(job.get("uid")).get(),
+        getAuth().getUser(job.get("uid")), db.collection(
+            "users").doc(job.get("uid")).get(),
       ]);
       const started = Date.parse(job.get("startedAt"));
       const created = Date.parse(account.metadata.creationTime);
-      if (!profile.exists || account.disabled || excludedAccount(profile.data(), account) ||
+      if (!profile.exists || account.disabled ||
+          excludedAccount(profile.data(), account) ||
           Date.now() - created > 48 * 60 * minute ||
-          !Number.isFinite(created) || created < started - eligibilityWindow || created > started) {
-        await job.ref.update({status: "excluded", uid: FieldValue.delete(), referral: FieldValue.delete(), purgeAt,
-          nextAttemptAt: FieldValue.delete()});
+          !Number.isFinite(created) ||
+              created < started - eligibilityWindow || created > started) {
+        await job.ref.update({status: "excluded", uid: FieldValue
+            .delete(), referral: FieldValue.delete(), purgeAt,
+        nextAttemptAt: FieldValue.delete()});
         continue;
       }
-      const failure = await publish(endpoint, secret, {version: 1, type: "funnel.account",
-        occurredAt: iso(created), accountKey: job.id, referral: job.get("referral"),
-        authCreatedAt: iso(created), newAccountVerified: true});
+      const failure = await publish(endpoint, secret,
+          {version: 1, type: "funnel.account",
+            occurredAt: iso(created), accountKey: job
+                .id, referral: job.get("referral"),
+            authCreatedAt: iso(created), newAccountVerified: true});
       if (!failure || failure === "rejected") {
-        await job.ref.update({status: failure ? "excluded" : "delivered", purgeAt, uid: FieldValue.delete(),
-          referral: FieldValue.delete(), nextAttemptAt: FieldValue.delete()});
+        await job.ref.update({status: failure ? "excluded" :
+            "delivered", purgeAt, uid: FieldValue.delete(),
+        referral: FieldValue.delete(), nextAttemptAt: FieldValue.delete()});
       } else {
         const attempts = (job.get("attempts") || 0) + 1;
-        await job.ref.update({attempts, nextAttemptAt: iso(Date.now() + Math.min(2 ** attempts, 60) * minute)});
+        await job.ref.update({attempts, nextAttemptAt: iso(Date
+            .now() + Math.min(2 ** attempts, 60) * minute)});
       }
     } catch (error) {
       if (error.code === "auth/user-not-found") {
-        await job.ref.update({status: "excluded", uid: FieldValue.delete(), referral: FieldValue.delete(), purgeAt,
-          nextAttemptAt: FieldValue.delete()});
+        await job.ref.update({status: "excluded", uid: FieldValue
+            .delete(), referral: FieldValue.delete(), purgeAt,
+        nextAttemptAt: FieldValue.delete()});
       } else {
         const attempts = (job.get("attempts") || 0) + 1;
-        await job.ref.update({attempts, nextAttemptAt: iso(Date.now() + Math.min(2 ** attempts, 60) * minute)});
+        await job.ref.update({attempts, nextAttemptAt: iso(Date
+            .now() + Math.min(2 ** attempts, 60) * minute)});
       }
     }
   }

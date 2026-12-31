@@ -2,7 +2,8 @@ const {HttpsError} = require("firebase-functions/v2/https");
 const {normalizeKey} = require("./criteria");
 
 function normalizeDistrict(value) {
-  if (value === undefined || value === null || value === "") return {name: "", key: ""};
+  if (value === undefined || value === null ||
+      value === "") return {name: "", key: ""};
   if (typeof value !== "string") throw invalidDistrict();
   const name = value.trim().replace(/\s+/gu, " ");
   if (!name) return {name: "", key: ""};
@@ -14,7 +15,8 @@ function normalizeDistrict(value) {
 }
 
 function invalidDistrict() {
-  return new HttpsError("invalid-argument", "Ingresa solo el nombre del distrito, sin dirección ni número.");
+  return new HttpsError("invalid-argument",
+      "Ingresa solo el nombre del distrito, sin dirección ni número.");
 }
 
 module.exports = {normalizeDistrict};

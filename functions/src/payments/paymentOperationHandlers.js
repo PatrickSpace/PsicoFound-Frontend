@@ -15,7 +15,7 @@ const {readStartNewTherapyIntent, activeTherapiesQuery} = require("../therapy/ac
 const {EXPLORATION, explorationEnabled, bookingStage} = require("../therapy/explorationStage");
 const {bookingOffersRef, offerForSlot} = require("./bookingOffers");
 const {automationConfig} = require("./mercadoPago");
-const {rescheduleCreditEnabled,quoteNewBookingCredit} = require("./rescheduleCredit");
+const {rescheduleCreditEnabled, quoteNewBookingCredit} = require("./rescheduleCredit");
 const {reschedulePreviewEnabled}=require("./reschedulePenalty");
 
 function requireAuth(request) {
@@ -213,7 +213,7 @@ async function getBookingQuote(request) {
   let quote = await resolveBookingQuote(db, (ref) => ref.get(), therapistId, therapist, slot, id, stageContext);
   if (rescheduleCreditEnabled() && reschedulePreviewEnabled()) {
     const wallet = (await db.doc(`reschedule_credit_demo_wallets/${request.auth.uid}`).get()).data();
-    quote = quoteNewBookingCredit(quote,wallet,request.auth.uid);
+    quote = quoteNewBookingCredit(quote, wallet, request.auth.uid);
   }
   if (schedule) quote.schedule = schedule;
   if (startNewTherapy) quote.startNewTherapySupported = true;

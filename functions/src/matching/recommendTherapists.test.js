@@ -122,8 +122,8 @@ test("district filters before the top five and includes only future priced slots
     "payment_rates/inactive": {...rate, active: false},
   }});
   const ordinary = await selectAvailableRecommendations(db, profiles);
-  assert.deepEqual(ordinary.recommendations.map(p => p.id), ["t0", "t1", "t2", "t3", "t4"]);
+  assert.deepEqual(ordinary.recommendations.map((p) => p.id), ["t0", "t1", "t2", "t3", "t4"]);
   const filtered = await selectAvailableRecommendations(db, profiles, district.key);
-  assert.deepEqual(filtered.recommendations.map(p => p.id), ["t7"]);
+  assert.deepEqual(filtered.recommendations.map((p) => p.id), ["t7"]);
   assert.deepEqual(filtered.availability.get("t7"), ["t7-0"]);
 });

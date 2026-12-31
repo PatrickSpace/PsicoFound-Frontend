@@ -6,7 +6,8 @@ const {
   requireVersion,
 } = require("./paymentRates");
 
-const {NO_CONFIG, bookingOffersRef, normalizeOfferInput} = require("./bookingOffers");
+const {NO_CONFIG, bookingOffersRef,
+  normalizeOfferInput} = require("./bookingOffers");
 const {commercialRateReady} = require("../onboarding/professionalSetup");
 
 function requireUid(request) {
@@ -113,36 +114,49 @@ async function managePsychologistBookingOffers(request) {
   const configRef = bookingOffersRef(db, id);
   return db.runTransaction(async (tx) => {
     const [user, profile, config] = await Promise.all([
-      tx.get(db.doc(`users/${uid}`)), tx.get(db.doc(`therapists/${id}`)), tx.get(configRef),
+      tx.get(db.doc(`users/${uid}`)), tx.get(db.doc(
+          `therapists/${id}`)), tx.get(configRef),
     ]);
-    if (!hasRole(user.data(), "psychologist") || user.data()?.accountStatus === "suspended" ||
+    if (!hasRole(user.data(), "psychologist") ||
+        user.data()?.accountStatus === "suspended" ||
         profile.data()?.uid !== uid || profile.data()?.activo === false) {
-      throw new HttpsError("permission-denied", "Solo puedes administrar tus propios consultorios y tarifas.");
+      throw new HttpsError("permission-denied",
+          "Solo puedes administrar tus propios consultorios y tarifas.");
     }
     const {version, online, offices} = config.data() || NO_CONFIG;
     if (data.action === "get") return {version, online, offices};
     if (requireVersion(data.expectedVersion) !== version) {
-      throw new HttpsError("aborted", "La configuración cambió. Vuelve a cargarla antes de guardar.");
+      throw new HttpsError("aborted",
+          "La configuración cambió. Vuelve a cargarla antes de guardar.");
     }
     const input = normalizeOfferInput(data);
     const offers = [...input.offices, ...(input.online ? [input.online] : [])];
-    const selections = offers.flatMap((offer) => offer.exploratory ? [offer, offer.exploratory] : [offer]);
-    const rates = new Map(await Promise.all([...new Set(selections.map((item) => item.rateId))].map(async (id) =>
+    const selections = offers.flatMap((offer) => offer
+        .exploratory ? [offer, offer.exploratory] : [offer]);
+    const rates = new Map(await Promise.all([...new Set(
+        selections.map((item) => item.rateId))].map(async (id) =>
       [id, (await tx.get(db.doc(`payment_rates/${id}`))).data()])));
     for (const selection of selections) {
       const rate = rates.get(selection.rateId);
-      if (!commercialRateReady(rate) || rate.version !== selection.rateVersion) {
-        throw new HttpsError("failed-precondition", "Una tarifa cambió o no está disponible. Revisa el catálogo antes de guardar.");
+      if (!commercialRateReady(rate) || rate
+          .version !== selection.rateVersion) {
+        throw new HttpsError("failed-precondition",
+            "Una tarifa cambió o no está " +
+                "disponible. Revisa el catálogo antes de guardar.");
       }
     }
     if (offers.some((offer) => offer.exploratory &&
-        rates.get(offer.rateId).amountMinor === rates.get(offer.exploratory.rateId).amountMinor)) {
-      throw new HttpsError("invalid-argument", "La tarifa exploratoria y la regular deben tener importes distintos.");
+        rates.get(offer.rateId).amountMinor === rates
+            .get(offer.exploratory.rateId).amountMinor)) {
+      throw new HttpsError("invalid-argument",
+          "La tarifa exploratoria y la " +
+              "regular deben tener importes distintos.");
     }
     const next = {...input, version: version + 1};
     const audit = {changedAt: FieldValue.serverTimestamp(), changedBy: uid};
     tx.set(configRef, {...next, ...audit});
-    tx.create(configRef.collection("versions").doc(String(next.version)), {...next, ...audit});
+    tx.create(configRef.collection("versions").doc(
+        String(next.version)), {...next, ...audit});
     return next;
   });
 }

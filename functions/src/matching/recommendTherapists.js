@@ -15,7 +15,8 @@ const {
 const {
   getCurrentProfile, finalizeProfileForMatching,
 } = require("../profiles/profile");
-const {EXPLORATION, explorationEnabled} = require("../therapy/explorationStage");
+const {EXPLORATION, explorationEnabled} =
+    require("../therapy/explorationStage");
 const {offerForSlot} = require("../payments/bookingOffers");
 const {normalizeDistrict} = require("./bookingDistrict");
 const {normalizeModality} = require("./modality");
@@ -43,7 +44,8 @@ async function getRecommendedTherapists(request) {
   const district = normalizeDistrict(request.data?.district);
   const modality = normalizeModality(criteria.modalidad);
   if (district.key && modality === "remoto") {
-    throw new HttpsError("failed-precondition", "El filtro de distrito solo corresponde a atención presencial.");
+    throw new HttpsError("failed-precondition",
+        "El filtro de distrito solo corresponde a atención presencial.");
   }
   const requiredCriteria = [];
   let therapists = await getReceptionTherapists(db);
@@ -103,7 +105,8 @@ async function getReceptionTherapists(db) {
       .filter(receptionAllowed);
 }
 
-async function selectAvailableRecommendations(db, rankedTherapists, districtKey = "") {
+async function selectAvailableRecommendations(
+    db, rankedTherapists, districtKey = "") {
   const documents = new Map();
   const read = (path) => {
     if (!documents.has(path)) documents.set(path, db.doc(path).get());
@@ -125,7 +128,8 @@ async function selectAvailableRecommendations(db, rankedTherapists, districtKey 
           owner.data().accountStatus === "suspended") return null;
     }
     hasEligible = true;
-    return {therapist, slots: await getFutureAvailability(db, therapist, districtKey, read)};
+    return {therapist, slots: await getFutureAvailability(
+        db, therapist, districtKey, read)};
   };
   // Rank everything first, then evaluate bounded parallel batches. Each batch
   // is no larger than the remaining result count: no speculative reads beyond
@@ -169,8 +173,10 @@ async function getFutureAvailability(db, therapist, districtKey, read) {
       return false;
     }
   });
-  if ((!districtKey && !stage) || !available.length) return available.map((doc) => doc.id);
-  const config = (await read(`therapists/${therapist.id}/booking_offers/current`)).data();
+  if ((!districtKey && !stage) || !available
+      .length) return available.map((doc) => doc.id);
+  const config = (await read(`therapists/${therapist
+      .id}/booking_offers/current`)).data();
   const candidates = await Promise.all(available.map(async (doc) => {
     let offer;
     try {
@@ -179,7 +185,8 @@ async function getFutureAvailability(db, therapist, districtKey, read) {
       if (error.code === "failed-precondition") return null;
       throw error;
     }
-    if (!offer || (districtKey && offer.districtKey !== districtKey)) return null;
+    if (!offer || (districtKey && offer
+        .districtKey !== districtKey)) return null;
     const rate = (await read(`payment_rates/${offer.rateId}`)).data();
     return commercialRateReady(rate) ? doc.id : null;
   }));

@@ -93,9 +93,9 @@ function penaltyAccounting(q, originalFeeMinor, therapistId) {
 // inside the transaction before consuming funds.
 function classifyVerifiedPayment({payment, operation, config, now, receiptOwner}) {
   assertQuote(operation.quote);
-  return classifyCreditDifference({payment,operation,config,now,receiptOwner,dueMinor:operation.quote.dueMinor});
+  return classifyCreditDifference({payment, operation, config, now, receiptOwner, dueMinor: operation.quote.dueMinor});
 }
-function classifyCreditDifference({payment,operation,config,now,receiptOwner,dueMinor}) {
+function classifyCreditDifference({payment, operation, config, now, receiptOwner, dueMinor}) {
   if (!money(dueMinor) || dueMinor <= 0) return {action: "review", reason: "unexpected_zero_due_payment"};
   const error = validatePayment(payment, {...operation, amountMinor: dueMinor, currency: "PEN"}, config);
   if (error) return {action: "review", reason: error};
@@ -122,25 +122,25 @@ function quoteNewBookingCredit(baseQuote, initial, uid) {
   const w = wallet(initial);
   if (!w.availableMinor) return baseQuote;
   if (!uid || baseQuote.currency !== "PEN" || !money(baseQuote.amountMinor) || baseQuote.amountMinor <= 0) throw new Error("Cotización inválida.");
-  const appliedWalletMinor = Math.min(baseQuote.amountMinor,w.availableMinor);
-  const credit = {appliedWalletMinor,dueMinor:baseQuote.amountMinor-appliedWalletMinor,walletVersion:w.version};
-  return {...baseQuote,creditDemo:credit,quoteId:fingerprint({baseQuoteId:baseQuote.quoteId,uid,credit})};
+  const appliedWalletMinor = Math.min(baseQuote.amountMinor, w.availableMinor);
+  const credit = {appliedWalletMinor, dueMinor: baseQuote.amountMinor-appliedWalletMinor, walletVersion: w.version};
+  return {...baseQuote, creditDemo: credit, quoteId: fingerprint({baseQuoteId: baseQuote.quoteId, uid, credit})};
 }
-function holdNewBookingCredit(initial,quote) {
-  const spent=spendNewBookingCredit(initial,quote);
-  return {...spent,heldMinor:add(spent.heldMinor,quote.creditDemo.appliedWalletMinor)};
+function holdNewBookingCredit(initial, quote) {
+  const spent=spendNewBookingCredit(initial, quote);
+  return {...spent, heldMinor: add(spent.heldMinor, quote.creditDemo.appliedWalletMinor)};
 }
-function settleNewBookingWallet(initial,quote,confirmed) {
-  const w=wallet(initial),c=quote.creditDemo;
-  if(!c || !money(c.appliedWalletMinor) || w.heldMinor<c.appliedWalletMinor) throw new Error("Retención de saldo inconsistente.");
-  return {...w,heldMinor:w.heldMinor-c.appliedWalletMinor,
-    availableMinor:confirmed?w.availableMinor:add(w.availableMinor,c.appliedWalletMinor),version:add(w.version,1)};
+function settleNewBookingWallet(initial, quote, confirmed) {
+  const w=wallet(initial); const c=quote.creditDemo;
+  if (!c || !money(c.appliedWalletMinor) || w.heldMinor<c.appliedWalletMinor) throw new Error("Retención de saldo inconsistente.");
+  return {...w, heldMinor: w.heldMinor-c.appliedWalletMinor,
+    availableMinor: confirmed?w.availableMinor:add(w.availableMinor, c.appliedWalletMinor), version: add(w.version, 1)};
 }
 function spendNewBookingCredit(initial, quote) {
-  const w=wallet(initial),c=quote.creditDemo;
+  const w=wallet(initial); const c=quote.creditDemo;
   if (!c || !money(c.appliedWalletMinor) || !money(c.dueMinor) || c.walletVersion!==w.version ||
-      c.appliedWalletMinor>w.availableMinor || add(c.appliedWalletMinor,c.dueMinor)!==quote.amountMinor) throw new Error("Saldo cambió; cotiza nuevamente.");
-  return {...w,availableMinor:w.availableMinor-c.appliedWalletMinor,version:add(w.version,1)};
+      c.appliedWalletMinor>w.availableMinor || add(c.appliedWalletMinor, c.dueMinor)!==quote.amountMinor) throw new Error("Saldo cambió; cotiza nuevamente.");
+  return {...w, availableMinor: w.availableMinor-c.appliedWalletMinor, version: add(w.version, 1)};
 }
 
 module.exports = {rescheduleCreditEnabled, buildCreditQuote, assertQuote, reserveWallet, resolveWallet, penaltyAccounting, classifyVerifiedPayment, classifyCreditDifference, quoteNewBookingCredit, spendNewBookingCredit, holdNewBookingCredit, settleNewBookingWallet};

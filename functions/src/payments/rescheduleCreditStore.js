@@ -71,42 +71,42 @@ async function settleCreditAttempt(db, {uid, operationId, action, payment, confi
       result = classifyVerifiedPayment({payment, operation: op, config, now, receiptOwner: receipt?.operationId});
       if (result.action === "confirm" && receipt) result = {action: "review", reason: "receipt_already_used"};
     } else if (action === "expire" && now >= op.expiresAtMs) {
-      result = {action:"release"};
+      result = {action: "release"};
     } else if (action === "abandon" && !op.paymentId) {
-      result = {action:"release"};
+      result = {action: "release"};
     } else if (action === "zero_due" && op.quote.dueMinor === 0 && now < op.expiresAtMs) {
-      result = {action:"confirm",receivedMinor:0};
+      result = {action: "confirm", receivedMinor: 0};
     } else {
-      result = {action:"review",reason:"unsupported_action"};
+      result = {action: "review", reason: "unsupported_action"};
     }
     if (result.action === "pending" || result.action === "unchanged") return result;
     // Never release a completed or already-released transaction twice.
     if (op.status !== "awaiting_payment") {
-      if (result.action === "review") tx.set(db.doc("reschedule_credit_demo_review/" + operationId), {reason:result.reason, operationId});
-      return result.action === "review" ? result : {action:"unchanged"};
+      if (result.action === "review") tx.set(db.doc("reschedule_credit_demo_review/" + operationId), {reason: result.reason, operationId});
+      return result.action === "review" ? result : {action: "unchanged"};
     }
     if (funding?.heldBy !== operationId || slot?.heldBy !== operationId || slot.status !== "held") {
-      tx.set(db.doc("reschedule_credit_demo_review/" + operationId), {reason:"hold_inconsistent",operationId});
-      return {action:"review",reason:"hold_inconsistent"};
+      tx.set(db.doc("reschedule_credit_demo_review/" + operationId), {reason: "hold_inconsistent", operationId});
+      return {action: "review", reason: "hold_inconsistent"};
     }
     // Manual review preserves funding ownership (no automatic refund/capture).
     if (result.action === "review") {
-      tx.set(db.doc("reschedule_credit_demo_review/" + operationId), {reason:result.reason,operationId});
+      tx.set(db.doc("reschedule_credit_demo_review/" + operationId), {reason: result.reason, operationId});
       return result;
     }
     const confirmed = result.action === "confirm";
     tx.set(r.wallet, resolveWallet(w, op.quote, confirmed));
-    tx.update(r.funding, {heldBy:"", ...(confirmed ? {consumedBy:operationId}: {})});
-    tx.update(r.slot, {status:confirmed ? "booked" : "available", heldBy:""});
-    tx.update(r.attempt, {status:confirmed ? "confirmed" : "released", ...(result.paymentId ? {paymentId:result.paymentId}:{}), completedAtMs:now});
+    tx.update(r.funding, {heldBy: "", ...(confirmed ? {consumedBy: operationId}: {})});
+    tx.update(r.slot, {status: confirmed ? "booked" : "available", heldBy: ""});
+    tx.update(r.attempt, {status: confirmed ? "confirmed" : "released", ...(result.paymentId ? {paymentId: result.paymentId}:{}), completedAtMs: now});
     if (confirmed) {
       if (receiptRef) tx.create(receiptRef, {operationId});
       // This is an accounting reservation snapshot, not a transfer or final fee.
       tx.create(r.penalty, penaltyAccounting(op.quote, funding.feeMinor, op.originalTherapistId));
-      tx.create(r.nextFunding, {id:operationId, appointmentId:op.quote.appointmentId,
-        patientUid:uid, therapistId:slot.therapistId || op.originalTherapistId, currency:"PEN",
-        amountMinor:op.quote.newPriceMinor,status:"confirmed",feeReview:true,
-        externalPaidMinor:result.receivedMinor || 0});
+      tx.create(r.nextFunding, {id: operationId, appointmentId: op.quote.appointmentId,
+        patientUid: uid, therapistId: slot.therapistId || op.originalTherapistId, currency: "PEN",
+        amountMinor: op.quote.newPriceMinor, status: "confirmed", feeReview: true,
+        externalPaidMinor: result.receivedMinor || 0});
     }
     return result;
   });

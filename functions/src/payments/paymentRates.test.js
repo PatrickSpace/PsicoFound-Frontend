@@ -193,7 +193,8 @@ test("changing tariff retains historical choices", async () => {
   assert.equal(documents.get("therapists/therapist").paymentRateId, "premium");
 });
 
-test("creates private, versioned consultorio rates; refuses stale, foreign and test selections", async () => {
+test("creates private, versioned consultorio " +
+    "rates; refuses stale, foreign and test selections", async () => {
   const documents = setup();
   documents.set("payment_rates/online", {
     ...validRate, amountMinor: 10000, version: 1,
@@ -201,22 +202,31 @@ test("creates private, versioned consultorio rates; refuses stale, foreign and t
   documents.set("payment_rates/presencial", {
     ...validRate, amountMinor: 15000, version: 2,
   });
-  const location = {id: "sede-1", name: "Sede uno", address: "Avenida de prueba 123",
-    rateId: "presencial", rateVersion: 2, amountMinor: 1};
+  const location = {id: "sede-1", name:
+      "Sede uno", address: "Avenida de prueba 123",
+  rateId: "presencial", rateVersion: 2, amountMinor: 1};
   const data = {action: "save", therapistId: "therapist", expectedVersion: 0,
     online: {rateId: "online", rateVersion: 1}, offices: [location]};
-  const req = (data, uid = "psychologist") => managePsychologistBookingOffers({auth: {uid}, data});
+  const req = (data, uid = "psychologist") =>
+    managePsychologistBookingOffers({auth: {uid}, data});
   await assert.rejects(req(data, "patient"), errorCode("permission-denied"));
-  await assert.rejects(req({...data, offices: [{...location, rateVersion: 1}]}), errorCode("failed-precondition"));
-  await assert.rejects(req({...data, offices: [location, location]}), errorCode("invalid-argument"));
+  await assert.rejects(req({...data, offices: [{...location,
+    rateVersion: 1}]}), errorCode("failed-precondition"));
+  await assert.rejects(req({...data, offices: [location,
+    location]}), errorCode("invalid-argument"));
   const saved = await req(data);
   assert.equal(saved.version, 1);
   assert.equal(Object.hasOwn(saved.offices[0], "amountMinor"), false);
   assert.deepEqual(await req({...data, action: "get"}), saved);
   await assert.rejects(req(data), errorCode("aborted"));
-  documents.set("payment_rates/presencial", {...documents.get("payment_rates/presencial"), isTest: true});
-  await assert.rejects(req({...data, expectedVersion: 1}), errorCode("failed-precondition"));
-  assert.equal(documents.get("therapists/therapist/booking_offers/current").version, 1);
-  assert.ok(documents.has("therapists/therapist/booking_offers/current/versions/1"));
-  assert.deepEqual(documents.get("citas/existing"), {amountMinor: 12000, estado: "confirmada"});
+  documents.set("payment_rates/presencial", {...documents
+      .get("payment_rates/presencial"), isTest: true});
+  await assert.rejects(req({...data, expectedVersion:
+      1}), errorCode("failed-precondition"));
+  assert.equal(documents.get(
+      "therapists/therapist/booking_offers/current").version, 1);
+  assert.ok(documents.has(
+      "therapists/therapist/booking_offers/current/versions/1"));
+  assert.deepEqual(documents.get("citas/existing"),
+      {amountMinor: 12000, estado: "confirmada"});
 });
