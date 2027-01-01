@@ -190,15 +190,15 @@ const items = computed(
 }
 .app-nav-drawer--patient .drawer-header { margin-bottom: 22px; }
 .app-nav-drawer--patient:not(.app-nav-drawer--collapsed) .drawer-brand {
-  height: 103px;
+  height: 88px;
   overflow: hidden;
   align-items: flex-start;
 }
 .app-nav-drawer--patient:not(.app-nav-drawer--collapsed) .drawer-brand__image {
-  width: 165px;
-  max-width: 165px;
+  width: 140px;
+  max-width: 140px;
 }
-.app-nav-drawer--patient .nav-list { margin-block: 0; gap: 4px; }
+.app-nav-drawer--patient .nav-list { margin-block: 0; gap: 4px; overflow: visible; }
 .app-nav-drawer--patient .nav-list-item { min-height: 46px; border-radius: 8px !important; font-size: .875rem; font-weight: 500; }
 .app-nav-drawer--patient .nav-list :deep(.v-list-item__prepend) { background: transparent; height: 24px; width: 24px; min-width: 24px; margin-right: 12px; }
 .app-nav-drawer--patient .nav-list :deep(.v-list-item--active) { background: #edfaf4 !important; color: #075c4a !important; border-left: 3px solid #168060; }

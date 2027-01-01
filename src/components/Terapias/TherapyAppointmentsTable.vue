@@ -40,7 +40,7 @@
         rel="noopener noreferrer"
         :class="appContext.activeMode === 'patient' ? 'lurems-action-link' : 'session-link'"
       >
-        Enlace listo
+        Enlace listo <span v-if="appContext.activeMode === 'patient'" aria-hidden="true">↗</span>
       </a>
       <v-chip v-else size="small" variant="tonal" color="secondary">
         Pendiente
