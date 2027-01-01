@@ -1,0 +1,51 @@
+const { chromium } = require('playwright');
+const assert = require('node:assert/strict');
+(async () => {
+ const port = process.env.HELP_QA_PORT || '34127';
+ const browser = await chromium.launch({executablePath:'/usr/bin/chromium',headless:true,args:['--no-sandbox']});
+ const page = await browser.newPage({viewport:{width:1440,height:800}});
+ const blocked=[]; page.on('pageerror', e=>console.error('PAGE ERROR:', e.message));
+ await page.route('**/*', route => {const u=new URL(route.request().url()); if(u.hostname==='127.0.0.1' && u.port===port) return route.continue(); blocked.push(u.origin); return route.abort();});
+ await page.goto(`http://127.0.0.1:${port}/tests/help-menu-fixture/index.html`);
+ await page.waitForFunction(()=>window.__context && !window.__careGuide.loading);
+ const help=page.getByLabel('Ayuda',{exact:true}).first();
+ async function choose(label){await page.waitForTimeout(350);await help.click();await page.getByText(label,{exact:true}).click();}
+ for(const [label,field,category] of [['Reportar una incidencia','Describe la incidencia','error'],['Feedback de mejora','¿Qué mejorarías de la app?','sugerencia']]) {
+   await choose(label); await page.getByLabel(field).fill(`Prueba sintética ${category}`); await page.getByRole('button',{name:'Enviar solicitud'}).click();
+   await page.waitForFunction(c=>window.__calls.some(x=>x.name==='createSupportRequest' && x.data.category===c),category);
+   const call=await page.evaluate(c=>window.__calls.find(x=>x.name==='createSupportRequest' && x.data.category===c),category);
+   assert.equal(call.data.message,`Prueba sintética ${category}`);assert.match(call.data.requestId,/^support_/);assert.deepEqual(Object.keys(call.data).sort(),['category','message','requestId']);
+   await page.getByRole('button',{name:'Cerrar',exact:true}).click();
+ }
+ await choose('Guía de funcionalidades'); await page.getByRole('dialog').getByText('Cuéntanos cómo te sientes').waitFor();
+ assert.equal(new URL(page.url()).pathname,'/encuesta');
+ assert.ok(await page.evaluate(()=>window.__calls.some(x=>x.name==='saveProductGuide' && x.data.role==='patient' && x.data.status==='started')));
+ await page.getByRole('button',{name:'Cerrar guía interactiva'}).click();
+ await page.waitForTimeout(400);
+ await page.evaluate(()=>{window.__careGuide.uid='synthetic-patient';window.__careGuide.available=true;window.__careGuide.loading=false;window.__careGuide.appointment={};});
+ await choose('Guía de funcionalidades');
+ await page.waitForFunction(()=>window.__calls.some(x=>x.name==='savePatientCareGuide' && x.data.kind==='walkthrough' && x.data.status==='started'));
+ await page.waitForURL('**/sesiones');
+ assert.equal(new URL(page.url()).pathname,'/sesiones');
+ await page.getByRole('button',{name:'Cerrar guía interactiva'}).click();
+ await page.waitForTimeout(400);
+ const careCallsBefore = await page.evaluate(()=>window.__calls.filter(x=>x.name==='savePatientCareGuide' && x.data.status==='started').length);
+ await page.evaluate(()=>{window.__careGuide.uid='other-synthetic';window.__careGuide.available=true;window.__careGuide.loading=false;});
+ await choose('Guía de funcionalidades'); await page.waitForURL('**/encuesta');
+ assert.equal(await page.evaluate(()=>window.__calls.filter(x=>x.name==='savePatientCareGuide' && x.data.status==='started').length),careCallsBefore);
+ await page.getByRole('button',{name:'Cerrar guía interactiva'}).click(); await page.waitForTimeout(400);
+ await page.evaluate(()=>{localStorage.setItem('lurems-nav-drawer-collapsed','true');window.__context.userProfile={roles:['psychologist'],productGuides:{psychologist:{status:'completed'}}};window.__context.therapistProfile={id:'synthetic-therapist',activo:true};window.__context.activeMode='psychologist';});
+ await choose('Guía de funcionalidades');
+ await page.waitForURL('**/psicologo/sesiones');
+ assert.ok(await page.evaluate(()=>window.__calls.some(x=>x.name==='saveProductGuide' && x.data.role==='psychologist' && x.data.status==='started')));
+ await page.getByRole('button',{name:'Cerrar guía interactiva'}).click();
+ await page.setViewportSize({width:390,height:700});
+ await page.getByRole('button',{name:'Más'}).click();
+ await page.getByLabel('Ayuda',{exact:true}).last().click();
+ await page.getByText('Feedback de mejora',{exact:true}).click();
+ await page.getByLabel('¿Qué mejorarías de la app?').fill('Mejora móvil sintética');
+ await page.getByRole('button',{name:'Enviar solicitud'}).click();
+ await page.waitForFunction(()=>window.__calls.some(x=>x.name==='createSupportRequest' && x.data.message==='Mejora móvil sintética' && x.data.category==='sugerencia'));
+ assert.deepEqual(blocked,[]); console.log('PASS: real patient menu, support payloads error/sugerencia, both patient guide flows and psychologist guide, mobile feedback, synthetic transport, no external requests');
+ await browser.close();
+})().catch(e=>{console.error(e);process.exit(1)});

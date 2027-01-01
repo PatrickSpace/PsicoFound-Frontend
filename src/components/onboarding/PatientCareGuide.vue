@@ -111,7 +111,7 @@ watch(() => [context.loadedForUid, patient.value], ([uid, enabled]) => {
 watch(() => context.userProfile?.productGuides?.patientCare, value => { if (value && patient.value && context.loadedForUid === careGuide.uid) careGuide.progress = value; });
 watch(() => [route.path, careGuide.open, careGuide.step, careGuide.section], () => nextTick(inspect));
 watch(() => careGuide.open, value => { careGuide.spotlight = value; }, { immediate: true });
-function openFromHelp() { if (patient.value && careGuide.available) start(true); }
+function openFromHelp() { if (patient.value && careGuide.uid === context.loadedForUid && careGuide.available) start(true); }
 onMounted(() => { window.addEventListener('lurems:open-functions-guide', openFromHelp); window.addEventListener('resize', updateViewport); if (careGuide.open && route.path !== current.value?.path) close(); observer = new MutationObserver(inspect); observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-care-guide-state'] }); inspect(); });
 onBeforeUnmount(() => { window.removeEventListener('lurems:open-functions-guide', openFromHelp); window.removeEventListener('resize', updateViewport); careGuide.spotlight = false; observer?.disconnect(); unsubscribes.forEach(stop => stop()); clearTimeout(timer); clearTarget(); });
 async function reveal() { await router.push(current.value.path); await nextTick(); inspect(); }
