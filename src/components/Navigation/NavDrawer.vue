@@ -104,7 +104,11 @@ const COLLAPSED_DRAWER_WIDTH = 96;
 
 const readStoredCollapsedState = () => {
   if (typeof window === "undefined") return false;
-  return window.localStorage.getItem(DRAWER_STORAGE_KEY) === "true";
+  try {
+    return window.localStorage.getItem(DRAWER_STORAGE_KEY) === "true";
+  } catch {
+    return false;
+  }
 };
 
 const isCollapsed = ref(readStoredCollapsedState());
@@ -135,7 +139,11 @@ watch(
 
 watch(isCollapsed, (value) => {
   if (typeof window === "undefined") return;
-  window.localStorage.setItem(DRAWER_STORAGE_KEY, String(value));
+  try {
+    window.localStorage.setItem(DRAWER_STORAGE_KEY, String(value));
+  } catch {
+    // Navigation remains usable without persistent preferences.
+  }
 });
 
 const navigationByMode = {
