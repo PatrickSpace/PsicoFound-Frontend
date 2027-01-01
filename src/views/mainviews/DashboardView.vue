@@ -57,7 +57,7 @@
           </p>
 
           <section data-care-guide="summary">
-            <v-card data-testid="dashboard-next-session" class="pa-4 mb-4 card-backgoundcustom" elevation="2" variant="text">
+            <v-card data-testid="dashboard-next-session" class="pa-4 mb-4 card-backgoundcustom dashboard-card dashboard-card--highlight" elevation="0" variant="flat">
               <v-card-title tag="h2" class="d-flex align-center ga-2 text-h6 font-weight-bold px-0 pt-0">
                 <v-icon color="secondary" size="small">mdi-calendar-clock-outline</v-icon>
                 Tu próxima sesión
@@ -74,14 +74,14 @@
                 <p v-else>Sin próxima sesión agendada</p>
               </v-card-text>
               <v-card-actions class="px-0 pb-0">
-                <v-btn class="pf-btn-secondary" color="secondary" variant="flat" :to="sessionsRoute" append-icon="mdi-arrow-right">
+                <v-btn class="pf-btn-primary dashboard-action" variant="flat" :to="sessionsRoute" append-icon="mdi-arrow-right">
                   Ir a Mis sesiones
                 </v-btn>
                 <v-btn v-if="appointmentsState === 'error'" variant="text" @click="dataRetry++">Reintentar</v-btn>
               </v-card-actions>
             </v-card>
 
-            <v-card class="pa-4 card-backgoundcustom" elevation="2" variant="text" data-testid="dashboard-progress">
+            <v-card class="pa-4 card-backgoundcustom dashboard-card" elevation="0" variant="flat" data-testid="dashboard-progress">
               <v-card-title tag="h2" class="d-flex align-center ga-2 text-h6 font-weight-bold px-0 pt-0">
                 <v-icon color="secondary" size="small">mdi-chart-line</v-icon>
                 Tu progreso
@@ -122,20 +122,20 @@
                 </section>
               </v-card-text>
               <v-card-actions class="px-0 pb-0">
-                <v-btn class="pf-btn-secondary" :to="progressRoute" append-icon="mdi-arrow-right">Ver progreso</v-btn>
+                <v-btn class="dashboard-action dashboard-action--secondary" variant="outlined" :to="progressRoute" append-icon="mdi-arrow-right">Ver progreso</v-btn>
                 <v-btn v-if="goalsState === 'error'" variant="text" @click="dataRetry++">Reintentar metas</v-btn>
               </v-card-actions>
             </v-card>
           </section>
         </template>
 
-        <v-card v-else class="pa-5 card-backgoundcustom" elevation="2" variant="text">
+        <v-card v-else class="pa-4 card-backgoundcustom dashboard-card dashboard-card--highlight" elevation="0" variant="flat">
           <v-card-title tag="h2" class="px-0">Aún no tienes una terapia</v-card-title>
           <v-card-text class="px-0">
             Encuentra un profesional con quien iniciar tu proceso.
           </v-card-text>
           <v-card-actions class="px-0">
-            <v-btn color="secondary" class="pf-btn-secondary" to="/encuesta">Encontrar terapeuta</v-btn>
+            <v-btn class="pf-btn-primary dashboard-action" variant="flat" to="/encuesta">Encontrar terapeuta</v-btn>
           </v-card-actions>
         </v-card>
       </template>
@@ -269,6 +269,24 @@ watch([uid, selectedTherapyId, () => selectedTherapy.value?.terapeutaId, dataRet
 </script>
 
 <style scoped>
+.dashboard-shell .v-card.dashboard-card {
+  background: var(--pf-card-bg, #fff) !important;
+  border: 1px solid var(--pf-card-border, rgba(69, 169, 154, .16)) !important;
+  border-radius: var(--pf-subcard-radius, 16px) !important;
+  box-shadow: var(--pf-subcard-shadow, 0 3px 8px rgba(26, 58, 56, .055)) !important;
+}
+.dashboard-shell .v-card.dashboard-card.dashboard-card--highlight { background: #f3faf7 !important; }
+.dashboard-shell .dashboard-action.pf-btn-primary { background: #075c4a !important; color: #fff !important; box-shadow: none !important; }
+.dashboard-shell .dashboard-action.pf-btn-primary:hover { background: #064b3d !important; }
+.dashboard-shell .dashboard-action--secondary {
+  background: transparent !important;
+  color: #075c4a !important;
+  border-color: #8dbdb0 !important;
+}
+.dashboard-shell .dashboard-action:focus-visible {
+  outline: 2px solid #075c4a;
+  outline-offset: 3px;
+}
 .dashboard-shell :deep(.v-card-title) {
   white-space: normal;
 }
