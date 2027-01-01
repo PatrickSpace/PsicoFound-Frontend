@@ -86,8 +86,8 @@
           v-if="caseCenter34QA && inboxIdentity && ['patient', 'psychologist'].includes(appContext.activeMode)"
           icon="mdi-clipboard-plus-outline"
           class="nav-icon-btn"
-          aria-label="Reportar un problema"
-          title="Reportar un problema"
+          aria-label="Mis casos"
+          title="Mis casos"
           variant="text"
           :to="{ name: 'case-center-34-qa' }"
         />
