@@ -135,7 +135,9 @@
             Encuentra un profesional con quien iniciar tu proceso.
           </v-card-text>
           <v-card-actions class="px-0">
-            <v-btn class="pf-btn-primary dashboard-action" variant="flat" to="/encuesta">Encontrar terapeuta</v-btn>
+            <RouterLink class="lurems-action-link" to="/encuesta">
+              Encontrar terapeuta <span aria-hidden="true">→</span>
+            </RouterLink>
           </v-card-actions>
         </v-card>
       </template>
@@ -289,11 +291,12 @@ watch([uid, selectedTherapyId, () => selectedTherapy.value?.terapeutaId, dataRet
   position: absolute;
   inset: -1px;
   z-index: 3;
-  padding: 1px;
+  padding: 3px;
   border-radius: inherit;
   pointer-events: none;
   background: conic-gradient(from var(--dashboard-light-angle), transparent 0deg,
-    transparent 316deg, rgba(242, 201, 76, .85) 340deg, transparent 360deg);
+    transparent 292deg, rgba(242, 201, 76, .3) 310deg,
+    rgba(242, 201, 76, 1) 338deg, transparent 360deg);
   -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
   -webkit-mask-composite: xor;
   mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
