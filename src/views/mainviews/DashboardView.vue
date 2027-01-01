@@ -276,8 +276,36 @@ watch([uid, selectedTherapyId, () => selectedTherapy.value?.terapeutaId, dataRet
   box-shadow: var(--pf-subcard-shadow, 0 3px 8px rgba(26, 58, 56, .055)) !important;
 }
 .dashboard-shell .v-card.dashboard-card.dashboard-card--highlight {
-  background: #cbf1e0 !important;
-  border-color: #7abda2 !important;
+  background: #ffffff !important;
+  border-color: #eadfb8 !important;
+}
+@property --dashboard-light-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+.dashboard-shell .v-card.dashboard-card--highlight::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  z-index: 3;
+  padding: 1px;
+  border-radius: inherit;
+  pointer-events: none;
+  background: conic-gradient(from var(--dashboard-light-angle), transparent 0deg,
+    transparent 316deg, rgba(242, 201, 76, .85) 340deg, transparent 360deg);
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  animation: dashboard-light-orbit 2.8s ease-in-out infinite;
+}
+@keyframes dashboard-light-orbit {
+  from { --dashboard-light-angle: 0deg; }
+  to { --dashboard-light-angle: 360deg; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dashboard-shell .v-card.dashboard-card--highlight::after { animation: none; opacity: .45; }
 }
 .dashboard-shell .dashboard-card--highlight :deep(.v-card-text p) {
   color: #285d52 !important;
