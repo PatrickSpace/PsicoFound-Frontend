@@ -87,6 +87,7 @@ const navigationByMode = {
       link: "/historial",
     },
     { name: "Herram.", icon: "mdi-tools", link: "/herramientas" },
+    { name: "Configuración", icon: "mdi-cog-outline", link: "/configuracion" },
   ],
 };
 
