@@ -92,29 +92,6 @@
           :to="{ name: 'case-center-34-qa' }"
         />
         <v-btn
-          icon
-          class="nav-icon-btn"
-          aria-label="Enviar una sugerencia"
-          title="Enviar una sugerencia"
-          variant="text"
-          :href="suggestionUrl"
-          :target="'_blank'"
-          :rel="'noopener noreferrer'"
-        >
-          <v-icon>mdi-message-alert-outline</v-icon>
-        </v-btn>
-
-        <v-btn
-          v-if="supportWhatsAppAvailable && appContext.activeMode !== 'patient'"
-          icon="mdi-whatsapp"
-          class="nav-icon-btn"
-          aria-label="Soporte por WhatsApp"
-          title="Soporte por WhatsApp"
-          variant="text"
-          @click="openWhatsAppSupport"
-        />
-
-        <v-btn
           v-if="appContext.activeMode !== 'patient'"
           icon
           class="nav-icon-btn nav-icon-btn--settings"
@@ -149,16 +126,10 @@ import { notificationCenterQA } from "@/services/notificationCenter30Service";
 import FeedbackDialog from "@/components/Navigation/FeedbackDialog.vue";
 import { useAppContextStore } from "@/store/appContext";
 import { useAuthStore } from "@/store/auth";
-import { APP_ROLES } from "@/utils/roles";
 import {
   markNotificationAsRead,
   watchNotifications,
 } from "@/services/notificationService";
-
-const supportWhatsAppNumber = (import.meta.env.VITE_SUPPORT_WHATSAPP_NUMBER ?? "51994875357")
-  .trim()
-  .replace(/^\+/, "");
-const supportWhatsAppAvailable = /^[1-9]\d{7,14}$/.test(supportWhatsAppNumber);
 
 const router = useRouter();
 const route = useRoute();
@@ -172,7 +143,6 @@ const inboxIdentity = computed(() => {
     appContext.availableModes.some((item) => item.value === mode)
     ? `${uid}:${mode}` : "";
 });
-const suggestionUrl = "https://forms.cloud.microsoft/r/MKi3L2rMPR";
 const isFeedbackDialogOpen = ref(false);
 const showFeedbackSaved = ref(false);
 const notifications = ref([]);
@@ -189,18 +159,6 @@ const unreadNotificationsCount = computed(
   () => notifications.value.filter((notification) => !notification.readAt).length
 );
 
-function openWhatsAppSupport() {
-  const user = currentUser.value;
-  const isPsychologist = user?.uid && appContext.loadedForUid === user.uid &&
-    appContext.userRoles.includes(APP_ROLES.PSYCHOLOGIST);
-  const email = user?.email?.trim();
-  const roleText = isPsychologist ? " y soy psicólogo" : "";
-  const emailText = email ? ` Mi correo es: ${email}` : "";
-  const message = `Hola, vengo de la web de Lurems${roleText}.${emailText}`;
-
-  const href = `https://wa.me/${supportWhatsAppNumber}?text=${encodeURIComponent(message)}`;
-  window.open(href, "_blank", "noopener,noreferrer");
-}
 
 watch(
   () => [currentUser.value?.uid, notificationCenterQA && inboxIdentity.value],

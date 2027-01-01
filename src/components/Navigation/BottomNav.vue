@@ -40,9 +40,7 @@
           :to="item.link"
           @click="closeOverflow"
         />
-        <v-list-item v-if="appContext.activeMode === 'patient' && supportAvailable"
-          class="bottom-nav-popover__item" prepend-icon="mdi-whatsapp"
-          title="Ayuda" @click="openSupport" />
+        <HelpMenu />
       </div>
     </Teleport>
   </v-bottom-navigation>
@@ -51,20 +49,9 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { useAppContextStore } from "@/store/appContext";
-import { useAuthStore } from "@/store/auth";
+import HelpMenu from "@/components/Navigation/HelpMenu.vue";
 
 const appContext = useAppContextStore();
-const authStore = useAuthStore();
-const supportNumber = (import.meta.env.VITE_SUPPORT_WHATSAPP_NUMBER ?? "51994875357")
-  .trim().replace(/^\+/, "");
-const supportAvailable = /^[1-9]\d{7,14}$/.test(supportNumber);
-function openSupport() {
-  const email = authStore.currentUser?.email?.trim();
-  const message = `Hola, vengo de la web de Lurems.${email ? ` Mi correo es: ${email}` : ""}`;
-  window.open(`https://wa.me/${supportNumber}?text=${encodeURIComponent(message)}`,
-    "_blank", "noopener,noreferrer");
-  closeOverflow();
-}
 const route = useRoute();
 const isOverflowOpen = ref(false);
 
@@ -130,7 +117,9 @@ function handleOutsidePointerDown(event) {
   const target = event.target;
   if (
     target?.closest?.(".bottom-nav-popover") ||
-    target?.closest?.(".bottom-nav-more")
+    target?.closest?.(".bottom-nav-more") ||
+    target?.closest?.(".help-menu-overlay") ||
+    target?.closest?.(".v-dialog")
   ) {
     return;
   }
@@ -255,6 +244,8 @@ onBeforeUnmount(() => {
   bottom: calc(82px + env(safe-area-inset-bottom));
   z-index: 2400;
   min-width: 152px;
+  max-height: calc(100dvh - 110px);
+  overflow-y: auto;
   padding: 10px;
   border: 1px solid var(--pf-floating-border);
   border-radius: 20px;

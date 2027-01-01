@@ -8,7 +8,7 @@
         <v-btn variant="text" :disabled="saving" @click="dismissWelcome">Más tarde</v-btn>
       </div>
     </v-card>
-    <div class="d-flex justify-end">
+    <div v-if="!hideLauncher" class="d-flex justify-end">
       <v-btn prepend-icon="mdi-compass-outline" variant="text" size="small" @click="openGuide">Guía de funciones</v-btn>
     </div>
     <v-alert v-if="error && !guideSession.open" type="error" variant="tonal" class="mt-3" role="alert">{{ error }}</v-alert>
@@ -23,12 +23,16 @@
 <script setup>
 import GuidedSpotlight from './GuidedSpotlight.vue';
 import { careGuide } from '@/services/patientCareGuideService';
-import { computed, ref, watch } from 'vue';
+import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useAppContextStore } from '@/store/appContext';
 import { guideSession, saveProductGuide } from '@/services/productGuideService';
 import { getCallableErrorMessage } from '@/services/onboardingService';
 
+defineProps({ hideLauncher: { type: Boolean, default: false } });
+function openFromHelp() { if (role.value && !careActive.value) openGuide(); }
+onMounted(() => window.addEventListener('lurems:open-functions-guide', openFromHelp));
+onBeforeUnmount(() => window.removeEventListener('lurems:open-functions-guide', openFromHelp));
 const context = useAppContextStore(), route = useRoute(), router = useRouter();
 const error = ref(''), saving = ref(false), locallyDismissed = ref(false);
 const role = computed(() => context.activeMode === 'psychologist' && context.hasPsychologistAccess ? 'psychologist' : context.activeMode === 'patient' && context.hasPatientAccess ? 'patient' : '');

@@ -1,6 +1,7 @@
 <template>
   <v-dialog
     :model-value="modelValue"
+    :z-index="2600"
     class="bg-transparent"
     max-width="560px"
     @update:model-value="emit('update:modelValue', $event)"
@@ -8,7 +9,7 @@
     <v-card class="ma-4 card-backgoundcustom" elevation="2" variant="text">
       <v-card-title class="d-flex align-center ga-2 text-h6 font-weight-bold">
         <v-icon color="secondary" size="small">mdi-message-alert-outline</v-icon>
-        {{ paymentOperationId ? "Revisar pago de sesión" : "Dejar feedback" }}
+        {{ paymentOperationId ? "Revisar pago de sesión" : intent === "error" ? "Reportar una incidencia" : intent === "sugerencia" ? "Feedback de mejora" : "Dejar feedback" }}
       </v-card-title>
       <v-divider class="mx-4"></v-divider>
 
@@ -34,6 +35,7 @@
           </v-alert>
           <p v-if="paymentOperationId" class="mb-4">Operación vinculada: {{ paymentReference || paymentOperationId }}</p>
           <v-select
+            v-if="!intent"
             v-model="form.categoria"
             label="Tipo"
             variant="outlined"
@@ -46,7 +48,7 @@
 
           <v-textarea
             v-model="form.observacion"
-            label="Observación"
+             :label="intent === 'error' ? 'Describe la incidencia' : intent === 'sugerencia' ? '¿Qué mejorarías de la app?' : 'Observación'"
             variant="outlined"
             rows="5"
             counter="1200"
@@ -119,6 +121,7 @@ import {
 } from "@/services/feedbackService";
 
 const props = defineProps({
+  intent: { type: String, default: "" },
   paymentOperationId: { type: String, default: "" },
   paymentReference: { type: String, default: "" },
   modelValue: {
@@ -181,7 +184,7 @@ watch(
 onBeforeUnmount(() => { contextGeneration++; unsubscribeRequests?.(); });
 
 function resetForm() {
-  form.categoria = "comentario";
+  form.categoria = ["error", "sugerencia"].includes(props.intent) ? props.intent : "comentario";
   form.observacion = "";
   errorMessage.value = "";
 }

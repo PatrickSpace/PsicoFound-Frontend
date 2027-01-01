@@ -63,40 +63,26 @@
           </v-tooltip>
         </v-list>
       </v-container>
-      <div v-if="isPatient" class="patient-footer">
-        <v-list-item v-if="supportWhatsAppAvailable" class="patient-footer__item"
-          prepend-icon="mdi-whatsapp" aria-label="Ayuda por WhatsApp" rounded="lg"
-          @click="openWhatsAppSupport">
-          <span v-if="!drawerCollapsed">Ayuda</span>
-        </v-list-item>
-        <v-list-item class="patient-footer__item" prepend-icon="mdi-cog-outline"
+      <div class="patient-footer">
+        <HelpMenu />
+        <v-list-item v-if="isPatient" class="patient-footer__item" prepend-icon="mdi-cog-outline"
           to="/configuracion" aria-label="Configuración" rounded="lg">
-          <span v-if="!drawerCollapsed">Configuración</span>
+          <span>Configuración</span>
         </v-list-item>
       </div>
     </div>
   </v-navigation-drawer>
 </template>
 <script setup>
+import HelpMenu from "@/components/Navigation/HelpMenu.vue";
 import brandIcon from "@/assets/img/lurems-isotipo-transparent.webp";
 import brandLogo from "@/assets/img/lurems-logo-principal-transparent.webp";
 import { computed, ref, watch } from "vue";
 import { useDisplay } from "vuetify";
 import { RouterLink } from "vue-router";
 import { useAppContextStore } from "@/store/appContext";
-import { useAuthStore } from "@/store/auth";
 
 const appContext = useAppContextStore();
-const authStore = useAuthStore();
-const supportNumber = (import.meta.env.VITE_SUPPORT_WHATSAPP_NUMBER ?? "51994875357")
-  .trim().replace(/^\+/, "");
-const supportWhatsAppAvailable = /^[1-9]\d{7,14}$/.test(supportNumber);
-function openWhatsAppSupport() {
-  const email = authStore.currentUser?.email?.trim();
-  const message = `Hola, vengo de la web de Lurems.${email ? ` Mi correo es: ${email}` : ""}`;
-  window.open(`https://wa.me/${supportNumber}?text=${encodeURIComponent(message)}`,
-    "_blank", "noopener,noreferrer");
-}
 const { lgAndUp } = useDisplay();
 const DRAWER_STORAGE_KEY = "lurems-nav-drawer-collapsed";
 const EXPANDED_DRAWER_WIDTH = 320;

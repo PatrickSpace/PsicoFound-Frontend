@@ -16,7 +16,7 @@
       <v-container class="layout-container px-10">
         <PatientTerms35Notice v-if="patientTerms35QA && appContext.activeMode === 'patient'" />
         <PatientCareGuide />
-        <ProductGuide />
+        <ProductGuide hide-launcher />
         <slot name="default"></slot>
       </v-container>
     </v-main>
