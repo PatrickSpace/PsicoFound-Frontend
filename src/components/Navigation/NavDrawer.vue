@@ -480,7 +480,7 @@ const items = computed(
   }
 }
 
-:global(.v-theme--light) .app-nav-drawer--patient .nav-list :deep(.v-list-item--active) {
+.app-nav-drawer--patient .nav-list.nav-list :deep(.v-list-item--active) {
   background: #edfaf4 !important;
   color: #075c4a !important;
 }
