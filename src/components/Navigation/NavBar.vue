@@ -105,7 +105,7 @@
         </v-btn>
 
         <v-btn
-          v-if="supportWhatsAppAvailable"
+          v-if="supportWhatsAppAvailable && appContext.activeMode !== 'patient'"
           icon="mdi-whatsapp"
           class="nav-icon-btn"
           aria-label="Soporte por WhatsApp"
@@ -115,6 +115,7 @@
         />
 
         <v-btn
+          v-if="appContext.activeMode !== 'patient'"
           icon
           class="nav-icon-btn nav-icon-btn--settings"
           aria-label="Configuración"

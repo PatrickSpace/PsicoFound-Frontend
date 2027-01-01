@@ -4,7 +4,7 @@
     v-if="lgAndUp"
     floating
     class="app-nav-drawer bg-transparent"
-    :class="{ 'app-nav-drawer--collapsed': isCollapsed, 'app-nav-drawer--patient': isPatient }"
+    :class="{ 'app-nav-drawer--collapsed': drawerCollapsed, 'app-nav-drawer--patient': isPatient }"
     :width="drawerWidth"
     app
   >
@@ -12,7 +12,7 @@
       <div class="drawer-header">
         <RouterLink
           class="drawer-brand"
-          :class="{ 'drawer-brand--compact': isCollapsed }"
+          :class="{ 'drawer-brand--compact': drawerCollapsed }"
           to="/dashboard"
           aria-label="Ir al inicio de Lurems"
         >
@@ -23,6 +23,7 @@
           />
         </RouterLink>
         <v-btn
+          v-if="!isPatient"
           class="drawer-collapse-btn"
           icon
           variant="text"
@@ -31,7 +32,7 @@
           :title="drawerToggleLabel"
           @click="toggleCollapsed"
         >
-          <v-icon :icon="isCollapsed ? 'mdi-chevron-right' : 'mdi-chevron-left'" />
+          <v-icon :icon="drawerCollapsed ? 'mdi-chevron-right' : 'mdi-chevron-left'" />
         </v-btn>
       </div>
       <v-container class="nav-list-viewport d-flex pa-0" fluid>
@@ -43,7 +44,7 @@
           <v-tooltip
             v-for="(item, i) in items"
             :key="item.link || i"
-            :disabled="!isCollapsed"
+            :disabled="!drawerCollapsed"
             location="right"
           >
             <template #activator="{ props }">
@@ -66,11 +67,11 @@
         <v-list-item v-if="supportWhatsAppAvailable" class="patient-footer__item"
           prepend-icon="mdi-whatsapp" aria-label="Ayuda por WhatsApp" rounded="lg"
           @click="openWhatsAppSupport">
-          <span v-if="!isCollapsed">Ayuda</span>
+          <span v-if="!drawerCollapsed">Ayuda</span>
         </v-list-item>
         <v-list-item class="patient-footer__item" prepend-icon="mdi-cog-outline"
           to="/configuracion" aria-label="Configuración" rounded="lg">
-          <span v-if="!isCollapsed">Configuración</span>
+          <span v-if="!drawerCollapsed">Configuración</span>
         </v-list-item>
       </div>
     </div>
@@ -111,12 +112,16 @@ const readStoredCollapsedState = () => {
   }
 };
 
-const isCollapsed = ref(readStoredCollapsedState());
+const isCollapsed = ref(isPatient.value ? false : readStoredCollapsedState());
+const drawerCollapsed = computed(() => !isPatient.value && isCollapsed.value);
+watch(isPatient, (patient) => {
+  if (!patient) isCollapsed.value = readStoredCollapsedState();
+});
 const drawerWidth = computed(() =>
-  isCollapsed.value ? COLLAPSED_DRAWER_WIDTH : (isPatient.value ? 224 : EXPANDED_DRAWER_WIDTH)
+  drawerCollapsed.value ? COLLAPSED_DRAWER_WIDTH : (isPatient.value ? 224 : EXPANDED_DRAWER_WIDTH)
 );
 const drawerLogoSrc = computed(() =>
-  isCollapsed.value
+  drawerCollapsed.value
     ? brandIcon
     : brandLogo
 );
@@ -138,7 +143,7 @@ watch(
 );
 
 watch(isCollapsed, (value) => {
-  if (typeof window === "undefined") return;
+  if (typeof window === "undefined" || isPatient.value) return;
   try {
     window.localStorage.setItem(DRAWER_STORAGE_KEY, String(value));
   } catch {
@@ -208,6 +213,7 @@ const items = computed(
 }
 .app-nav-drawer--patient .nav-list { margin-block: 0; gap: 4px; overflow: visible; }
 .app-nav-drawer--patient .nav-list-item { min-height: 46px; border-radius: 8px !important; font-size: .875rem; font-weight: 500; }
+.app-nav-drawer--patient .nav-list-item__label { white-space: normal; overflow-wrap: anywhere; line-height: 1.25; }
 .app-nav-drawer--patient .nav-list :deep(.v-list-item__prepend) { background: transparent; height: 24px; width: 24px; min-width: 24px; margin-right: 12px; }
 .app-nav-drawer--patient .nav-list :deep(.v-list-item--active) { background: #edfaf4 !important; color: #075c4a !important; border-left: 3px solid #168060; }
 .app-nav-drawer--patient .nav-list :deep(.v-list-item--active .v-list-item__prepend) { background: transparent; }

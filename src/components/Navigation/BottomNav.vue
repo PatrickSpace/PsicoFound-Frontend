@@ -40,6 +40,9 @@
           :to="item.link"
           @click="closeOverflow"
         />
+        <v-list-item v-if="appContext.activeMode === 'patient' && supportAvailable"
+          class="bottom-nav-popover__item" prepend-icon="mdi-whatsapp"
+          title="Ayuda" @click="openSupport" />
       </div>
     </Teleport>
   </v-bottom-navigation>
@@ -48,8 +51,20 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { useAppContextStore } from "@/store/appContext";
+import { useAuthStore } from "@/store/auth";
 
 const appContext = useAppContextStore();
+const authStore = useAuthStore();
+const supportNumber = (import.meta.env.VITE_SUPPORT_WHATSAPP_NUMBER ?? "51994875357")
+  .trim().replace(/^\+/, "");
+const supportAvailable = /^[1-9]\d{7,14}$/.test(supportNumber);
+function openSupport() {
+  const email = authStore.currentUser?.email?.trim();
+  const message = `Hola, vengo de la web de Lurems.${email ? ` Mi correo es: ${email}` : ""}`;
+  window.open(`https://wa.me/${supportNumber}?text=${encodeURIComponent(message)}`,
+    "_blank", "noopener,noreferrer");
+  closeOverflow();
+}
 const route = useRoute();
 const isOverflowOpen = ref(false);
 
@@ -68,6 +83,7 @@ const navigationByMode = {
       icon: "mdi-book-open-page-variant",
       link: "/historial",
     },
+    { name: "Configuración", icon: "mdi-cog-outline", link: "/configuracion" },
   ],
   psychologist: [
     { name: "Agenda", icon: "mdi-account-tie", link: "/psicologo/sesiones" },
