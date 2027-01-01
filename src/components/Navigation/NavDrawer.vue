@@ -4,7 +4,7 @@
     v-if="lgAndUp"
     floating
     class="app-nav-drawer bg-transparent"
-    :class="{ 'app-nav-drawer--collapsed': isCollapsed }"
+    :class="{ 'app-nav-drawer--collapsed': isCollapsed, 'app-nav-drawer--patient': isPatient }"
     :width="drawerWidth"
     app
   >
@@ -62,6 +62,12 @@
           </v-tooltip>
         </v-list>
       </v-container>
+      <div v-if="isPatient" class="patient-footer">
+        <v-list-item class="patient-footer__item" prepend-icon="mdi-cog-outline"
+          to="/configuracion" aria-label="Configuración" rounded="lg">
+          <span v-if="!isCollapsed">Configuración</span>
+        </v-list-item>
+      </div>
     </div>
   </v-navigation-drawer>
 </template>
@@ -77,6 +83,7 @@ const appContext = useAppContextStore();
 const { lgAndUp } = useDisplay();
 const DRAWER_STORAGE_KEY = "lurems-nav-drawer-collapsed";
 const EXPANDED_DRAWER_WIDTH = 320;
+const isPatient = computed(() => appContext.activeMode === "patient");
 const COLLAPSED_DRAWER_WIDTH = 96;
 
 const readStoredCollapsedState = () => {
@@ -86,7 +93,7 @@ const readStoredCollapsedState = () => {
 
 const isCollapsed = ref(readStoredCollapsedState());
 const drawerWidth = computed(() =>
-  isCollapsed.value ? COLLAPSED_DRAWER_WIDTH : EXPANDED_DRAWER_WIDTH
+  isCollapsed.value ? COLLAPSED_DRAWER_WIDTH : (isPatient.value ? 224 : EXPANDED_DRAWER_WIDTH)
 );
 const drawerLogoSrc = computed(() =>
   isCollapsed.value
@@ -118,7 +125,7 @@ watch(isCollapsed, (value) => {
 const navigationByMode = {
   patient: [
     { name: "Home", icon: "mdi-view-dashboard-outline", link: "/dashboard" },
-    { name: "Mis sesiones", icon: "mdi-calendar-month", link: "/sesiones" },
+    { name: "Mis sesiones", icon: "mdi-calendar-month-outline", link: "/sesiones" },
     {
       name: "Registro emocional",
       icon: "mdi-emoticon-outline",
@@ -159,6 +166,31 @@ const items = computed(
 </script>
 
 <style scoped>
+.app-nav-drawer--patient .nav-drawer-content {
+  background: #fff;
+  border-right: 1px solid #e2eeeb;
+  font-family: Poppins, sans-serif;
+  padding: 24px 14px 16px;
+}
+.app-nav-drawer--patient .drawer-header { margin-bottom: 22px; }
+.app-nav-drawer--patient:not(.app-nav-drawer--collapsed) .drawer-brand {
+  height: 103px;
+  overflow: hidden;
+  align-items: flex-start;
+}
+.app-nav-drawer--patient:not(.app-nav-drawer--collapsed) .drawer-brand__image {
+  width: 165px;
+  max-width: 165px;
+}
+.app-nav-drawer--patient .nav-list { margin-block: 0; gap: 4px; }
+.app-nav-drawer--patient .nav-list-item { min-height: 46px; border-radius: 8px !important; font-size: .875rem; font-weight: 500; }
+.app-nav-drawer--patient .nav-list :deep(.v-list-item__prepend) { background: transparent; height: 24px; width: 24px; min-width: 24px; margin-right: 12px; }
+.app-nav-drawer--patient .nav-list :deep(.v-list-item--active) { background: #edfaf4 !important; color: #075c4a !important; border-left: 3px solid #168060; }
+.app-nav-drawer--patient .nav-list :deep(.v-list-item--active .v-list-item__prepend) { background: transparent; }
+.patient-footer { border-top: 1px solid #e2eeeb; padding-top: 12px; }
+.patient-footer__item { color: #255a51; font-size: .875rem; min-height: 46px; }
+.app-nav-drawer--patient.app-nav-drawer--collapsed .nav-drawer-content { padding-inline: 12px; }
+
 .app-nav-drawer {
   transition: width 180ms ease;
   z-index: 1200 !important;
@@ -422,5 +454,10 @@ const items = computed(
   .app-nav-drawer--collapsed .drawer-header {
     min-height: 96px;
   }
+}
+
+:global(.v-theme--light) .app-nav-drawer--patient .nav-list :deep(.v-list-item--active) {
+  background: #edfaf4 !important;
+  color: #075c4a !important;
 }
 </style>
