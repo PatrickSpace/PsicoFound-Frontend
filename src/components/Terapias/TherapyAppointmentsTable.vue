@@ -38,7 +38,7 @@
         :href="item.meetingUrl"
         target="_blank"
         rel="noopener noreferrer"
-        class="session-link"
+        :class="appContext.activeMode === 'patient' ? 'lurems-action-link' : 'session-link'"
       >
         Enlace listo
       </a>
@@ -178,17 +178,9 @@ function statusColor(status) {
 }
 </script>
 
-<style scoped>
-.session-link {
-  color: rgb(var(--v-theme-secondary));
-  font-weight: 700;
-  text-decoration: underline;
-  text-decoration-thickness: 1px;
-  text-underline-offset: 3px;
-}
 
-.session-link:hover,
-.session-link:focus-visible {
-  color: rgb(var(--v-theme-primary));
-}
+
+<style scoped>
+.session-link { color: rgb(var(--v-theme-secondary)); font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
+.session-link:hover, .session-link:focus-visible { color: rgb(var(--v-theme-primary)); }
 </style>

@@ -274,3 +274,11 @@
   color: var(--pf-btn-disabled-text) !important;
   opacity: 1 !important;
 }
+
+/* Standalone action links; prose and legal links keep their own styling. */
+.lurems-action-link { color: #075c4a; display: inline-block; font-weight: 700; position: relative; text-decoration: none; }
+.lurems-action-link::after { content: ""; position: absolute; pointer-events: none; left: 0; bottom: -6px; margin-top: 3px; width: 54%; height: 3px; background: linear-gradient(90deg, rgba(242,201,76,0), rgba(242,201,76,.96), rgba(242,201,76,.2)); box-shadow: 0 1px 5px rgba(242,201,76,.28); opacity: 0; transform: scaleX(.62); transform-origin: left center; }
+.lurems-action-link:hover::after, .lurems-action-link:focus-visible::after { animation: lurems-action-light 2.8s ease-in-out infinite; }
+.lurems-action-link:focus-visible { outline: 2px solid #075c4a; outline-offset: 4px; border-radius: 2px; }
+@keyframes lurems-action-light { 0%, 100% { transform: scaleX(.62); opacity: .62; } 50% { transform: scaleX(1.2); opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .lurems-action-link:hover::after, .lurems-action-link:focus-visible::after { animation: none; opacity: .7; transform: none; } }
